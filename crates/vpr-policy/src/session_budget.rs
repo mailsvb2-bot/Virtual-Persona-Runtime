@@ -37,6 +37,19 @@ impl SessionBudget {
         }
     }
 
+    /// Change the spending ceiling without discarding reservations or receipts.
+    ///
+    /// # Errors
+    /// Denies a ceiling below existing confirmed or reserved usage.
+    pub fn set_limit(&mut self, limit: u64) -> Result<(), BudgetDenial> {
+        let used = self.limit - self.remaining()?;
+        if limit < used {
+            return Err(BudgetDenial::Exhausted);
+        }
+        self.limit = limit;
+        Ok(())
+    }
+
     /// Unknown provider outcomes remain reserved at their full upper bound.
     ///
     /// # Errors
