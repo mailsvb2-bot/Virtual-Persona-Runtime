@@ -17,14 +17,13 @@ mod enrollment;
 #[cfg(feature = "rt1-memory-postgres")]
 #[path = "http_rt1_memory.rs"]
 mod memory;
-#[path = "http_rt1_public_origin.rs"]
-mod public_origin;
 #[path = "http_rt1_owner_controls.rs"]
 mod owner_controls;
+#[path = "http_rt1_public_origin.rs"]
+mod public_origin;
 #[path = "http_rt1_transport.rs"]
 mod transport;
 
-/// This local-only diagnostic journey is not a released RT1 API.
 pub(super) fn enabled() -> bool {
     std::env::var("VPR_RT1_LOCAL_EXPERIMENT").as_deref() == Ok("true")
 }
@@ -137,8 +136,7 @@ struct OwnerPublish {
     expected_persona_version: u64,
 }
 
-/// The visitor text/voice response must retain its canonical egress permit
-/// through the actual HTTP write. Other RT1 routes have no buffered reply.
+/// Visitor text/voice retains its egress permit through the HTTP write.
 pub(super) struct Rt1RoutedResponse {
     pub response: HttpResponse,
     pub delivery: Option<Arc<Rt1VisitorConversation>>,
@@ -245,9 +243,7 @@ fn owner_provision(request: &mut tiny_http::Request) -> Rt1HttpResult {
     ))
 }
 
-/// Owner-scoped read-only snapshot from the ONE canonical durable workspace.
-/// Authentication uses the owner secret; no browser-supplied `PersonaVersion`,
-/// readiness or publication state is trusted and no visitor bearer is returned.
+/// Authenticated canonical owner status; never returns a visitor bearer.
 fn owner_status(request: &mut tiny_http::Request) -> Rt1HttpResult {
     let body: OwnerToken = parse_json(request)?;
     let status = Rt1OwnerController::new()
