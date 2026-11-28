@@ -184,6 +184,40 @@ impl Rt1OwnerController {
         self.workspace.owner_status(owner_token)
     }
 
+    /// Persist the authenticated owner's spending ceiling.
+    ///
+    /// # Errors
+    /// Denies stale Persona, invalid owner or insufficient ceiling.
+    pub fn set_budget_limit(
+        &self,
+        owner_token: &str,
+        expected_persona_version: u64,
+        limit: u64,
+    ) -> Result<(), String> {
+        self.workspace
+            .set_budget_limit(owner_token, expected_persona_version, limit)
+    }
+
+    /// Withdraw representation rights and stop affected visitor transports.
+    ///
+    /// # Errors
+    /// Denies stale Persona, invalid owner or unknown representation.
+    pub fn revoke_representation(
+        &self,
+        owner_token: &str,
+        expected_persona_version: u64,
+        representation_id: &str,
+    ) -> Result<(), String> {
+        let pending = self.workspace.revoke_representation(
+            owner_token,
+            expected_persona_version,
+            representation_id,
+            &self.visitors,
+        )?;
+        pending.revoke();
+        Ok(())
+    }
+
     /// The caller supplies a server-owned readiness verifier. No browser boolean
     /// can authorize publication. The service rechecks the exact `PersonaVersion`.
     ///
