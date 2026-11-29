@@ -67,6 +67,26 @@ impl SessionBudget {
             .ok_or(BudgetDenial::InvalidLedger)
     }
 
+    /// Separate confirmed charges from still outstanding reservations.
+    ///
+    /// # Errors
+    /// Denies invalid persisted accounting.
+    pub fn usage(&self) -> Result<(u64, u64), BudgetDenial> {
+        self.remaining()?;
+        let mut spent = 0_u64;
+        let mut held = 0_u64;
+        for entry in self.operations.values() {
+            if let Some(amount) = entry.confirmed {
+                spent = spent.checked_add(amount).ok_or(BudgetDenial::InvalidLedger)?;
+            } else {
+                held = held
+                    .checked_add(entry.maximum)
+                    .ok_or(BudgetDenial::InvalidLedger)?;
+            }
+        }
+        Ok((spent, held))
+    }
+
     /// Reserve once; a repeated key never authorizes another external effect.
     /// Caller must serialize and durably commit before dispatch.
     ///
@@ -132,6 +152,7 @@ mod tests {
         let raw = serde_json::to_string(&budget).unwrap();
         let mut budget: SessionBudget = serde_json::from_str(&raw).unwrap();
         assert_eq!(budget.remaining(), Ok(30));
+        assert_eq!(budget.usage(), Ok((0, 70)));
         assert_eq!(budget.settle("a", 71), Err(BudgetDenial::AboveReservation));
         assert_eq!(budget.settle("a", 20), Ok(()));
         assert_eq!(budget.settle("a", 20), Ok(()));
@@ -141,5 +162,6 @@ mod tests {
         );
         assert_eq!(budget.reserve("b", 80), Ok(()));
         assert_eq!(budget.remaining(), Ok(0));
+        assert_eq!(budget.usage(), Ok((20, 80)));
     }
 }
