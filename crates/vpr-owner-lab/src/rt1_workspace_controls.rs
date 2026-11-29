@@ -76,3 +76,18 @@ impl Rt1WorkspaceService {
         Ok(visitors.take_for_revocation_for_owner(&owner_id))
     }
 }
+
+
+/// Deny configured operations until trusted per-operation representation and
+/// cost inputs are available. An owner-selected budget is not a provider tariff.
+pub(super) fn require_verified_provider_scope(
+    workspace: &crate::rt1_workspace::OwnerWorkspaceRecord,
+) -> Result<(), String> {
+    if workspace.representation_rights.is_empty() {
+        return Err("RT1_REPRESENTATION_RIGHTS_REQUIRED".into());
+    }
+    if workspace.session_budget.is_none() {
+        return Err("RT1_BUDGET_REQUIRED".into());
+    }
+    Err("RT1_PROVIDER_COST_AND_REPRESENTATION_UNVERIFIED".into())
+}
