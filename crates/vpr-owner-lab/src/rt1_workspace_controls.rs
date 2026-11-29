@@ -3,10 +3,10 @@ use super::{
     Rt1WorkspaceService, authenticated_owner_workspace_mut, published_visitor_workspace,
     required_persona, server_now_millis,
 };
-use vpr_policy::publication_lifecycle::VisitorPermit;
 use crate::persona_persistence::commit_current_record;
 use crate::persona_transaction;
 use crate::rt1_visitor_session_manager::{PendingVisitorRevocations, VisitorSessionManager};
+use vpr_policy::publication_lifecycle::VisitorPermit;
 
 impl Rt1WorkspaceService {
     /// The scope must come from the trusted provider dispatcher, never HTTP.
@@ -127,7 +127,10 @@ impl Rt1WorkspaceService {
 pub(crate) struct VerifiedProviderScope<'a> {
     pub operation: &'a str,
     pub maximum_charge: u64,
-    pub representations: &'a [(&'a str, vpr_policy::representation_rights::RepresentationKind)],
+    pub representations: &'a [(
+        &'a str,
+        vpr_policy::representation_rights::RepresentationKind,
+    )],
     pub commercial: bool,
     pub territory: Option<&'a str>,
 }
