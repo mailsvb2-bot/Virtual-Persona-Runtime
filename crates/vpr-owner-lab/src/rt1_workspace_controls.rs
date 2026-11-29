@@ -141,7 +141,10 @@ impl Rt1WorkspaceService {
             .as_ref()
             .is_some_and(|w| w.owner_id == owner_id)
         {
-            record.workspace.as_mut().ok_or("provider owner not found")?
+            record
+                .workspace
+                .as_mut()
+                .ok_or("provider owner not found")?
         } else {
             &mut record
                 .additional_owner_personas
