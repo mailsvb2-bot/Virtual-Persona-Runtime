@@ -334,6 +334,11 @@ impl Rt1WorkspaceService {
             version,
             server_now_millis()?,
         )?;
+        let controlled = workspace.session_budget.is_some()
+            || !workspace.representation_rights.is_empty();
+        if controlled {
+            controls::require_verified_provider_scope(workspace)?;
+        }
         register()
     }
 
