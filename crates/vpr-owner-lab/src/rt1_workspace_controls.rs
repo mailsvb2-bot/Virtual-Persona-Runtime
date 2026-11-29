@@ -77,16 +77,64 @@ impl Rt1WorkspaceService {
     }
 }
 
-/// Deny configured operations until trusted per-operation representation and
-/// cost inputs are available. An owner-selected budget is not a provider tariff.
+/// Trusted dispatcher inputs for one bounded operation. The dispatcher must
+/// bind the identifiers and maximum charge to the actual provider request.
+pub(crate) struct VerifiedProviderScope<'a> {
+    pub operation: &'a str,
+    pub maximum_charge: u64,
+    pub representations: &'a [(&'a str, vpr_policy::representation_rights::RepresentationKind)],
+    pub commercial: bool,
+    pub territory: Option<&'a str>,
+}
+
+/// Validate all requested representations and reserve the upper bound in the
+/// same canonical owner record. The caller must commit before provider I/O.
 pub(super) fn require_verified_provider_scope(
-    workspace: &crate::rt1_workspace::OwnerWorkspaceRecord,
+    workspace: &mut crate::rt1_workspace::OwnerWorkspaceRecord,
+    persona_id: &str,
+    now: u64,
+    scope: Option<&VerifiedProviderScope<'_>>,
 ) -> Result<(), String> {
+    use vpr_policy::representation_rights::{RightsRequest, RightsUse};
     if workspace.representation_rights.is_empty() {
         return Err("RT1_REPRESENTATION_RIGHTS_REQUIRED".into());
     }
-    if workspace.session_budget.is_none() {
-        return Err("RT1_BUDGET_REQUIRED".into());
+    let budget = workspace
+        .session_budget
+        .as_mut()
+        .ok_or("RT1_BUDGET_REQUIRED")?;
+    let scope = scope.ok_or("RT1_PROVIDER_COST_AND_REPRESENTATION_UNVERIFIED")?;
+    if scope.representations.is_empty() {
+        return Err("RT1_REPRESENTATION_SCOPE_REQUIRED".into());
     }
-    Err("RT1_PROVIDER_COST_AND_REPRESENTATION_UNVERIFIED".into())
+    for &(representation_id, kind) in scope.representations {
+        let request = RightsRequest {
+            owner_id: &workspace.owner_id,
+            persona_id,
+            representation_id,
+            kind,
+            usage: RightsUse::PublicInteraction,
+            commercial: scope.commercial,
+            territory: scope.territory,
+            now_millis: now,
+        };
+        if !workspace
+            .representation_rights
+            .iter()
+            .any(|grant| grant.authorize(&request).is_ok())
+        {
+            return Err("RT1_REPRESENTATION_SCOPE_DENIED".into());
+        }
+    }
+    budget
+        .reserve(scope.operation, scope.maximum_charge)
+        .map_err(|error| {
+            use vpr_policy::session_budget::BudgetDenial;
+            match error {
+                BudgetDenial::Exhausted => "RT1_BUDGET_EXHAUSTED",
+                BudgetDenial::DuplicateOperation => "RT1_BUDGET_DUPLICATE_OPERATION",
+                _ => "RT1_BUDGET_RESERVATION_DENIED",
+            }
+            .into()
+        })
 }
