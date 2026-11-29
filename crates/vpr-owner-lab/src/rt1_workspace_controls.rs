@@ -120,6 +120,52 @@ impl Rt1WorkspaceService {
         commit_current_record(&record)?;
         Ok(visitors.take_for_revocation_for_owner(&owner_id))
     }
+
+    /// Settle an existing reservation from a trusted provider receipt, even
+    /// after visitor revocation. Never use a browser-supplied amount.
+    /// The caller must authenticate the receipt and bind it to the operation.
+    ///
+    /// # Errors
+    /// Denies unknown owners, reservations and conflicting charges.
+    pub fn settle_provider_charge(
+        &self,
+        owner_id: &str,
+        operation: &str,
+        amount: u64,
+    ) -> Result<(), String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let mut record = required_persona()?;
+        let workspace = if record
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.owner_id == owner_id)
+        {
+            record.workspace.as_mut().ok_or("provider owner not found")?
+        } else {
+            &mut record
+                .additional_owner_personas
+                .get_mut(owner_id)
+                .ok_or("provider owner not found")?
+                .workspace
+        };
+        workspace
+            .session_budget
+            .as_mut()
+            .ok_or("RT1_BUDGET_REQUIRED")?
+            .settle(operation, amount)
+            .map_err(|error| {
+                use vpr_policy::session_budget::BudgetDenial;
+                match error {
+                    BudgetDenial::UnknownReservation => "RT1_BUDGET_UNKNOWN_RESERVATION",
+                    BudgetDenial::ConflictingReceipt => "RT1_BUDGET_CONFLICTING_RECEIPT",
+                    BudgetDenial::AboveReservation => "RT1_BUDGET_ABOVE_RESERVATION",
+                    _ => "RT1_BUDGET_SETTLEMENT_DENIED",
+                }
+                .to_owned()
+            })?;
+        commit_current_record(&record)
+    }
 }
 
 /// Trusted dispatcher inputs for one bounded operation. The dispatcher must
