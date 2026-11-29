@@ -77,7 +77,9 @@ impl SessionBudget {
         let mut held = 0_u64;
         for entry in self.operations.values() {
             if let Some(amount) = entry.confirmed {
-                spent = spent.checked_add(amount).ok_or(BudgetDenial::InvalidLedger)?;
+                spent = spent
+                    .checked_add(amount)
+                    .ok_or(BudgetDenial::InvalidLedger)?;
             } else {
                 held = held
                     .checked_add(entry.maximum)
