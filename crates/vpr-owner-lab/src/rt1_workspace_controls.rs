@@ -1,10 +1,55 @@
 //! Owner controls using the existing canonical workspace transaction.
-use super::{Rt1WorkspaceService, authenticated_owner_workspace_mut, required_persona};
+use super::{
+    Rt1WorkspaceService, authenticated_owner_workspace_mut, published_visitor_workspace,
+    required_persona, server_now_millis,
+};
+use vpr_policy::publication_lifecycle::VisitorPermit;
 use crate::persona_persistence::commit_current_record;
 use crate::persona_transaction;
 use crate::rt1_visitor_session_manager::{PendingVisitorRevocations, VisitorSessionManager};
 
 impl Rt1WorkspaceService {
+    /// The scope must come from the trusted provider dispatcher, never HTTP.
+    /// The reservation is durable before the local lease can escape.
+    pub(crate) fn admit_scoped_provider_egress<T>(
+        &self,
+        bearer_token: &str,
+        permit: &VisitorPermit,
+        scope: Option<&VerifiedProviderScope<'_>>,
+        register: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let mut record = required_persona()?;
+        let (workspace, persona_id, version) = published_visitor_workspace(&record, permit)?;
+        let now = server_now_millis()?;
+        workspace.authorize_visitor(bearer_token, permit, persona_id, version, now)?;
+        let controlled =
+            workspace.session_budget.is_some() || !workspace.representation_rights.is_empty();
+        if !controlled && scope.is_none() {
+            return register();
+        }
+        let persona_id = persona_id.to_owned();
+        let workspace = if record
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.owner_id == permit.owner_id())
+        {
+            record.workspace.as_mut().ok_or("visitor owner not found")?
+        } else {
+            &mut record
+                .additional_owner_personas
+                .get_mut(permit.owner_id())
+                .ok_or("visitor owner not found")?
+                .workspace
+        };
+        require_verified_provider_scope(workspace, &persona_id, now, scope)?;
+        // Local registration is reversible through Drop; no network I/O here.
+        let lease = register()?;
+        commit_current_record(&record)?;
+        Ok(lease)
+    }
+
     /// Persist an owner-selected ceiling in the canonical Persona transaction.
     /// Existing reservations cannot be discarded by changing the ceiling.
     ///

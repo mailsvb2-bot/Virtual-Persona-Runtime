@@ -328,47 +328,6 @@ impl Rt1WorkspaceService {
         self.admit_scoped_provider_egress(bearer_token, permit, None, register)
     }
 
-    /// The scope must come from the trusted provider dispatcher, never HTTP.
-    /// The reservation is durable before the local lease can escape.
-    pub(crate) fn admit_scoped_provider_egress<T>(
-        &self,
-        bearer_token: &str,
-        permit: &VisitorPermit,
-        scope: Option<&controls::VerifiedProviderScope<'_>>,
-        register: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
-        crate::persona_store_lease::require_live_runtime_owner()?;
-        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
-        let mut record = required_persona()?;
-        let (workspace, persona_id, version) = published_visitor_workspace(&record, permit)?;
-        let now = server_now_millis()?;
-        workspace.authorize_visitor(bearer_token, permit, persona_id, version, now)?;
-        let controlled =
-            workspace.session_budget.is_some() || !workspace.representation_rights.is_empty();
-        if !controlled && scope.is_none() {
-            return register();
-        }
-        let persona_id = persona_id.to_owned();
-        let workspace = if record
-            .workspace
-            .as_ref()
-            .is_some_and(|w| w.owner_id == permit.owner_id())
-        {
-            record.workspace.as_mut().ok_or("visitor owner not found")?
-        } else {
-            &mut record
-                .additional_owner_personas
-                .get_mut(permit.owner_id())
-                .ok_or("visitor owner not found")?
-                .workspace
-        };
-        controls::require_verified_provider_scope(workspace, &persona_id, now, scope)?;
-        // Local registration is reversible through Drop; no network I/O here.
-        let lease = register()?;
-        commit_current_record(&record)?;
-        Ok(lease)
-    }
-
     /// Invalidate all pre-crash visitor session permits on process restart.
     /// This must durably commit BEFORE exposing an RT1 visitor listener.
     ///
