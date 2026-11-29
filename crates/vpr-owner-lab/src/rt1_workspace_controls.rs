@@ -67,6 +67,16 @@ impl Rt1WorkspaceService {
         if version != expected_persona_version {
             return Err("STALE_PERSONA_VERSION".into());
         }
+        // A newly enabled budget cannot account for already-running provider
+        // sessions. Require the owner to pause first, then republish.
+        if workspace.session_budget.is_none()
+            && matches!(
+                workspace.status(),
+                Some(vpr_policy::publication_lifecycle::PublicationStatus::Published)
+            )
+        {
+            return Err("RT1_BUDGET_ENABLE_REQUIRES_PAUSE".into());
+        }
         match &mut workspace.session_budget {
             Some(budget) => budget
                 .set_limit(limit)
