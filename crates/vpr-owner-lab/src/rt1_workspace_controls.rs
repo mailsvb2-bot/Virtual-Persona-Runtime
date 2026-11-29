@@ -77,7 +77,6 @@ impl Rt1WorkspaceService {
     }
 }
 
-
 /// Deny configured operations until trusted per-operation representation and
 /// cost inputs are available. An owner-selected budget is not a provider tariff.
 pub(super) fn require_verified_provider_scope(
