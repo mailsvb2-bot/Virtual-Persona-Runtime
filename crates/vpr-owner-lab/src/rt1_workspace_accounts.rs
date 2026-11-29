@@ -48,12 +48,18 @@ fn workspace_status(
         PublicationStatus::Paused => "paused",
         PublicationStatus::Unpublished => "unpublished",
     });
+    let usage = workspace
+        .session_budget
+        .as_ref()
+        .and_then(|budget| budget.usage().ok());
     WorkspaceStatus {
         owner_id: workspace.owner_id.clone(),
         persona_id: persona_id.to_owned(),
         persona_version,
         publication_status,
         representation_rights_count: workspace.representation_rights.len(),
+        budget_confirmed_minor_units: usage.map(|(spent, _)| spent),
+        budget_reserved_minor_units: usage.map(|(_, reserved)| reserved),
         budget_remaining_minor_units: workspace
             .session_budget
             .as_ref()

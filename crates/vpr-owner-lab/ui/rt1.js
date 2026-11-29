@@ -105,7 +105,9 @@
     el("owner-rights-budget").textContent = authorized
       ? "Записей о правах: " + (ownerSnapshot.representation_rights_count ?? "неизвестно") +
         " · Остаток бюджета (учётные единицы): " +
-        (ownerSnapshot.budget_remaining_minor_units ?? "не настроен")
+        (ownerSnapshot.budget_remaining_minor_units ?? "не настроен") +
+        " · Подтверждённые расходы: " + (ownerSnapshot.budget_confirmed_minor_units ?? "—") +
+        " · Резерв: " + (ownerSnapshot.budget_reserved_minor_units ?? "—")
       : "";
     const publicationLabel = {
       private: "закрыта", published: "опубликована",
