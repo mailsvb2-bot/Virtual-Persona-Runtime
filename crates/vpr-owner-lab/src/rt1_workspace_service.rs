@@ -15,6 +15,7 @@ use crate::rt1_workspace::OwnerWorkspaceRecord;
 mod accounts;
 #[path = "rt1_workspace_controls.rs"]
 mod controls;
+pub use controls::{VerifiedProviderPricing, VerifiedProviderQuote};
 
 #[derive(Serialize)]
 pub struct WorkspaceStatus {
