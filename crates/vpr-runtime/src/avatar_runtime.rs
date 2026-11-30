@@ -48,6 +48,7 @@ impl RealtimeAvatarHandle {
         provider: Arc<dyn RealtimeAvatarPort>,
     ) -> Option<RealtimeAvatarStopHandle> {
         if self.closed
+            || self.remote_closed
             || !matches!(
                 self.provider_session.transport,
                 RealtimeAvatarTransport::LiveKit { .. }
@@ -121,6 +122,11 @@ impl ActiveTurn {
         let mut permit = self
             .issue_provider_operation(ProviderOperation::Avatar, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
+        if permit.reservation.is_some() && !port.supports_accounted_session() {
+            return Err(ProviderExecutionError::Denied(
+                RuntimeDenyReason::EgressDenied,
+            ));
+        }
         let provider_session = port
             .create_session(&permit.cancellation)
             .map_err(ProviderExecutionError::from)?;
