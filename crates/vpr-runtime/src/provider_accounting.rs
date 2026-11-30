@@ -1,7 +1,7 @@
 //! Accounting capability supplied by the canonical owner before session activation.
+use crate::RuntimeDenyReason;
 use std::fmt::Debug;
 use vpr_integration::{ProviderDescriptor, UsageEvidence};
-use crate::RuntimeDenyReason;
 
 /// A durable reservation for exactly one provider operation. Dropping it must
 /// NOT release funds: the provider outcome may be unknown.

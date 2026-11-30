@@ -538,7 +538,8 @@ impl ActiveTurn {
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
         let operation = ProviderOperation::Avatar;
-        let permit = self.issue_provider_permit(&operation.required_scope(), operation.data_class())?;
+        let permit =
+            self.issue_provider_permit(&operation.required_scope(), operation.data_class())?;
         port.interrupt(&handle.provider_session, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }

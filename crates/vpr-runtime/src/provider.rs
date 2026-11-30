@@ -4,8 +4,8 @@ use vpr_policy::{AuthorityScope, DataClass};
 use crate::cancellation::ProviderCancellation;
 use crate::error::{ProviderExecutionError, RuntimeDenyReason};
 use crate::execution_gate::ProviderEgressGuard;
-use crate::provider_accounting::ProviderReservation;
 pub(crate) use crate::provider_accounting::ProviderOperation;
+use crate::provider_accounting::ProviderReservation;
 
 /// Internal linearized capability for one immediate provider operation.
 ///
