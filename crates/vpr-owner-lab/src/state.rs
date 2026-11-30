@@ -275,9 +275,10 @@ impl OwnerLabEngine {
         accounting: Arc<dyn vpr_runtime::ProviderAccounting>,
     ) -> Result<(), LabError> {
         if self.provider_accounting.is_some()
-            || self.session.as_ref().is_some_and(|session| {
-                session.state() != RealtimeSessionState::Closed
-            })
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.state() != RealtimeSessionState::Closed)
         {
             return Err(LabError::InvalidState);
         }
