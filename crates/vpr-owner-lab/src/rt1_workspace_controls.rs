@@ -268,7 +268,10 @@ pub(super) fn require_verified_provider_scope(
 /// Trusted server-verified quote in the existing ledger denomination.
 pub struct VerifiedProviderQuote {
     pub maximum_charge: u64,
-    pub representations: Vec<(String, vpr_policy::representation_rights::RepresentationKind)>,
+    pub representations: Vec<(
+        String,
+        vpr_policy::representation_rights::RepresentationKind,
+    )>,
     pub commercial: bool,
     pub territory: Option<String>,
 }
@@ -352,9 +355,7 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
             territory: quote.territory.as_deref(),
         };
         self.workspace
-            .admit_scoped_provider_egress(&self.bearer_token, &self.permit, Some(&scope), || {
-                Ok(())
-            })
+            .admit_scoped_provider_egress(&self.bearer_token, &self.permit, Some(&scope), || Ok(()))
             .map_err(|_| RuntimeDenyReason::EgressDenied)?;
         Ok(Box::new(OwnerProviderReservation {
             workspace: std::sync::Arc::clone(&self.workspace),
