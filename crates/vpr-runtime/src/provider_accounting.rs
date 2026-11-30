@@ -11,6 +11,15 @@ pub trait ProviderReservation: Debug + Send + Sync {
     /// # Errors
     /// Rejects inconsistent or unpersistable receipts.
     fn settle(&self, evidence: &UsageEvidence) -> Result<(), RuntimeDenyReason>;
+
+    /// Revalidate current authority for an operation covered by this reservation.
+    /// No new reservation is created. Unsupported implementations deny.
+    ///
+    /// # Errors
+    /// Denies stale authority or a reservation that cannot be reused.
+    fn authorize_continuation(&self) -> Result<(), RuntimeDenyReason> {
+        Err(RuntimeDenyReason::EgressDenied)
+    }
 }
 
 /// Existing owner ledger adapter; runtime does not own another balance.
