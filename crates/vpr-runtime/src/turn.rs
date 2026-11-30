@@ -6,9 +6,9 @@ use vpr_domain::{
     TurnExecutionSnapshot, TurnId, TurnState,
 };
 use vpr_integration::{
-    AudioInput, AvatarPort, GeneratedAudioSink, GeneratedTextSink, GeneratedVideoSink, LlmPort,
-    LlmRequest, LlmTextStream, SttAudioStream, SttPort, SttRequest, SttStreamEvent,
-    SttStreamRequest, Transcript, TtsPort, TtsRequest, UsageEvidence,
+    AudioInput, AvatarPort, CancellationProbe, GeneratedAudioSink, GeneratedTextSink,
+    GeneratedVideoSink, LlmPort, LlmRequest, LlmTextStream, SttAudioStream, SttPort, SttRequest,
+    SttStreamEvent, SttStreamRequest, Transcript, TtsPort, TtsRequest, UsageEvidence,
 };
 use vpr_policy::{AuthorityScope, AuthorizationSnapshot, DataClass};
 
@@ -282,7 +282,15 @@ impl ActiveTurn {
     ) -> Result<ProviderExecutionPermit, RuntimeDenyReason> {
         let required_scope = operation.required_scope();
         let mut permit = self.issue_provider_permit(&required_scope, operation.data_class())?;
+        if permit.cancellation.is_cancelled() {
+            return Err(RuntimeDenyReason::TurnCancelled);
+        }
         permit.reservation = self.gate.reserve_provider(operation, provider)?;
+        // Durable reservation can overlap revocation. Do not dispatch a
+        // cancelled permit even when the owner transaction succeeded.
+        if permit.cancellation.is_cancelled() {
+            return Err(RuntimeDenyReason::TurnCancelled);
+        }
         Ok(permit)
     }
 
