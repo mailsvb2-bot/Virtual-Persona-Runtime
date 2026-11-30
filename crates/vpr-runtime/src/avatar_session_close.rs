@@ -29,12 +29,14 @@ impl ActiveSession {
                 .map_err(ProviderExecutionError::from)?;
             handle.remote_closed = true;
         }
-        if handle.reservation.is_some() {
-            // A transport close is not a billing receipt. Keep the durable
-            // reservation and retry handle until authenticated settlement.
-            return Err(ProviderExecutionError::Denied(
-                RuntimeDenyReason::EgressDenied,
-            ));
+        if let Some(reservation) = &handle.reservation {
+            // Transport closure alone cannot settle billing. On receipt or
+            // ledger failure retain the handle for a settlement-only retry.
+            let evidence = port
+                .closed_session_usage(&handle.provider_session)
+                .map_err(ProviderExecutionError::from)?;
+            reservation.settle(&evidence)?;
+            handle.reservation = None;
         }
         handle.closed = true;
         Ok(())
