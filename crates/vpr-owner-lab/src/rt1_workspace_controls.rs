@@ -9,6 +9,25 @@ use crate::rt1_visitor_session_manager::{PendingVisitorRevocations, VisitorSessi
 use vpr_policy::publication_lifecycle::VisitorPermit;
 
 impl Rt1WorkspaceService {
+    /// Construct accounting from an authenticated visitor and trusted server pricing.
+    ///
+    /// # Errors
+    /// Denies stale or invalid publication authority.
+    pub fn provider_accounting(
+        self: &std::sync::Arc<Self>,
+        bearer_token: String,
+        pricing: std::sync::Arc<dyn VerifiedProviderPricing>,
+    ) -> Result<std::sync::Arc<dyn vpr_runtime::ProviderAccounting>, String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let permit = self.admit_visitor_turn(&bearer_token, server_now_millis()?)?;
+        Ok(std::sync::Arc::new(OwnerProviderAccounting {
+            workspace: std::sync::Arc::clone(self),
+            bearer_token,
+            permit,
+            pricing,
+        }))
+    }
+
     /// The scope must come from the trusted provider dispatcher, never HTTP.
     /// The reservation is durable before the local lease can escape.
     pub(crate) fn admit_scoped_provider_egress<T>(
@@ -244,4 +263,123 @@ pub(super) fn require_verified_provider_scope(
             }
             .into()
         })
+}
+
+/// Trusted server-verified quote in the existing ledger denomination.
+pub struct VerifiedProviderQuote {
+    pub maximum_charge: u64,
+    pub representations: Vec<(String, vpr_policy::representation_rights::RepresentationKind)>,
+    pub commercial: bool,
+    pub territory: Option<String>,
+}
+
+/// Provider-specific pricing and receipt verification, without owning balances.
+pub trait VerifiedProviderPricing: std::fmt::Debug + Send + Sync {
+    /// Return a verified upper bound for the complete operation.
+    ///
+    /// # Errors
+    /// Denies unknown pricing or unbounded operations.
+    fn quote(
+        &self,
+        operation: vpr_runtime::ProviderOperation,
+        provider: &vpr_integration::ProviderDescriptor,
+    ) -> Result<VerifiedProviderQuote, vpr_runtime::RuntimeDenyReason>;
+
+    /// Authenticate and convert the final charge to ledger units.
+    ///
+    /// # Errors
+    /// Denies unverified or inconsistent receipts.
+    fn confirmed_charge(
+        &self,
+        operation_id: &str,
+        provider: &vpr_integration::ProviderDescriptor,
+        evidence: &vpr_integration::UsageEvidence,
+    ) -> Result<u64, vpr_runtime::RuntimeDenyReason>;
+}
+
+struct OwnerProviderAccounting {
+    workspace: std::sync::Arc<Rt1WorkspaceService>,
+    bearer_token: String,
+    permit: VisitorPermit,
+    pricing: std::sync::Arc<dyn VerifiedProviderPricing>,
+}
+
+impl std::fmt::Debug for OwnerProviderAccounting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OwnerProviderAccounting")
+            .finish_non_exhaustive()
+    }
+}
+
+struct OwnerProviderReservation {
+    workspace: std::sync::Arc<Rt1WorkspaceService>,
+    owner_id: String,
+    operation_id: String,
+    provider: vpr_integration::ProviderDescriptor,
+    pricing: std::sync::Arc<dyn VerifiedProviderPricing>,
+}
+
+impl std::fmt::Debug for OwnerProviderReservation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OwnerProviderReservation")
+            .finish_non_exhaustive()
+    }
+}
+
+impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
+    fn reserve(
+        &self,
+        operation: vpr_runtime::ProviderOperation,
+        provider: &vpr_integration::ProviderDescriptor,
+    ) -> Result<Box<dyn vpr_runtime::ProviderReservation>, vpr_runtime::RuntimeDenyReason> {
+        use vpr_runtime::RuntimeDenyReason;
+        let quote = self.pricing.quote(operation, provider)?;
+        let mut nonce = [0_u8; 16];
+        getrandom::fill(&mut nonce).map_err(|_| RuntimeDenyReason::InternalError)?;
+        let operation_id = format!("{:032x}", u128::from_be_bytes(nonce));
+        let representations = quote
+            .representations
+            .iter()
+            .map(|(id, kind)| (id.as_str(), *kind))
+            .collect::<Vec<_>>();
+        let scope = VerifiedProviderScope {
+            operation: &operation_id,
+            maximum_charge: quote.maximum_charge,
+            representations: &representations,
+            commercial: quote.commercial,
+            territory: quote.territory.as_deref(),
+        };
+        self.workspace
+            .admit_scoped_provider_egress(&self.bearer_token, &self.permit, Some(&scope), || {
+                Ok(())
+            })
+            .map_err(|_| RuntimeDenyReason::EgressDenied)?;
+        Ok(Box::new(OwnerProviderReservation {
+            workspace: std::sync::Arc::clone(&self.workspace),
+            owner_id: self.permit.owner_id().to_owned(),
+            operation_id,
+            provider: provider.clone(),
+            pricing: std::sync::Arc::clone(&self.pricing),
+        }))
+    }
+}
+
+impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
+    fn settle(
+        &self,
+        evidence: &vpr_integration::UsageEvidence,
+    ) -> Result<(), vpr_runtime::RuntimeDenyReason> {
+        use vpr_runtime::RuntimeDenyReason;
+        if evidence.provider_charge_microunits.is_none() {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
+        let amount = self
+            .pricing
+            .confirmed_charge(&self.operation_id, &self.provider, evidence)?;
+        self.workspace
+            .settle_provider_charge(&self.owner_id, &self.operation_id, amount)
+            .map_err(|_| RuntimeDenyReason::EgressDenied)
+    }
 }
