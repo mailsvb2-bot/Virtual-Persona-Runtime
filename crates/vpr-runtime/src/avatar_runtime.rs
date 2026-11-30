@@ -15,7 +15,7 @@ use crate::audio_stage_timing::{RealtimeAudioStageTimings, elapsed_stage, log_pc
 use crate::avatar_output_error::RealtimeAvatarOutputError;
 use crate::error::{ProviderExecutionError, RuntimeDenyReason};
 use crate::provider::ProviderOperation;
-use crate::{ActiveSession, ActiveTurn, OutputDeliveryHandle};
+use crate::{ActiveTurn, OutputDeliveryHandle};
 
 #[path = "avatar_session_close.rs"]
 mod session_close;
