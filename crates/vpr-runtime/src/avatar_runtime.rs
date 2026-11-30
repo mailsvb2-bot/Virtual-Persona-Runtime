@@ -23,6 +23,8 @@ pub struct RealtimeAvatarHandle {
     provider_session: RealtimeAvatarSession,
     client_control: Option<RealtimeAvatarClientControl>,
     closed: bool,
+    reservation: Option<Box<dyn crate::ProviderReservation>>,
+    remote_closed: bool,
 }
 
 impl Debug for RealtimeAvatarHandle {
@@ -113,7 +115,7 @@ impl ActiveTurn {
         &self,
         port: &dyn RealtimeAvatarPort,
     ) -> Result<RealtimeAvatarHandle, ProviderExecutionError> {
-        let permit = self
+        let mut permit = self
             .issue_provider_operation(ProviderOperation::Avatar, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
         let provider_session = port
@@ -132,6 +134,8 @@ impl ActiveTurn {
             provider_session,
             client_control,
             closed: false,
+            reservation: permit.reservation.take(),
+            remote_closed: false,
         })
     }
 
@@ -558,6 +562,7 @@ impl ActiveTurn {
         handle: &RealtimeAvatarHandle,
     ) -> Result<(), ProviderExecutionError> {
         if handle.closed
+            || handle.remote_closed
             || handle.session_id != self.session_id
             || handle.provider != port.descriptor()
         {
@@ -590,8 +595,18 @@ impl ActiveSession {
         if handle.closed {
             return Ok(());
         }
-        port.close_session(&handle.provider_session)
-            .map_err(ProviderExecutionError::from)?;
+        if !handle.remote_closed {
+            port.close_session(&handle.provider_session)
+                .map_err(ProviderExecutionError::from)?;
+            handle.remote_closed = true;
+        }
+        if handle.reservation.is_some() {
+            // A transport close is not a billing receipt. Keep the durable
+            // reservation and retry handle until authenticated settlement.
+            return Err(ProviderExecutionError::Denied(
+                RuntimeDenyReason::EgressDenied,
+            ));
+        }
         handle.closed = true;
         Ok(())
     }
