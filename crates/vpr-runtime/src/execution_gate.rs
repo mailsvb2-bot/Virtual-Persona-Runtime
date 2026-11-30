@@ -91,6 +91,10 @@ impl SessionExecutionGate {
         self.accounting.set(accounting).map_err(|_| ())
     }
 
+    pub(crate) fn has_accounting(&self) -> bool {
+        self.accounting.get().is_some()
+    }
+
     pub(crate) fn reserve_provider(
         &self,
         operation: crate::ProviderOperation,
