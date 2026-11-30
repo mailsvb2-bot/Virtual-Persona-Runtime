@@ -368,6 +368,14 @@ impl OwnerLabEngine {
     /// # Errors
     /// Returns a stable reason and never marks provider cleanup complete unless confirmed.
     pub fn close(&mut self) -> Result<(), LabError> {
+        // Withdraw local authority before attempting fallible remote cleanup.
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.state() == RealtimeSessionState::Active)
+        {
+            self.revoke_authority()?;
+        }
         self.cancel_avatar_preparation();
         self.close_avatar_resource()?;
         let session = self.session.as_mut().ok_or(LabError::InvalidState)?;
