@@ -1,4 +1,7 @@
-use super::*;
+use super::RealtimeAvatarHandle;
+use crate::ActiveSession;
+use crate::error::{ProviderExecutionError, RuntimeDenyReason};
+use vpr_integration::RealtimeAvatarPort;
 
 impl ActiveSession {
     /// Closes a runtime-issued avatar handle owned by this session.
