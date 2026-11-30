@@ -44,6 +44,20 @@ impl Rt1OwnerController {
         }
     }
 
+    /// Bind trusted pricing to the existing owner workspace before visitor startup.
+    ///
+    /// # Errors
+    /// Denies invalid visitor authority or an engine that already started.
+    pub fn bind_visitor_accounting(
+        &self,
+        engine: &mut crate::OwnerLabEngine,
+        visitor_token: &str,
+        pricing: Arc<dyn crate::VerifiedProviderPricing>,
+    ) -> Result<(), String> {
+        let accounting = self.workspace.provider_accounting(visitor_token.to_owned(), pricing)?;
+        engine.bind_provider_accounting(accounting).map_err(|error| error.code().to_owned())
+    }
+
     /// Read the reviewed Persona identity from the SAME durable workspace
     /// used to admit and revoke visitor sessions.
     ///
