@@ -119,14 +119,14 @@ impl ActiveTurn {
         &self,
         port: &dyn RealtimeAvatarPort,
     ) -> Result<RealtimeAvatarHandle, ProviderExecutionError> {
-        let mut permit = self
-            .issue_provider_operation(ProviderOperation::Avatar, &port.descriptor())
-            .map_err(ProviderExecutionError::from)?;
-        if permit.reservation.is_some() && !port.supports_accounted_session() {
+        if self.gate.has_accounting() && !port.supports_accounted_session() {
             return Err(ProviderExecutionError::Denied(
                 RuntimeDenyReason::EgressDenied,
             ));
         }
+        let mut permit = self
+            .issue_provider_operation(ProviderOperation::Avatar, &port.descriptor())
+            .map_err(ProviderExecutionError::from)?;
         let provider_session = port
             .create_session(&permit.cancellation)
             .map_err(ProviderExecutionError::from)?;
