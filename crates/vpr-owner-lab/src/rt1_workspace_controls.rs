@@ -221,15 +221,35 @@ pub(super) fn require_verified_provider_scope(
     now: u64,
     scope: Option<&VerifiedProviderScope<'_>>,
 ) -> Result<(), String> {
-    use vpr_policy::representation_rights::{RightsRequest, RightsUse};
     if workspace.representation_rights.is_empty() {
         return Err("RT1_REPRESENTATION_RIGHTS_REQUIRED".into());
     }
+    let scope = scope.ok_or("RT1_PROVIDER_COST_AND_REPRESENTATION_UNVERIFIED")?;
+    require_representation_rights(workspace, persona_id, now, scope)?;
     let budget = workspace
         .session_budget
         .as_mut()
         .ok_or("RT1_BUDGET_REQUIRED")?;
-    let scope = scope.ok_or("RT1_PROVIDER_COST_AND_REPRESENTATION_UNVERIFIED")?;
+    budget
+        .reserve(scope.operation, scope.maximum_charge)
+        .map_err(|error| {
+            use vpr_policy::session_budget::BudgetDenial;
+            match error {
+                BudgetDenial::Exhausted => "RT1_BUDGET_EXHAUSTED",
+                BudgetDenial::DuplicateOperation => "RT1_BUDGET_DUPLICATE_OPERATION",
+                _ => "RT1_BUDGET_RESERVATION_DENIED",
+            }
+            .into()
+        })
+}
+
+fn require_representation_rights(
+    workspace: &crate::rt1_workspace::OwnerWorkspaceRecord,
+    persona_id: &str,
+    now: u64,
+    scope: &VerifiedProviderScope<'_>,
+) -> Result<(), String> {
+    use vpr_policy::representation_rights::{RightsRequest, RightsUse};
     if scope.representations.is_empty() {
         return Err("RT1_REPRESENTATION_SCOPE_REQUIRED".into());
     }
@@ -252,17 +272,7 @@ pub(super) fn require_verified_provider_scope(
             return Err("RT1_REPRESENTATION_SCOPE_DENIED".into());
         }
     }
-    budget
-        .reserve(scope.operation, scope.maximum_charge)
-        .map_err(|error| {
-            use vpr_policy::session_budget::BudgetDenial;
-            match error {
-                BudgetDenial::Exhausted => "RT1_BUDGET_EXHAUSTED",
-                BudgetDenial::DuplicateOperation => "RT1_BUDGET_DUPLICATE_OPERATION",
-                _ => "RT1_BUDGET_RESERVATION_DENIED",
-            }
-            .into()
-        })
+    Ok(())
 }
 
 /// Trusted server-verified quote in the existing ledger denomination.
@@ -318,6 +328,9 @@ impl std::fmt::Debug for OwnerProviderAccounting {
 struct OwnerProviderReservation {
     workspace: std::sync::Arc<Rt1WorkspaceService>,
     owner_id: String,
+    bearer_token: String,
+    permit: VisitorPermit,
+    quote: VerifiedProviderQuote,
     operation_id: String,
     provider: vpr_integration::ProviderDescriptor,
     pricing: std::sync::Arc<dyn VerifiedProviderPricing>,
@@ -360,6 +373,9 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
         Ok(Box::new(OwnerProviderReservation {
             workspace: std::sync::Arc::clone(&self.workspace),
             owner_id: self.permit.owner_id().to_owned(),
+            bearer_token: self.bearer_token.clone(),
+            permit: self.permit.clone(),
+            quote,
             operation_id,
             provider: provider.clone(),
             pricing: std::sync::Arc::clone(&self.pricing),
@@ -368,6 +384,11 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
 }
 
 impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
+    fn authorize_continuation(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
+        self.check_continuation()
+            .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
+    }
+
     fn settle(
         &self,
         evidence: &vpr_integration::UsageEvidence,
@@ -382,5 +403,36 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
         self.workspace
             .settle_provider_charge(&self.owner_id, &self.operation_id, amount)
             .map_err(|_| RuntimeDenyReason::EgressDenied)
+    }
+}
+
+impl OwnerProviderReservation {
+    fn check_continuation(&self) -> Result<(), String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.workspace.transaction)?;
+        let record = required_persona()?;
+        let (workspace, persona_id, version) = published_visitor_workspace(&record, &self.permit)?;
+        let now = server_now_millis()?;
+        workspace.authorize_visitor(&self.bearer_token, &self.permit, persona_id, version, now)?;
+        let representations = self
+            .quote
+            .representations
+            .iter()
+            .map(|(id, kind)| (id.as_str(), *kind))
+            .collect::<Vec<_>>();
+        let scope = VerifiedProviderScope {
+            operation: &self.operation_id,
+            maximum_charge: self.quote.maximum_charge,
+            representations: &representations,
+            commercial: self.quote.commercial,
+            territory: self.quote.territory.as_deref(),
+        };
+        require_representation_rights(workspace, persona_id, now, &scope)?;
+        workspace
+            .session_budget
+            .as_ref()
+            .ok_or("RT1_BUDGET_REQUIRED")?
+            .require_outstanding(&self.operation_id)
+            .map_err(|_| "RT1_BUDGET_RESERVATION_DENIED".into())
     }
 }
