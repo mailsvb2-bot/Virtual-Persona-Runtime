@@ -159,7 +159,7 @@ impl ActiveTurn {
         answer: &WebRtcSessionDescription,
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
-        let permit = self.avatar_permit(port)?;
+        let permit = self.avatar_permit(port, handle)?;
         port.submit_answer(&handle.provider_session, answer, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
@@ -175,7 +175,7 @@ impl ActiveTurn {
         candidate: &WebRtcIceCandidate,
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
-        let permit = self.avatar_permit(port)?;
+        let permit = self.avatar_permit(port, handle)?;
         port.submit_ice_candidate(&handle.provider_session, candidate, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
@@ -191,7 +191,7 @@ impl ActiveTurn {
         text: &str,
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
-        let permit = self.avatar_permit(port)?;
+        let permit = self.avatar_permit(port, handle)?;
         port.speak_text(&handle.provider_session, text, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
@@ -212,7 +212,7 @@ impl ActiveTurn {
         self.validate_avatar_handle(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let permit = self
-            .avatar_permit(port)
+            .avatar_permit(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let segment_id = self
             .begin_output_segment()
@@ -265,7 +265,7 @@ impl ActiveTurn {
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
         let audio = self.authorized_realtime_pcm(tts, text)?;
-        let permit = self.avatar_permit(port)?;
+        let permit = self.avatar_permit(port, handle)?;
         port.speak_pcm(
             &handle.provider_session,
             audio.pcm(),
@@ -308,7 +308,7 @@ impl ActiveTurn {
         let first_pcm_millis = elapsed_stage(stage_started);
         // A fresh permit is mandatory AFTER potentially slow synthesis.
         let permit = self
-            .avatar_permit(port)
+            .avatar_permit(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let segment_id = self
             .begin_output_segment()
@@ -351,7 +351,7 @@ impl ActiveTurn {
         self.validate_avatar_handle(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let avatar_permit = self
-            .avatar_permit(port)
+            .avatar_permit(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let segment_id = self
             .begin_output_segment()
@@ -459,7 +459,7 @@ impl ActiveTurn {
         audio_url: &str,
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
-        let permit = self.avatar_permit(port)?;
+        let permit = self.avatar_permit(port, handle)?;
         port.speak_audio_url(&handle.provider_session, audio_url, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
@@ -506,7 +506,7 @@ impl ActiveTurn {
                 },
             ));
         }
-        let permit = self.avatar_permit(port)?;
+        let permit = self.avatar_permit(port, handle)?;
         port.prepare_client_interrupt(&handle.provider_session, playback_id, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
@@ -527,7 +527,7 @@ impl ActiveTurn {
         self.validate_avatar_handle(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let permit = self
-            .avatar_permit(port)
+            .avatar_permit(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let segment_id = self
             .begin_output_segment()
@@ -560,9 +560,20 @@ impl ActiveTurn {
     fn avatar_permit(
         &self,
         port: &dyn RealtimeAvatarPort,
+        handle: &RealtimeAvatarHandle,
     ) -> Result<crate::provider::ProviderExecutionPermit, ProviderExecutionError> {
-        self.issue_provider_operation(ProviderOperation::Avatar, &port.descriptor())
-            .map_err(ProviderExecutionError::from)
+        self.validate_avatar_handle(port, handle)?;
+        let operation = ProviderOperation::Avatar;
+        let permit =
+            self.issue_provider_permit(&operation.required_scope(), operation.data_class())?;
+        if let Some(reservation) = &handle.reservation {
+            reservation.authorize_continuation()?;
+        } else if self.gate.has_accounting() {
+            return Err(ProviderExecutionError::Denied(
+                RuntimeDenyReason::EgressDenied,
+            ));
+        }
+        Ok(permit)
     }
 
     fn validate_avatar_handle(
