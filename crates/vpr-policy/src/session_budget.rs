@@ -114,6 +114,22 @@ impl SessionBudget {
         Ok(())
     }
 
+    /// Verify that the exact operation still has an outstanding reservation.
+    ///
+    /// # Errors
+    /// Denies invalid ledgers, unknown operations and settled reservations.
+    pub fn require_outstanding(&self, operation: &str) -> Result<(), BudgetDenial> {
+        self.remaining()?;
+        let entry = self
+            .operations
+            .get(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if entry.confirmed.is_some() {
+            return Err(BudgetDenial::ConflictingReceipt);
+        }
+        Ok(())
+    }
+
     /// Record an authenticated, final provider charge. Replaying the same
     /// receipt is harmless. An unknown outcome must not call this method.
     ///
@@ -156,7 +172,12 @@ mod tests {
         assert_eq!(budget.remaining(), Ok(30));
         assert_eq!(budget.usage(), Ok((0, 70)));
         assert_eq!(budget.settle("a", 71), Err(BudgetDenial::AboveReservation));
+        assert_eq!(budget.require_outstanding("a"), Ok(()));
         assert_eq!(budget.settle("a", 20), Ok(()));
+        assert_eq!(
+            budget.require_outstanding("a"),
+            Err(BudgetDenial::ConflictingReceipt)
+        );
         assert_eq!(budget.settle("a", 20), Ok(()));
         assert_eq!(
             budget.settle("a", 21),
