@@ -32,6 +32,24 @@ impl ProviderExecutionPermit {
         Ok(())
     }
 
+    /// Persist authenticated usage even if authority is revoked during I/O.
+    /// Cancellation still wins over output delivery; unknown usage stays held.
+    pub(crate) fn dispatch_accounted<T>(
+        &self,
+        operation: impl FnOnce(&dyn CancellationProbe) -> Result<T, ProviderError>,
+        usage: impl FnOnce(&T) -> &vpr_integration::UsageEvidence,
+    ) -> Result<T, ProviderExecutionError> {
+        let mut settlement = Ok(());
+        let result = self.dispatch(|cancellation| {
+            let value = operation(cancellation)?;
+            settlement = self.settle(usage(&value));
+            Ok(value)
+        });
+        let value = result?;
+        settlement?;
+        Ok(value)
+    }
+
     /// Check the same canonical cancellation before and after provider I/O.
     /// Even a misbehaving provider's late success is never authorized output.
     pub(crate) fn dispatch<T>(

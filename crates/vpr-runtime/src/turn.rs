@@ -328,9 +328,10 @@ impl ActiveTurn {
         let permit = self
             .issue_provider_operation(ProviderOperation::Llm, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
-        let usage = permit.dispatch(|cancellation| port.stream(request, cancellation, sink))?;
-        permit.settle(&usage)?;
-        Ok(usage)
+        permit.dispatch_accounted(
+            |cancellation| port.stream(request, cancellation, sink),
+            |usage| usage,
+        )
     }
 
     /// Opens one full-duplex STT stream through the canonical provider enforcement boundary.
@@ -366,9 +367,10 @@ impl ActiveTurn {
         let permit = self
             .issue_provider_operation(ProviderOperation::Stt, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
-        let result = permit.dispatch(|cancellation| port.transcribe(request, cancellation))?;
-        permit.settle(&result.1)?;
-        Ok(result)
+        permit.dispatch_accounted(
+            |cancellation| port.transcribe(request, cancellation),
+            |result| &result.1,
+        )
     }
 
     /// Executes one TTS operation through the canonical provider enforcement boundary.
@@ -385,9 +387,10 @@ impl ActiveTurn {
         let permit = self
             .issue_provider_operation(ProviderOperation::Tts, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
-        let usage = permit.dispatch(|cancellation| port.synthesize(request, cancellation, sink))?;
-        permit.settle(&usage)?;
-        Ok(usage)
+        permit.dispatch_accounted(
+            |cancellation| port.synthesize(request, cancellation, sink),
+            |usage| usage,
+        )
     }
 
     /// Executes one avatar-render operation through the canonical provider enforcement boundary.
@@ -404,9 +407,10 @@ impl ActiveTurn {
         let permit = self
             .issue_provider_operation(ProviderOperation::Avatar, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
-        let usage = permit.dispatch(|cancellation| port.render(audio, cancellation, sink))?;
-        permit.settle(&usage)?;
-        Ok(usage)
+        permit.dispatch_accounted(
+            |cancellation| port.render(audio, cancellation, sink),
+            |usage| usage,
+        )
     }
 
     /// Moves an authorized turn into processing.
