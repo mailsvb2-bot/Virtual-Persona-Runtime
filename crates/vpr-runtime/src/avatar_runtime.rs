@@ -131,7 +131,15 @@ impl ActiveTurn {
             .create_session(&permit.cancellation)
             .map_err(ProviderExecutionError::from)?;
         if vpr_integration::CancellationProbe::is_cancelled(&permit.cancellation) {
-            let _cleanup = port.close_session(&provider_session);
+            // A cancelled CREATE can still incur a charge. Only a confirmed
+            // close and final provider receipt may release its reservation.
+            if port.close_session(&provider_session).is_ok() {
+                if let Some(reservation) = &permit.reservation {
+                    if let Ok(evidence) = port.closed_session_usage(&provider_session) {
+                        let _settlement = reservation.settle(&evidence);
+                    }
+                }
+            }
             return Err(ProviderExecutionError::Denied(
                 RuntimeDenyReason::TurnCancelled,
             ));
@@ -550,9 +558,7 @@ impl ActiveTurn {
         handle: &RealtimeAvatarHandle,
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
-        let operation = ProviderOperation::Avatar;
-        let permit =
-            self.issue_provider_permit(&operation.required_scope(), operation.data_class())?;
+        let permit = self.avatar_permit(port, handle)?;
         port.interrupt(&handle.provider_session, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
