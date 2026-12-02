@@ -203,6 +203,7 @@ impl DidEchoRegistry {
 
     /// Canonical finalizer: STOP acknowledgement is preserved until the
     /// publisher is forgotten, including when interrupt ran earlier.
+    #[cfg(test)]
     pub(crate) fn close_session(
         &self,
         backend: &dyn DidEchoBackend,
