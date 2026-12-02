@@ -82,29 +82,31 @@ impl DidAgentStreamsAvatar {
         // viewer grant. Remote V2 STOP remains unconfirmed, so fail closed
         // as unavailable (not a safely compensated cancellation).
         if cancellation.is_cancelled() {
+            let _ = crate::session_termination::close_v2(self, &session);
             return Err(ProviderError {
                 kind: ProviderErrorKind::Unavailable,
                 retryable: false,
             });
         }
-        self.echo_sessions
-            .open_session(
-                backend.as_ref(),
-                &session.provider_session_id,
-                &session_url,
-                &secret,
-                cancellation,
-            )
-            .map_err(|error| ProviderError {
+        if let Err(error) = self.echo_sessions.open_session(
+            backend.as_ref(),
+            &session.provider_session_id,
+            &session_url,
+            &secret,
+            cancellation,
+        ) {
+            // Compensate the known remote allocation through canonical close.
+            let _ = crate::session_termination::close_v2(self, &session);
+            return Err(ProviderError {
                 kind: error.kind,
                 retryable: false,
-            })?;
+            });
+        }
         // OPEN can finish just before revoke. Fence the private sender again
         // before handing the viewer its grant. A failed local STOP retains the
         // registry identity for retry; it does not prove remote D-ID RTP STOP.
         if cancellation.is_cancelled() {
-            self.echo_sessions
-                .close_session(backend.as_ref(), &session.provider_session_id)?;
+            let _ = crate::session_termination::close_v2(self, &session);
             return Err(ProviderError {
                 kind: ProviderErrorKind::Unavailable,
                 retryable: false,
