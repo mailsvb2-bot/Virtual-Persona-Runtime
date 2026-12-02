@@ -127,15 +127,7 @@ impl ActiveTurn {
         let mut permit = self
             .issue_provider_operation(ProviderOperation::Avatar, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
-        // CREATE cannot use dispatch(): a late successful allocation must
-        // retain its exact identity for compensating STOP. Revalidate the
-        // same durable reservation before entering that special path.
-        if let Some(reservation) = &permit.reservation {
-            reservation.authorize_continuation()?;
-        }
-        if permit.cancellation.is_cancelled() {
-            return Err(RuntimeDenyReason::TurnCancelled.into());
-        }
+        permit.authorize_dispatch()?;
         let provider_session = port
             .create_session(&permit.cancellation)
             .map_err(ProviderExecutionError::from)?;

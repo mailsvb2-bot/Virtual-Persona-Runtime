@@ -22,6 +22,22 @@ pub(crate) struct ProviderExecutionPermit {
 }
 
 impl ProviderExecutionPermit {
+    /// Revalidate the canonical reservation immediately before provider I/O.
+    /// CREATE uses this separately to preserve late allocation identity for STOP.
+    pub(crate) fn authorize_dispatch(&self) -> Result<(), ProviderExecutionError> {
+        if self.cancellation.is_cancelled() {
+            return Err(RuntimeDenyReason::TurnCancelled.into());
+        }
+        if let Some(reservation) = &self.reservation {
+            reservation.authorize_continuation()?;
+        }
+        // The durable authority check may overlap cancellation.
+        if self.cancellation.is_cancelled() {
+            return Err(RuntimeDenyReason::TurnCancelled.into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn settle(
         &self,
         usage: &vpr_integration::UsageEvidence,
@@ -56,20 +72,7 @@ impl ProviderExecutionPermit {
         &self,
         operation: impl FnOnce(&dyn CancellationProbe) -> Result<T, ProviderError>,
     ) -> Result<T, ProviderExecutionError> {
-        if self.cancellation.is_cancelled() {
-            return Err(ProviderExecutionError::Denied(
-                RuntimeDenyReason::TurnCancelled,
-            ));
-        }
-        if let Some(reservation) = &self.reservation {
-            reservation.authorize_continuation()?;
-        }
-        // The durable authority check may overlap cancellation.
-        if self.cancellation.is_cancelled() {
-            return Err(ProviderExecutionError::Denied(
-                RuntimeDenyReason::TurnCancelled,
-            ));
-        }
+        self.authorize_dispatch()?;
         let result = operation(&self.cancellation);
         if self.cancellation.is_cancelled() {
             return match result {
