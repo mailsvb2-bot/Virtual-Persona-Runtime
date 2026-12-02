@@ -207,8 +207,13 @@ fn finish_after_quiescence(state: &AppState, close: bool, expected_generation: u
         if state.voice_streams.wait_until_quiescent()
             && provider_egress_quiescent(state, Duration::from_millis(100))
         {
-            let _ = complete_deferred_session(state, close, expected_generation);
-            return;
+            if complete_deferred_session(state, close, expected_generation).is_ok() {
+                return;
+            }
+            // Keep the generation fenced and retry bounded cleanup instead
+            // of silently abandoning it on a transient provider failure.
+            eprintln!("session cleanup unconfirmed; retrying fenced generation");
+            thread::sleep(Duration::from_millis(250));
         }
     }
     // Remain fenced and visibly unfinished. A later explicit Close can retry;

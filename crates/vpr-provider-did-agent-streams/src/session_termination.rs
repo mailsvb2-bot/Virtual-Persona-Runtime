@@ -8,7 +8,11 @@ fn exact_session_url(
     adapter: &DidAgentStreamsAvatar,
     session_id: &str,
 ) -> Result<reqwest::Url, ProviderError> {
-    if session_id.is_empty() || session_id.len() > 256 || session_id.chars().any(char::is_control) {
+    if session_id.is_empty()
+        || matches!(session_id, "." | "..")
+        || session_id.len() > 256
+        || session_id.chars().any(char::is_control)
+    {
         return Err(invalid_response());
     }
     let mut url = adapter.base_url.clone();
@@ -54,4 +58,22 @@ pub(super) fn close_v2(
         }
     }
     Err(unavailable())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_delete_rejects_dot_segments() {
+        let adapter = DidAgentStreamsAvatar::new(super::super::DidAgentStreamsConfig::new(
+            "http://127.0.0.1:1",
+            "test-key",
+            "test-agent",
+        ))
+        .unwrap();
+        for id in [".", "..", "", "bad\nidentity"] {
+            assert!(exact_session_url(&adapter, id).is_err());
+        }
+    }
 }
