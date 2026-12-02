@@ -32,14 +32,35 @@ pub(super) fn close_v2(
     adapter: &DidAgentStreamsAvatar,
     session: &RealtimeAvatarSession,
 ) -> Result<(), ProviderError> {
+    close_v2_serialized(adapter, session, false)
+}
+
+/// Compensate an allocation that failed before handoff, without revoking a
+/// different active sender that the provider identified with the same id.
+pub(super) fn compensate_unregistered_v2(
+    adapter: &DidAgentStreamsAvatar,
+    session: &RealtimeAvatarSession,
+) -> Result<(), ProviderError> {
+    close_v2_serialized(adapter, session, true)
+}
+
+fn close_v2_serialized(
+    adapter: &DidAgentStreamsAvatar,
+    session: &RealtimeAvatarSession,
+    require_unregistered: bool,
+) -> Result<(), ProviderError> {
     if session.provider_resource_id != session.provider_session_id {
         return Err(policy_denied());
     }
-
+    let id = &session.provider_session_id;
+    // Serialize the ownership check and remote DELETE with private OPEN/STOP.
+    let lock = adapter.echo_sessions.session_stop_lock(id)?;
+    let _guard = lock.lock().map_err(|_| invalid_response())?;
+    if require_unregistered && adapter.echo_sessions.contains(id)? {
+        return Err(unavailable());
+    }
     if let Some(backend) = &adapter.echo_backend {
-        adapter
-            .echo_sessions
-            .close_session(backend.as_ref(), &session.provider_session_id)?;
+        adapter.echo_sessions.close_session_locked(backend.as_ref(), id)?;
     }
 
     // D-ID DELETE removes transcripts/insights/recordings; default is disabled.

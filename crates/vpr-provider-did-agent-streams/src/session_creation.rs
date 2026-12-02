@@ -82,7 +82,7 @@ impl DidAgentStreamsAvatar {
         // viewer grant. Remote V2 STOP remains unconfirmed, so fail closed
         // as unavailable (not a safely compensated cancellation).
         if cancellation.is_cancelled() {
-            let _ = crate::session_termination::close_v2(self, &session);
+            let _ = crate::session_termination::compensate_unregistered_v2(self, &session);
             return Err(ProviderError {
                 kind: ProviderErrorKind::Unavailable,
                 retryable: false,
@@ -95,8 +95,9 @@ impl DidAgentStreamsAvatar {
             &secret,
             cancellation,
         ) {
-            // Compensate the known remote allocation through canonical close.
-            let _ = crate::session_termination::close_v2(self, &session);
+            // A duplicate vendor id may belong to a live sender. Compensate
+            // only when the canonical registry proves it is unregistered.
+            let _ = crate::session_termination::compensate_unregistered_v2(self, &session);
             return Err(ProviderError {
                 kind: error.kind,
                 retryable: false,

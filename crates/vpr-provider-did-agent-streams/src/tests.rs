@@ -1379,6 +1379,68 @@ fn duplicate_echo_session_id_never_opens_a_second_sender_or_replaces_the_first()
     );
 }
 
+#[test]
+fn duplicate_echo_session_id_cannot_delete_the_first_sender_even_with_opt_in() {
+    use std::sync::Arc;
+
+    let body = r#"{"id":"echo-session-1","session_url":"wss://livekit.example.test/room/agent-echo","session_token":"viewer-token","echo_token":"server-ONLY-echo-token"}"#;
+    let (endpoint, captured) = serve(vec![
+        ("200 OK", expressive_agent_body()),
+        ("201 Created", body.to_owned()),
+        ("200 OK", expressive_agent_body()),
+        ("201 Created", body.to_owned()),
+        ("204 No Content", String::new()),
+    ]);
+    let backend = Arc::new(MockEchoBackend::default());
+    let provider = DidAgentStreamsAvatar::new(
+        DidAgentStreamsConfig::new(endpoint, "secret-key", "agent-7")
+            .with_v2_delete_on_close(true),
+    )
+    .unwrap()
+    .with_echo_backend(backend.clone());
+    let probe = Probe(AtomicBool::new(false));
+    let first = provider.create_session(&probe).unwrap();
+    let duplicate = provider.create_session(&probe).unwrap_err();
+    assert_eq!(duplicate.kind, ProviderErrorKind::InvalidResponse);
+    assert_eq!(*backend.calls.lock().unwrap(), vec!["open"]);
+    assert!(
+        provider
+            .echo_sessions
+            .contains(&first.provider_session_id)
+            .unwrap()
+    );
+
+    for _ in 0..4 {
+        let request = captured
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert!(!request.starts_with("DELETE "));
+    }
+    assert!(captured.try_recv().is_err());
+    provider
+        .speak_text(&first, "Серверный ответ.", &probe)
+        .unwrap();
+    // Duplicate-ID protection retains the first local sender until its
+    // local STOP succeeds, but D-ID remote A/V termination remains unknown.
+    let remote_stop = provider.close_session(&first).unwrap_err();
+    assert_eq!(remote_stop.kind, ProviderErrorKind::Unavailable);
+    assert!(!remote_stop.retryable);
+    let request = captured
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert!(request.starts_with("DELETE /v2/agents/sessions/echo-session-1 HTTP/1.1"));
+    assert!(
+        !provider
+            .echo_sessions
+            .contains(&first.provider_session_id)
+            .unwrap()
+    );
+    assert_eq!(
+        *backend.calls.lock().unwrap(),
+        vec!["open", "speak", "stop"]
+    );
+}
+
 struct CancelledDuringEchoOpen {
     cancellation: std::sync::Arc<Probe>,
     calls: std::sync::Mutex<Vec<&'static str>>,

@@ -214,7 +214,7 @@ impl DidEchoRegistry {
     }
 
     // Caller owns the per-session fence; OPEN must not recursively lock it.
-    fn close_session_locked(
+    pub(super) fn close_session_locked(
         &self,
         backend: &dyn DidEchoBackend,
         id: &str,
@@ -233,7 +233,7 @@ impl DidEchoRegistry {
 
     /// Acquire the canonical per-sender egress fence. STOP and interrupt
     /// share this lock so no late interrupt can follow a confirmed STOP.
-    fn session_stop_lock(&self, id: &str) -> Result<Arc<Mutex<()>>, ProviderError> {
+    pub(super) fn session_stop_lock(&self, id: &str) -> Result<Arc<Mutex<()>>, ProviderError> {
         let stop_lock = {
             let mut locks = self
                 .stop_locks
