@@ -61,6 +61,15 @@ impl ProviderExecutionPermit {
                 RuntimeDenyReason::TurnCancelled,
             ));
         }
+        if let Some(reservation) = &self.reservation {
+            reservation.authorize_continuation()?;
+        }
+        // The durable authority check may overlap cancellation.
+        if self.cancellation.is_cancelled() {
+            return Err(ProviderExecutionError::Denied(
+                RuntimeDenyReason::TurnCancelled,
+            ));
+        }
         let result = operation(&self.cancellation);
         if self.cancellation.is_cancelled() {
             return match result {
