@@ -1,0 +1,129 @@
+{
+  "schema": "rt1-reference-tariffs-0.1",
+  "observed_date": "2026-12-04",
+  "authorization": "REFERENCE_ONLY",
+  "notes": "Public prices are not account-specific quotes, verified upper bounds or actual charges. Model labels require exact adapter mapping before activation.",
+  "rates": [
+    {
+      "provider": "openai",
+      "model": "gpt-transcribe",
+      "variant": "duration",
+      "currency": "USD",
+      "unit": "audio_millisecond",
+      "price_microunits": 4500,
+      "units_per_price": 60000,
+      "round_up_blocks": false,
+      "source": "https://developers.openai.com/api/docs/models/gpt-transcribe"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-realtime-whisper",
+      "variant": "duration",
+      "currency": "USD",
+      "unit": "audio_millisecond",
+      "price_microunits": 17000,
+      "units_per_price": 60000,
+      "round_up_blocks": false,
+      "source": "https://developers.openai.com/api/docs/models/gpt-realtime-whisper"
+    },
+    {
+      "provider": "elevenlabs",
+      "model": "eleven_v4",
+      "variant": "public reference",
+      "currency": "USD",
+      "unit": "character",
+      "price_microunits": 80000,
+      "units_per_price": 1000,
+      "round_up_blocks": false,
+      "source": "https://elevenlabs.io/pricing/api"
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "variant": "peak uncached",
+      "currency": "USD",
+      "unit": "input_token",
+      "price_microunits": 300000,
+      "units_per_price": 1000000,
+      "round_up_blocks": false,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/"
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "variant": "peak",
+      "currency": "USD",
+      "unit": "output_token",
+      "price_microunits": 1200000,
+      "units_per_price": 1000000,
+      "round_up_blocks": false,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/"
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "variant": "peak uncached",
+      "currency": "USD",
+      "unit": "input_token",
+      "price_microunits": 1320000,
+      "units_per_price": 1000000,
+      "round_up_blocks": false,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/"
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "variant": "peak",
+      "currency": "USD",
+      "unit": "output_token",
+      "price_microunits": 3960000,
+      "units_per_price": 1000000,
+      "round_up_blocks": false,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/"
+    },
+    {
+      "provider": "anthropic",
+      "model": "Claude Haiku 4.5",
+      "variant": "standard",
+      "currency": "USD",
+      "unit": "input_token",
+      "price_microunits": 1000000,
+      "units_per_price": 1000000,
+      "round_up_blocks": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "provider": "anthropic",
+      "model": "Claude Haiku 4.5",
+      "variant": "standard",
+      "currency": "USD",
+      "unit": "output_token",
+      "price_microunits": 5000000,
+      "units_per_price": 1000000,
+      "round_up_blocks": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "provider": "deepgram",
+      "model": "nova-3",
+      "variant": "pay as you go multilingual",
+      "currency": "USD",
+      "unit": "audio_millisecond",
+      "price_microunits": 5800,
+      "units_per_price": 60000,
+      "round_up_blocks": false,
+      "source": "https://deepgram.com/pricing"
+    },
+    {
+      "provider": "yandex",
+      "model": "SpeechKit",
+      "variant": "streaming STT RUB VAT included",
+      "currency": "RUB",
+      "unit": "audio_millisecond",
+      "price_microunits": 162600,
+      "units_per_price": 15000,
+      "round_up_blocks": true,
+      "source": "https://aistudio.yandex.ru/ru/docs/speechkit/pricing"
+    }
+  ]
+}
