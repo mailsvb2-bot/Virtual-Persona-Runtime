@@ -531,6 +531,45 @@ fn did_v2_livekit_close_without_echo_never_claims_remote_stop() {
 }
 
 #[test]
+fn did_v2_exact_session_delete_requires_explicit_opt_in_and_never_proves_rtp_stop() {
+    // DELETE permanently removes vendor-side session transcript/recording.
+    // It must not be sent in the default provider configuration.
+    let opaque_id = "sess/one?visitor=2";
+    for status in ["204 No Content", "404 Not Found", "200 OK"] {
+        let (endpoint, captured) = serve(vec![(status, String::new())]);
+        let provider = DidAgentStreamsAvatar::new(
+            DidAgentStreamsConfig::new(endpoint, "secret-key", "agent-7")
+                .with_v2_delete_on_close(true),
+        )
+        .unwrap();
+        let session = RealtimeAvatarSession {
+            provider_resource_id: opaque_id.to_owned(),
+            provider_session_id: opaque_id.to_owned(),
+            transport: RealtimeAvatarTransport::LiveKit {
+                server_url: "wss://livekit.example.test".to_owned(),
+                token: "viewer-token".to_owned(),
+            },
+        };
+        let error = provider.close_session(&session).unwrap_err();
+        // Even a documented 204 receipt does not attest cessation of
+        // both remote RTP publishers or grant RT1 release permission.
+        assert_eq!(error.kind, ProviderErrorKind::Unavailable);
+        assert!(!error.retryable);
+        let request = captured.recv().unwrap();
+        assert!(
+            request.starts_with("DELETE /v2/agents/sessions/sess%2Fone%3Fvisitor=2 HTTP/1.1"),
+            "only the exact opaque session may be deleted"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: basic secret-key")
+        );
+        assert!(!request.starts_with("DELETE /agents/"));
+    }
+}
+
+#[test]
 fn stale_expressive_session_rejects_speech_without_reopening_legacy_transport() {
     let provider = adapter("http://127.0.0.1:1".to_owned());
     let stale = RealtimeAvatarSession {
@@ -920,7 +959,8 @@ fn failed_echo_open_with_unknown_worker_state_attempts_stop_and_retains_retry_id
             .is_err()
     );
     assert_eq!(*backend.calls.lock().unwrap(), vec!["stop"]);
-    assert!(registry.contains("uncertain-open").unwrap());
+    assert!(!registry.contains("uncertain-open").unwrap());
+    assert_eq!(registry.pending_ids().unwrap(), vec!["uncertain-open"]);
     registry.close_session(&backend, "uncertain-open").unwrap();
     assert_eq!(*backend.calls.lock().unwrap(), vec!["stop", "stop"]);
     assert!(!registry.contains("uncertain-open").unwrap());
@@ -935,7 +975,8 @@ fn echo_unconfirmed_stop_preserves_sender_identity_until_confirmed_retry() {
     };
     registry.insert("echo-retry").unwrap();
     assert!(registry.close_session(&backend, "echo-retry").is_err());
-    assert!(registry.contains("echo-retry").unwrap());
+    assert!(!registry.contains("echo-retry").unwrap());
+    assert_eq!(registry.pending_ids().unwrap(), vec!["echo-retry"]);
     assert_eq!(*backend.calls.lock().unwrap(), vec!["stop"]);
     registry.close_session(&backend, "echo-retry").unwrap();
     assert!(!registry.contains("echo-retry").unwrap());
@@ -991,7 +1032,8 @@ fn cancelled_echo_open_retains_identity_when_stop_is_unconfirmed() {
             .open_session(&backend, "echo-cancel", "wss://unused", "private", &probe)
             .is_err()
     );
-    assert!(registry.contains("echo-cancel").unwrap());
+    assert!(!registry.contains("echo-cancel").unwrap());
+    assert_eq!(registry.pending_ids().unwrap(), vec!["echo-cancel"]);
     assert_eq!(*backend.transport.calls.lock().unwrap(), vec!["stop"]);
     registry.close_session(&backend, "echo-cancel").unwrap();
     assert!(!registry.contains("echo-cancel").unwrap());
@@ -1328,6 +1370,67 @@ fn duplicate_echo_session_id_never_opens_a_second_sender_or_replaces_the_first()
     let remote_stop = provider.close_session(&first).unwrap_err();
     assert_eq!(remote_stop.kind, ProviderErrorKind::Unavailable);
     assert!(!remote_stop.retryable);
+    assert!(
+        !provider
+            .echo_sessions
+            .contains(&first.provider_session_id)
+            .unwrap()
+    );
+    assert_eq!(
+        *backend.calls.lock().unwrap(),
+        vec!["open", "speak", "stop"]
+    );
+}
+
+#[test]
+fn duplicate_echo_session_id_cannot_delete_the_first_sender_even_with_opt_in() {
+    use std::sync::Arc;
+
+    let body = r#"{"id":"echo-session-1","session_url":"wss://livekit.example.test/room/agent-echo","session_token":"viewer-token","echo_token":"server-ONLY-echo-token"}"#;
+    let (endpoint, captured) = serve(vec![
+        ("200 OK", expressive_agent_body()),
+        ("201 Created", body.to_owned()),
+        ("200 OK", expressive_agent_body()),
+        ("201 Created", body.to_owned()),
+        ("204 No Content", String::new()),
+    ]);
+    let backend = Arc::new(MockEchoBackend::default());
+    let provider = DidAgentStreamsAvatar::new(
+        DidAgentStreamsConfig::new(endpoint, "secret-key", "agent-7").with_v2_delete_on_close(true),
+    )
+    .unwrap()
+    .with_echo_backend(backend.clone());
+    let probe = Probe(AtomicBool::new(false));
+    let first = provider.create_session(&probe).unwrap();
+    let duplicate = provider.create_session(&probe).unwrap_err();
+    assert_eq!(duplicate.kind, ProviderErrorKind::InvalidResponse);
+    assert_eq!(*backend.calls.lock().unwrap(), vec!["open"]);
+    assert!(
+        provider
+            .echo_sessions
+            .contains(&first.provider_session_id)
+            .unwrap()
+    );
+
+    for _ in 0..4 {
+        let request = captured
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert!(!request.starts_with("DELETE "));
+    }
+    assert!(captured.try_recv().is_err());
+    provider
+        .speak_text(&first, "Серверный ответ.", &probe)
+        .unwrap();
+    // Duplicate-ID protection retains the first local sender until its
+    // local STOP succeeds, but D-ID remote A/V termination remains unknown.
+    let remote_stop = provider.close_session(&first).unwrap_err();
+    assert_eq!(remote_stop.kind, ProviderErrorKind::Unavailable);
+    assert!(!remote_stop.retryable);
+    let request = captured
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert!(request.starts_with("DELETE /v2/agents/sessions/echo-session-1 HTTP/1.1"));
     assert!(
         !provider
             .echo_sessions
@@ -1709,6 +1812,85 @@ fn did_v2_echo_local_stop_does_not_claim_remote_session_stop() {
     );
     assert!(!provider.echo_sessions.contains("echo-session-1").unwrap());
     // Local Echo STOP must not be followed by an invented V2 DELETE request.
+    assert!(captured.try_recv().is_err());
+}
+
+#[test]
+fn did_v2_opt_in_exact_delete_204_does_not_prove_remote_rtp_stop() {
+    let (endpoint, captured) = serve(vec![("204 No Content", String::new())]);
+    let provider = DidAgentStreamsAvatar::new(
+        DidAgentStreamsConfig::new(endpoint, "secret-key", "agent-7").with_v2_delete_on_close(true),
+    )
+    .unwrap();
+    let session = RealtimeAvatarSession {
+        provider_resource_id: "session-delete-test".to_owned(),
+        provider_session_id: "session-delete-test".to_owned(),
+        transport: RealtimeAvatarTransport::LiveKit {
+            server_url: "wss://livekit.example.test".to_owned(),
+            token: "viewer-token".to_owned(),
+        },
+    };
+
+    // A DELETE receipt can acknowledge session data removal, but it is NOT
+    // independently measured cessation of both remote audio/video tracks.
+    let error = provider.close_session(&session).unwrap_err();
+    assert_eq!(error.kind, ProviderErrorKind::Unavailable);
+    assert!(!error.retryable);
+    let request = captured
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert!(request.starts_with("DELETE /v2/agents/sessions/session-delete-test HTTP/1.1"));
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("authorization: basic secret-key")
+    );
+    assert!(!request.contains("viewer-token"));
+}
+
+#[test]
+fn did_v2_opt_in_404_cannot_claim_idempotent_stop() {
+    let (endpoint, captured) = serve(vec![("404 Not Found", String::new())]);
+    let provider = DidAgentStreamsAvatar::new(
+        DidAgentStreamsConfig::new(endpoint, "secret-key", "agent-7").with_v2_delete_on_close(true),
+    )
+    .unwrap();
+    let session = RealtimeAvatarSession {
+        provider_resource_id: "session-unknown".to_owned(),
+        provider_session_id: "session-unknown".to_owned(),
+        transport: RealtimeAvatarTransport::LiveKit {
+            server_url: "wss://livekit.example.test".to_owned(),
+            token: "viewer-token".to_owned(),
+        },
+    };
+
+    // A 404 after a lost 204 reply may be ambiguous: no inferred success.
+    let error = provider.close_session(&session).unwrap_err();
+    assert_eq!(error.kind, ProviderErrorKind::Unavailable);
+    assert!(!error.retryable);
+    let request = captured
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert!(request.starts_with("DELETE /v2/agents/sessions/session-unknown HTTP/1.1"));
+}
+
+#[test]
+fn did_v2_opt_in_delete_refuses_mismatched_session_identity_without_network_io() {
+    let (endpoint, captured) = serve(vec![("204 No Content", String::new())]);
+    let provider = DidAgentStreamsAvatar::new(
+        DidAgentStreamsConfig::new(endpoint, "secret-key", "agent-7").with_v2_delete_on_close(true),
+    )
+    .unwrap();
+    let session = RealtimeAvatarSession {
+        provider_resource_id: "resource-other".to_owned(),
+        provider_session_id: "session-delete-test".to_owned(),
+        transport: RealtimeAvatarTransport::LiveKit {
+            server_url: "wss://livekit.example.test".to_owned(),
+            token: "viewer-token".to_owned(),
+        },
+    };
+    let error = provider.close_session(&session).unwrap_err();
+    assert_eq!(error.kind, ProviderErrorKind::PolicyDenied);
     assert!(captured.try_recv().is_err());
 }
 
@@ -2348,4 +2530,55 @@ fn echo_pcm_backend_failure_fences_the_same_utterance() {
         assert!(stream.finish(&Active).is_err());
         assert_eq!(aborts.load(Ordering::SeqCst), 1);
     }
+}
+
+#[test]
+fn malformed_v2_grant_retains_identity_and_compensates_without_opening_echo() {
+    let (endpoint, captured) = serve(vec![
+        ("200 OK", expressive_agent_body()),
+        ("201 Created", r#"{"id":"malformed-v2"}"#.to_owned()),
+        ("204 No Content", String::new()),
+    ]);
+    let backend = Arc::new(MockEchoBackend::default());
+    let provider = DidAgentStreamsAvatar::new(
+        DidAgentStreamsConfig::new(endpoint, "secret-key", "agent-7").with_v2_delete_on_close(true),
+    )
+    .unwrap()
+    .with_echo_backend(backend.clone());
+    let error = provider
+        .create_session(&Probe(AtomicBool::new(false)))
+        .unwrap_err();
+    assert!(!error.retryable);
+    assert!(backend.calls.lock().unwrap().is_empty());
+    assert!(
+        provider
+            .echo_sessions
+            .delete_acknowledged("malformed-v2")
+            .unwrap()
+    );
+    assert!(captured.recv().unwrap().starts_with("GET "));
+    assert!(captured.recv().unwrap().starts_with("POST "));
+    assert!(
+        captured
+            .recv()
+            .unwrap()
+            .starts_with("DELETE /v2/agents/sessions/malformed-v2 HTTP/1.1")
+    );
+}
+
+#[test]
+fn ambiguous_v2_allocation_fences_next_create_on_same_adapter() {
+    let (endpoint, captured) = serve(vec![
+        ("200 OK", expressive_agent_body()),
+        ("503 Service Unavailable", "{}".to_owned()),
+        ("200 OK", expressive_agent_body()),
+    ]);
+    let provider = adapter(endpoint).with_echo_backend(Arc::new(MockEchoBackend::default()));
+    let probe = Probe(AtomicBool::new(false));
+    assert!(!provider.create_session(&probe).unwrap_err().retryable);
+    assert!(!provider.create_session(&probe).unwrap_err().retryable);
+    assert!(captured.recv().unwrap().starts_with("GET "));
+    assert!(captured.recv().unwrap().starts_with("POST "));
+    assert!(captured.recv().unwrap().starts_with("GET "));
+    assert!(captured.try_recv().is_err());
 }
