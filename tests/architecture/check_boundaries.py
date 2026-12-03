@@ -966,7 +966,14 @@ for required_runtime_stream_boundary in (
     "ProviderExecutionPermit",
     "pub fn open_llm_stream",
     "permit.dispatch(|cancellation| port.open_stream(request, cancellation))",
-    ".dispatch(|cancellation| self.stream.next_chunk(cancellation))",
+    """self.permit.dispatch(|cancellation| {
+            let result = self.stream.next_chunk(cancellation)?;
+            if result.is_none() {
+                settlement = self.permit.settle(&self.stream.usage());
+            }
+            Ok(result)
+        })?;
+        settlement?;""",
 ):
     if required_runtime_stream_boundary not in turn_source:
         raise SystemExit(
@@ -991,7 +998,14 @@ for required_runtime_stt_boundary in (
     "permit.dispatch(|cancellation| port.open_stream(request, cancellation))",
     ".dispatch(|cancellation| self.stream.push_audio(pcm, cancellation))",
     ".dispatch(|cancellation| self.stream.finish_input(cancellation))",
-    ".dispatch(|cancellation| self.stream.next_event(cancellation))",
+    """self.permit.dispatch(|cancellation| {
+            let result = self.stream.next_event(cancellation)?;
+            if result.is_none() {
+                settlement = self.permit.settle(&self.stream.usage());
+            }
+            Ok(result)
+        })?;
+        settlement?;""",
 ):
     if required_runtime_stt_boundary not in turn_source:
         raise SystemExit(
