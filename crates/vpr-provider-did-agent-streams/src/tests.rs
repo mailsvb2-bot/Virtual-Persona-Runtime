@@ -2550,7 +2550,12 @@ fn malformed_v2_grant_retains_identity_and_compensates_without_opening_echo() {
         .unwrap_err();
     assert!(!error.retryable);
     assert!(backend.calls.lock().unwrap().is_empty());
-    assert!(provider.echo_sessions.delete_acknowledged("malformed-v2").unwrap());
+    assert!(
+        provider
+            .echo_sessions
+            .delete_acknowledged("malformed-v2")
+            .unwrap()
+    );
     assert!(captured.recv().unwrap().starts_with("GET "));
     assert!(captured.recv().unwrap().starts_with("POST "));
     assert!(

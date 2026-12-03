@@ -45,7 +45,11 @@ pub(super) fn close_v2(
     // lifecycle was installed. Reserve only an authenticated caller's id.
     if !adapter.echo_sessions.contains(id)?
         && !adapter.echo_sessions.local_stopped(id)?
-        && !adapter.echo_sessions.pending_ids()?.iter().any(|pending| pending == id)
+        && !adapter
+            .echo_sessions
+            .pending_ids()?
+            .iter()
+            .any(|pending| pending == id)
     {
         adapter.echo_sessions.reserve_allocation(id)?;
     }
@@ -57,7 +61,9 @@ pub(super) fn close_owned_locked(
     id: &str,
 ) -> Result<(), ProviderError> {
     if let Some(backend) = &adapter.echo_backend {
-        adapter.echo_sessions.stop_local_locked(backend.as_ref(), id)?;
+        adapter
+            .echo_sessions
+            .stop_local_locked(backend.as_ref(), id)?;
     } else {
         adapter.echo_sessions.record_local_absent(id)?;
     }

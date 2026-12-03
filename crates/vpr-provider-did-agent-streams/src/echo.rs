@@ -188,11 +188,11 @@ impl DidEchoRegistry {
     }
 
     pub(super) fn reserve_allocation(&self, id: &str) -> Result<(), ProviderError> {
-        let mut lifecycle = self.lifecycle.lock().map_err(|_| super::invalid_response())?;
-        if id.is_empty()
-            || lifecycle.sessions.len() >= 256
-            || lifecycle.sessions.contains_key(id)
-        {
+        let mut lifecycle = self
+            .lifecycle
+            .lock()
+            .map_err(|_| super::invalid_response())?;
+        if id.is_empty() || lifecycle.sessions.len() >= 256 || lifecycle.sessions.contains_key(id) {
             return Err(super::invalid_response());
         }
         lifecycle
@@ -202,7 +202,10 @@ impl DidEchoRegistry {
     }
 
     fn set_state(&self, id: &str, state: EchoSessionState) -> Result<(), ProviderError> {
-        let mut lifecycle = self.lifecycle.lock().map_err(|_| super::invalid_response())?;
+        let mut lifecycle = self
+            .lifecycle
+            .lock()
+            .map_err(|_| super::invalid_response())?;
         let entry = lifecycle
             .sessions
             .get_mut(id)
