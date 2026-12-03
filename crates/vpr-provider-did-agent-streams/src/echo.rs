@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
 use vpr_integration::{CancellationProbe, ProviderError, RealtimeAvatarPcmStream};
@@ -107,9 +107,25 @@ pub trait DidEchoBackend: Send + Sync {
 
 /// Registrations are server-private; ids are opaque and no publisher grant is
 /// copied into `RealtimeAvatarSession` or serialized into `LabSignalBundle`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EchoSessionState {
+    Allocated,
+    Active,
+    StopPending,
+    LocalStopped,
+    DeleteAcknowledged,
+}
+
+#[derive(Default)]
+struct EchoLifecycle {
+    sessions: HashMap<String, EchoSessionState>,
+    unknown_allocation: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct DidEchoRegistry {
-    sessions: Mutex<HashSet<String>>,
+    lifecycle: Mutex<EchoLifecycle>,
+    create_gate: Mutex<()>,
     // Weak entries avoid retaining a lock per historical sender indefinitely.
     // Only the same session ID is serialized; a stalled STOP cannot hold the
     // registry-wide session lock or block another session's teardown.
@@ -121,6 +137,7 @@ impl DidEchoRegistry {
     /// if authority was revoked while the transport was being established.
     /// The cancellation and cleanup are one adapter-level invariant; no
     /// viewer token is exposed until this operation returns successfully.
+    #[cfg(test)]
     pub(crate) fn open_session(
         &self,
         backend: &dyn DidEchoBackend,
@@ -129,45 +146,147 @@ impl DidEchoRegistry {
         echo_token: &str,
         cancellation: &dyn CancellationProbe,
     ) -> Result<(), ProviderError> {
-        // Recheck at the registry boundary: revocation can race the caller's
-        // final CREATE check, and a revoked visitor must not reserve or open
-        // another private Echo sender. The backend checks cancellation too.
         if cancellation.is_cancelled() {
             return Err(super::cancelled());
         }
-        // Serialize OPEN with STOP/interrupt for this identity. Otherwise a
-        // concurrent STOP could forget the reservation while backend.open is
-        // still connecting, leaving a live untracked publisher after OPEN.
-        let session_lock = self.session_stop_lock(id)?;
-        let _guard = session_lock.lock().map_err(|_| super::invalid_response())?;
-        self.insert(id)?;
-        // A revoke can land while the identity reservation lock is acquired.
-        // No private transport exists yet, so release this reservation and
-        // deny without invoking the backend on that path.
-        if cancellation.is_cancelled() {
+        let lock = self.session_stop_lock(id)?;
+        let _guard = lock.lock().map_err(|_| super::invalid_response())?;
+        self.reserve_allocation(id)?;
+        let result = self.open_allocated_locked(backend, id, url, echo_token, cancellation);
+        // Registry-only tests do not represent a remote D-ID allocation.
+        if self.local_stopped(id)? {
             self.remove(id)?;
+        }
+        result
+    }
+
+    pub(super) fn begin_create(&self) -> Result<std::sync::MutexGuard<'_, ()>, ProviderError> {
+        let guard = self.create_gate.lock().map_err(|_| super::unavailable())?;
+        let lifecycle = self.lifecycle.lock().map_err(|_| super::unavailable())?;
+        if lifecycle.unknown_allocation
+            || lifecycle.sessions.len() >= 256
+            || lifecycle.sessions.values().any(|state| {
+                matches!(
+                    state,
+                    EchoSessionState::StopPending
+                        | EchoSessionState::LocalStopped
+                        | EchoSessionState::DeleteAcknowledged
+                )
+            })
+        {
+            return Err(super::unavailable());
+        }
+        Ok(guard)
+    }
+
+    pub(super) fn mark_unknown_allocation(&self) -> Result<(), ProviderError> {
+        self.lifecycle
+            .lock()
+            .map_err(|_| super::unavailable())?
+            .unknown_allocation = true;
+        Ok(())
+    }
+
+    pub(super) fn reserve_allocation(&self, id: &str) -> Result<(), ProviderError> {
+        let mut lifecycle = self.lifecycle.lock().map_err(|_| super::invalid_response())?;
+        if id.is_empty()
+            || lifecycle.sessions.len() >= 256
+            || lifecycle.sessions.contains_key(id)
+        {
+            return Err(super::invalid_response());
+        }
+        lifecycle
+            .sessions
+            .insert(id.to_owned(), EchoSessionState::Allocated);
+        Ok(())
+    }
+
+    fn set_state(&self, id: &str, state: EchoSessionState) -> Result<(), ProviderError> {
+        let mut lifecycle = self.lifecycle.lock().map_err(|_| super::invalid_response())?;
+        let entry = lifecycle
+            .sessions
+            .get_mut(id)
+            .ok_or_else(super::invalid_response)?;
+        *entry = state;
+        Ok(())
+    }
+
+    pub(super) fn open_allocated_locked(
+        &self,
+        backend: &dyn DidEchoBackend,
+        id: &str,
+        url: &str,
+        echo_token: &str,
+        cancellation: &dyn CancellationProbe,
+    ) -> Result<(), ProviderError> {
+        if cancellation.is_cancelled() {
+            self.set_state(id, EchoSessionState::LocalStopped)?;
             return Err(super::cancelled());
         }
+        // Mark before calling the backend: failed OPEN can still own a sender.
+        self.set_state(id, EchoSessionState::StopPending)?;
         if let Err(error) = backend.open(id, url, echo_token, cancellation) {
-            // Concrete workers may fail before a sender is ever registered.
-            // Release that reservation only when the existing worker map
-            // proves absence; otherwise retain the STOP identity on failure.
-            // An unavailable worker registry is NOT proof that OPEN created no
-            // sender. Attempt bounded STOP even when the absence probe fails;
-            // retain the identity if STOP cannot be confirmed.
             if matches!(backend.sender_definitely_absent(id), Ok(true)) {
-                self.remove(id)?;
+                self.set_state(id, EchoSessionState::LocalStopped)?;
             } else {
-                let _ = self.close_session_locked(backend, id);
+                let _ = self.stop_local_locked(backend, id);
             }
             return Err(error);
         }
         if cancellation.is_cancelled() {
-            // Revocation after OPEN must never discard an unconfirmed sender.
-            self.close_session_locked(backend, id)?;
+            self.stop_local_locked(backend, id)?;
             return Err(super::cancelled());
         }
+        self.set_state(id, EchoSessionState::Active)
+    }
+
+    pub(super) fn local_stopped(&self, id: &str) -> Result<bool, ProviderError> {
+        Ok(matches!(
+            self.state(id)?,
+            Some(EchoSessionState::LocalStopped | EchoSessionState::DeleteAcknowledged)
+        ))
+    }
+
+    fn state(&self, id: &str) -> Result<Option<EchoSessionState>, ProviderError> {
+        Ok(self
+            .lifecycle
+            .lock()
+            .map_err(|_| super::invalid_response())?
+            .sessions
+            .get(id)
+            .copied())
+    }
+
+    pub(super) fn record_local_absent(&self, id: &str) -> Result<(), ProviderError> {
+        if self.state(id)? == Some(EchoSessionState::Allocated) {
+            self.set_state(id, EchoSessionState::LocalStopped)?;
+        }
         Ok(())
+    }
+
+    pub(super) fn delete_acknowledged(&self, id: &str) -> Result<bool, ProviderError> {
+        Ok(self.state(id)? == Some(EchoSessionState::DeleteAcknowledged))
+    }
+
+    pub(super) fn record_delete_acknowledged(&self, id: &str) -> Result<(), ProviderError> {
+        self.set_state(id, EchoSessionState::DeleteAcknowledged)
+    }
+
+    pub(super) fn pending_ids(&self) -> Result<Vec<String>, ProviderError> {
+        Ok(self
+            .lifecycle
+            .lock()
+            .map_err(|_| super::unavailable())?
+            .sessions
+            .iter()
+            .filter(|(_, state)| {
+                matches!(
+                    state,
+                    EchoSessionState::StopPending | EchoSessionState::LocalStopped
+                )
+            })
+            .map(|(id, _)| id.clone())
+            .collect())
     }
 
     /// Sends no audio. Only registered private Echo sender sessions may STOP.
@@ -187,49 +306,44 @@ impl DidEchoRegistry {
         backend.interrupt(id)
     }
 
+    #[cfg(test)]
     pub(crate) fn insert(&self, id: &str) -> Result<(), ProviderError> {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| super::invalid_response())?;
-        // Every Echo session has its own distinct private publisher grant.
-        // Duplicate vendor session identities must never silently re-use one.
-        if id.is_empty() || sessions.len() >= 256 || sessions.contains(id) {
-            return Err(super::invalid_response());
-        }
-        sessions.insert(id.to_owned());
-        Ok(())
+        self.reserve_allocation(id)?;
+        self.set_state(id, EchoSessionState::Active)
     }
 
-    /// Canonical finalizer: STOP acknowledgement is preserved until the
-    /// publisher is forgotten, including when interrupt ran earlier.
     #[cfg(test)]
     pub(crate) fn close_session(
         &self,
         backend: &dyn DidEchoBackend,
         id: &str,
     ) -> Result<(), ProviderError> {
-        let stop_lock = self.session_stop_lock(id)?;
-        let _stop_guard = stop_lock.lock().map_err(|_| super::invalid_response())?;
-        self.close_session_locked(backend, id)
+        let lock = self.session_stop_lock(id)?;
+        let _guard = lock.lock().map_err(|_| super::invalid_response())?;
+        self.stop_local_locked(backend, id)?;
+        self.remove(id)
     }
 
-    // Caller owns the per-session fence; OPEN must not recursively lock it.
-    pub(super) fn close_session_locked(
+    // Only the canonical per-session fence may change local sender ownership.
+    pub(super) fn stop_local_locked(
         &self,
         backend: &dyn DidEchoBackend,
         id: &str,
     ) -> Result<(), ProviderError> {
-        // Recheck AFTER acquiring the per-session lock: a concurrent caller
-        // may already have received STOP, forgotten and removed this sender.
-        if !self.contains(id)? {
-            return Ok(());
+        match self.state(id)? {
+            None | Some(EchoSessionState::LocalStopped | EchoSessionState::DeleteAcknowledged) => {
+                return Ok(());
+            }
+            Some(EchoSessionState::Allocated) => {
+                return self.set_state(id, EchoSessionState::LocalStopped);
+            }
+            Some(EchoSessionState::Active | EchoSessionState::StopPending) => {}
         }
-        // Failed or uncertain STOP keeps the identity for a later retry.
-        // Never hold the global registry lock across provider network I/O.
+        // Withdraw egress before any blocking STOP. Keep the identity on error.
+        self.set_state(id, EchoSessionState::StopPending)?;
         backend.stop(id)?;
         backend.forget(id)?;
-        self.remove(id)
+        self.set_state(id, EchoSessionState::LocalStopped)
     }
 
     /// Acquire the canonical per-sender egress fence. STOP and interrupt
@@ -254,17 +368,15 @@ impl DidEchoRegistry {
     }
 
     pub(crate) fn contains(&self, id: &str) -> Result<bool, ProviderError> {
-        Ok(self
-            .sessions
-            .lock()
-            .map_err(|_| super::invalid_response())?
-            .contains(id))
+        Ok(self.state(id)? == Some(EchoSessionState::Active))
     }
 
+    #[cfg(test)]
     pub(crate) fn remove(&self, id: &str) -> Result<(), ProviderError> {
-        self.sessions
+        self.lifecycle
             .lock()
             .map_err(|_| super::invalid_response())?
+            .sessions
             .remove(id);
         Ok(())
     }

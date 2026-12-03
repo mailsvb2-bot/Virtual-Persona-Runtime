@@ -959,7 +959,8 @@ fn failed_echo_open_with_unknown_worker_state_attempts_stop_and_retains_retry_id
             .is_err()
     );
     assert_eq!(*backend.calls.lock().unwrap(), vec!["stop"]);
-    assert!(registry.contains("uncertain-open").unwrap());
+    assert!(!registry.contains("uncertain-open").unwrap());
+    assert_eq!(registry.pending_ids().unwrap(), vec!["uncertain-open"]);
     registry.close_session(&backend, "uncertain-open").unwrap();
     assert_eq!(*backend.calls.lock().unwrap(), vec!["stop", "stop"]);
     assert!(!registry.contains("uncertain-open").unwrap());
@@ -974,7 +975,8 @@ fn echo_unconfirmed_stop_preserves_sender_identity_until_confirmed_retry() {
     };
     registry.insert("echo-retry").unwrap();
     assert!(registry.close_session(&backend, "echo-retry").is_err());
-    assert!(registry.contains("echo-retry").unwrap());
+    assert!(!registry.contains("echo-retry").unwrap());
+    assert_eq!(registry.pending_ids().unwrap(), vec!["echo-retry"]);
     assert_eq!(*backend.calls.lock().unwrap(), vec!["stop"]);
     registry.close_session(&backend, "echo-retry").unwrap();
     assert!(!registry.contains("echo-retry").unwrap());
@@ -1030,7 +1032,8 @@ fn cancelled_echo_open_retains_identity_when_stop_is_unconfirmed() {
             .open_session(&backend, "echo-cancel", "wss://unused", "private", &probe)
             .is_err()
     );
-    assert!(registry.contains("echo-cancel").unwrap());
+    assert!(!registry.contains("echo-cancel").unwrap());
+    assert_eq!(registry.pending_ids().unwrap(), vec!["echo-cancel"]);
     assert_eq!(*backend.transport.calls.lock().unwrap(), vec!["stop"]);
     registry.close_session(&backend, "echo-cancel").unwrap();
     assert!(!registry.contains("echo-cancel").unwrap());
@@ -2527,4 +2530,50 @@ fn echo_pcm_backend_failure_fences_the_same_utterance() {
         assert!(stream.finish(&Active).is_err());
         assert_eq!(aborts.load(Ordering::SeqCst), 1);
     }
+}
+
+#[test]
+fn malformed_v2_grant_retains_identity_and_compensates_without_opening_echo() {
+    let (endpoint, captured) = serve(vec![
+        ("200 OK", expressive_agent_body()),
+        ("201 Created", r#"{"id":"malformed-v2"}"#.to_owned()),
+        ("204 No Content", String::new()),
+    ]);
+    let backend = Arc::new(MockEchoBackend::default());
+    let provider = DidAgentStreamsAvatar::new(
+        DidAgentStreamsConfig::new(endpoint, "secret-key", "agent-7").with_v2_delete_on_close(true),
+    )
+    .unwrap()
+    .with_echo_backend(backend.clone());
+    let error = provider
+        .create_session(&Probe(AtomicBool::new(false)))
+        .unwrap_err();
+    assert!(!error.retryable);
+    assert!(backend.calls.lock().unwrap().is_empty());
+    assert!(provider.echo_sessions.delete_acknowledged("malformed-v2").unwrap());
+    assert!(captured.recv().unwrap().starts_with("GET "));
+    assert!(captured.recv().unwrap().starts_with("POST "));
+    assert!(
+        captured
+            .recv()
+            .unwrap()
+            .starts_with("DELETE /v2/agents/sessions/malformed-v2 HTTP/1.1")
+    );
+}
+
+#[test]
+fn ambiguous_v2_allocation_fences_next_create_on_same_adapter() {
+    let (endpoint, captured) = serve(vec![
+        ("200 OK", expressive_agent_body()),
+        ("503 Service Unavailable", "{}".to_owned()),
+        ("200 OK", expressive_agent_body()),
+    ]);
+    let provider = adapter(endpoint).with_echo_backend(Arc::new(MockEchoBackend::default()));
+    let probe = Probe(AtomicBool::new(false));
+    assert!(!provider.create_session(&probe).unwrap_err().retryable);
+    assert!(!provider.create_session(&probe).unwrap_err().retryable);
+    assert!(captured.recv().unwrap().starts_with("GET "));
+    assert!(captured.recv().unwrap().starts_with("POST "));
+    assert!(captured.recv().unwrap().starts_with("GET "));
+    assert!(captured.try_recv().is_err());
 }
