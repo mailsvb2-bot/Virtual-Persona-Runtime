@@ -60,7 +60,9 @@ fn close_v2_serialized(
         return Err(unavailable());
     }
     if let Some(backend) = &adapter.echo_backend {
-        adapter.echo_sessions.close_session_locked(backend.as_ref(), id)?;
+        adapter
+            .echo_sessions
+            .close_session_locked(backend.as_ref(), id)?;
     }
 
     // D-ID DELETE removes transcripts/insights/recordings; default is disabled.

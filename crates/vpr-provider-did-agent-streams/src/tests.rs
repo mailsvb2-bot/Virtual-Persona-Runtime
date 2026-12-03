@@ -1393,8 +1393,7 @@ fn duplicate_echo_session_id_cannot_delete_the_first_sender_even_with_opt_in() {
     ]);
     let backend = Arc::new(MockEchoBackend::default());
     let provider = DidAgentStreamsAvatar::new(
-        DidAgentStreamsConfig::new(endpoint, "secret-key", "agent-7")
-            .with_v2_delete_on_close(true),
+        DidAgentStreamsConfig::new(endpoint, "secret-key", "agent-7").with_v2_delete_on_close(true),
     )
     .unwrap()
     .with_echo_backend(backend.clone());
