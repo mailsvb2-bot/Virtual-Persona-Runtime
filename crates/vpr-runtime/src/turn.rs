@@ -36,12 +36,17 @@ impl AuthorizedLlmStream {
     /// # Errors
     /// Returns a typed provider failure or cancellation observed by the runtime permit.
     pub fn next_chunk(&mut self) -> Result<Option<String>, ProviderExecutionError> {
-        let result = self
-            .permit
-            .dispatch(|cancellation| self.stream.next_chunk(cancellation))?;
-        if result.is_none() {
-            self.permit.settle(&self.stream.usage())?;
-        }
+        // Persist final usage inside dispatch, before its cancellation fence
+        // can discard a late provider completion. Never deliver revoked output.
+        let mut settlement = Ok(());
+        let result = self.permit.dispatch(|cancellation| {
+            let result = self.stream.next_chunk(cancellation)?;
+            if result.is_none() {
+                settlement = self.permit.settle(&self.stream.usage());
+            }
+            Ok(result)
+        })?;
+        settlement?;
         Ok(result)
     }
 
@@ -80,12 +85,17 @@ impl AuthorizedSttStream {
     /// # Errors
     /// Returns a typed provider failure or cancellation observed by the runtime permit.
     pub fn next_event(&mut self) -> Result<Option<SttStreamEvent>, ProviderExecutionError> {
-        let result = self
-            .permit
-            .dispatch(|cancellation| self.stream.next_event(cancellation))?;
-        if result.is_none() {
-            self.permit.settle(&self.stream.usage())?;
-        }
+        // Persist final usage inside dispatch, before its cancellation fence
+        // can discard a late provider completion. Never deliver revoked output.
+        let mut settlement = Ok(());
+        let result = self.permit.dispatch(|cancellation| {
+            let result = self.stream.next_event(cancellation)?;
+            if result.is_none() {
+                settlement = self.permit.settle(&self.stream.usage());
+            }
+            Ok(result)
+        })?;
+        settlement?;
         Ok(result)
     }
 
