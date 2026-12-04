@@ -101,8 +101,9 @@ pub fn synthesize_browser_audio(
     .map_err(|error| terminalize_provider_error(turn, error))?;
     let output = BrowserAudioPort::default();
     let delivery = match turn.deliver_audio(&output, &audio) {
-        Ok(handle) => handle,
-        Err(vpr_runtime::OutputDeliveryError::DeliveryUncertain { handle, .. }) => handle,
+        Ok(handle) | Err(vpr_runtime::OutputDeliveryError::DeliveryUncertain { handle, .. }) => {
+            handle
+        }
         Err(error) => {
             return Err(terminalize_failed_turn(
                 turn,

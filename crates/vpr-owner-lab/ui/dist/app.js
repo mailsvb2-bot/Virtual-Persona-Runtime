@@ -1336,7 +1336,10 @@ const stopBrowserPlayback = () => {
     browserPlaybackSource = null;
     if (source) {
         source.onended = null;
-        try { source.stop(); } catch { /* already stopped */ }
+        try {
+            source.stop();
+        }
+        catch { }
         source.disconnect();
     }
 };
@@ -1345,10 +1348,12 @@ const dispatchBrowserAudio = async (audio) => {
     if (!localVoiceSession || audio.channels < 1 || audio.channels > 2
         || audio.sample_rate_hz < 8000 || audio.sample_rate_hz > 48000
         || audio.pcm.length === 0 || audio.pcm.length > 960000
-        || audio.pcm.length % (2 * audio.channels) !== 0) throw new Error("INVALID_BROWSER_AUDIO");
+        || audio.pcm.length % (2 * audio.channels) !== 0)
+        throw new Error("INVALID_BROWSER_AUDIO");
     const context = browserPlaybackContext ??= createRuntimeAudioContext();
     await context.resume();
-    if (generation !== voiceDeliveryGeneration || !localVoiceSession) return;
+    if (generation !== voiceDeliveryGeneration || !localVoiceSession)
+        return;
     const bytes = Uint8Array.from(audio.pcm);
     const view = new DataView(bytes.buffer);
     const frames = bytes.length / (2 * audio.channels);
@@ -1364,7 +1369,8 @@ const dispatchBrowserAudio = async (audio) => {
     source.connect(context.destination);
     browserPlaybackSource = source;
     source.onended = () => {
-        if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration) return;
+        if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration)
+            return;
         browserPlaybackSource = null;
         source.disconnect();
         voiceCommandScheduler.playbackDone();
@@ -1372,9 +1378,7 @@ const dispatchBrowserAudio = async (audio) => {
     };
     source.start();
 };
-const voiceCommandScheduler = new PlaybackAwareCommandScheduler(
-    (command) => "pcm" in command ? dispatchBrowserAudio(command) : dispatchClientCommand(command),
-);
+const voiceCommandScheduler = new PlaybackAwareCommandScheduler((command) => "pcm" in command ? dispatchBrowserAudio(command) : dispatchClientCommand(command));
 const syncRt0PlaybackPending = (voice) => {
     if (!rt0EvidenceMode)
         return;
@@ -2236,23 +2240,25 @@ const finishMicrophoneTurn = async () => {
             if (deliveryGeneration !== voiceDeliveryGeneration)
                 return;
             if (segment.browser_audio) {
-            if (!localVoiceSession || segment.client_command) throw new Error("INVALID_BROWSER_AUDIO_SCOPE");
-            const task = voiceCommandScheduler.dispatch(segment.browser_audio).then(async (sent) => {
-                if (!sent || deliveryGeneration !== voiceDeliveryGeneration) return;
-                await api("/api/avatar/client-delivery-sent", {
-                    evidence_turn_sequence: segment.evidence_turn_sequence,
-                    evidence_output_sequence: segment.evidence_output_sequence,
+                if (!localVoiceSession || segment.client_command)
+                    throw new Error("INVALID_BROWSER_AUDIO_SCOPE");
+                const task = voiceCommandScheduler.dispatch(segment.browser_audio).then(async (sent) => {
+                    if (!sent || deliveryGeneration !== voiceDeliveryGeneration)
+                        return;
+                    await api("/api/avatar/client-delivery-sent", {
+                        evidence_turn_sequence: segment.evidence_turn_sequence,
+                        evidence_output_sequence: segment.evidence_output_sequence,
+                    });
+                }).catch(async (error) => {
+                    await interruptAvatar(false);
+                    throw error;
                 });
-            }).catch(async (error) => {
-                await interruptAvatar(false);
-                throw error;
-            });
-            deliveryTasks.push(task);
-            void task.catch(() => undefined);
-            updateControls();
-            return;
-        }
-        const command = segment.client_command;
+                deliveryTasks.push(task);
+                void task.catch(() => undefined);
+                updateControls();
+                return;
+            }
+            const command = segment.client_command;
             const voiceForSegment = activeVoiceEvidence;
             if (voiceForSegment?.requestSequence === requestSequence) {
                 voiceForSegment.providerPlaybackExpectedCount += 1;
@@ -2328,7 +2334,7 @@ const finishMicrophoneTurn = async () => {
                 else {
                     voiceDeliveryGeneration += 1;
                     stopBrowserPlayback();
-    voiceCommandScheduler.interrupt();
+                    voiceCommandScheduler.interrupt();
                     rt0PlaybackPending = false;
                     updateControls();
                     await api("/api/avatar/interrupt", sessionEndRequest()).catch(() => undefined);
