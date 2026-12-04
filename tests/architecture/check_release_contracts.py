@@ -206,7 +206,11 @@ if "VISITOR_PROMPT_PREFIX" in owner_lab_state or "conversation_context" in owner
     raise SystemExit("Owner Lab must not collapse visitor policy and user input back into one LLM context")
 if 'option[value="visitor"]' not in owner_lab_app or 'audience' not in owner_lab_app:
     raise SystemExit("Owner Lab browser must expose the visitor test-session selector")
-if 'reviewed_owner_claims: if self.session_audience == Some(LabSessionAudience::Visitor)' not in owner_lab_state:
+owner_lab_status = (OWNER_LAB_SRC / "state" / "status.rs").read_text(encoding="utf-8")
+if not re.search(
+    r"reviewed_owner_claims:\s*if self\.session_audience == Some\(LabSessionAudience::Visitor\)\s*\{\s*0\s*\}",
+    owner_lab_status,
+):
     raise SystemExit("visitor status must withhold reviewed owner claim-count metadata")
 
 for required_evidence_contract in (
