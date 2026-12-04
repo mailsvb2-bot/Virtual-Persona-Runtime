@@ -15,8 +15,10 @@ impl Rt1VisitorConversation {
         if self.interrupt.cancelled.load(Ordering::Acquire) {
             return Err("RT1_VISITOR_REVOKED".into());
         }
-        let result = if let Some(remote) = &self.remote {
-            // The durable worker serializes SDP with its authenticated STOP gate.
+        let result = if let Some(remote) = &self.remote
+            && !self.verified_worker_voice
+        {
+            // Diagnostic sessions have no runtime avatar handle.
             remote.submit_answer(sdp)
         } else {
             self.apply_visitor_signaling(OwnerLabTurnInput::Answer(

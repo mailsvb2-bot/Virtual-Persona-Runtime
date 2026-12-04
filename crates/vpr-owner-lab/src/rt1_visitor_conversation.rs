@@ -267,6 +267,10 @@ impl Rt1VisitorConversation {
         // Exactly one CREATE; never retry an ambiguous response. The worker
         // owns durable idempotence and STOP for an in-flight allocation.
         let started = (|| -> Result<LabSignalBundle, String> {
+            let _egress = manager.begin_provider_egress(&id)?;
+            if remote.is_revoked() || interrupt.cancelled.load(Ordering::Acquire) {
+                return Err("RT1_VISITOR_REVOKED_DURING_CREATE".into());
+            }
             let session_id = client
                 .create(&operation_id, 1)
                 .map_err(|_| "RT1_REMOTE_CREATE_UNCONFIRMED".to_owned())?;

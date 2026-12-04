@@ -448,6 +448,30 @@ fn early_authority_revoke_fences_new_turns_before_provider_cleanup() {
 }
 
 #[test]
+fn failed_close_revokes_authority_and_retains_remote_cleanup_for_retry() {
+    let (mut engine, stats) = engine_with_failures(true, 0, 1);
+    engine
+        .start(OwnerLabStartRequest { consent: true })
+        .unwrap();
+    assert!(matches!(
+        engine.close(),
+        Err(LabError::Provider(Rt0ReasonCode::ProviderUnavailable))
+    ));
+    assert_eq!(engine.status().session_state, "revoked");
+    assert!(engine.status().avatar_open);
+    assert!(
+        engine
+            .apply(OwnerLabTurnInput::Text("late".into()))
+            .is_err()
+    );
+    assert_eq!(stats.text.load(Ordering::SeqCst), 0);
+    engine.close().unwrap();
+    assert_eq!(engine.status().session_state, "closed");
+    assert!(!engine.status().avatar_open);
+    assert_eq!(stats.close.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn repeated_revoke_retries_failed_remote_cleanup_without_reauthorizing() {
     let (mut engine, stats) = engine_with_failures(true, 0, 1);
     engine

@@ -58,6 +58,7 @@ pub(super) fn prepare_bound(
     );
     let created_owner = Arc::clone(&remote);
     let stop_owner = Arc::clone(&remote);
+    let answer_owner = Arc::clone(&remote);
     let avatar = Box::new(
         OperationWorkerAvatar::with_remote_owner(
             client,
@@ -76,7 +77,8 @@ pub(super) fn prepare_bound(
                 }
             },
         )
-        .map_err(|_| error_response(503, "RT1_WORKER_CONFIGURATION_INVALID"))?,
+        .map_err(|_| error_response(503, "RT1_WORKER_CONFIGURATION_INVALID"))?
+        .with_remote_answer(move |sdp| answer_owner.submit_answer(sdp)),
     );
     Ok((remote, avatar))
 }

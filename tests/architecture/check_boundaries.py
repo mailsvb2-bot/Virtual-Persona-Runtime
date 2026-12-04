@@ -910,7 +910,14 @@ for method in (
     "interrupt_realtime_avatar",
     "close_realtime_avatar",
 ):
-    if f"pub fn {method}" not in avatar_runtime_source:
+    method_source = avatar_runtime_source
+    if method == "close_realtime_avatar":
+        if '#[path = "avatar_session_close.rs"]\nmod session_close;' not in avatar_runtime_source:
+            raise SystemExit("runtime avatar close module must be wired to its canonical owner")
+        method_source = (runtime_src / "avatar_session_close.rs").read_text(encoding="utf-8")
+        if "impl ActiveSession {" not in method_source:
+            raise SystemExit("avatar close must remain owned by ActiveSession")
+    if f"pub fn {method}" not in method_source:
         raise SystemExit(f"runtime realtime-avatar contract missing {method}")
 if "session_id: SessionId" not in turn_source:
     raise SystemExit("ActiveTurn must remain bound to its canonical session for avatar handle validation")
@@ -959,7 +966,14 @@ for required_runtime_stream_boundary in (
     "ProviderExecutionPermit",
     "pub fn open_llm_stream",
     "permit.dispatch(|cancellation| port.open_stream(request, cancellation))",
-    ".dispatch(|cancellation| self.stream.next_chunk(cancellation))",
+    """self.permit.dispatch(|cancellation| {
+            let result = self.stream.next_chunk(cancellation)?;
+            if result.is_none() {
+                settlement = self.permit.settle(&self.stream.usage());
+            }
+            Ok(result)
+        })?;
+        settlement?;""",
 ):
     if required_runtime_stream_boundary not in turn_source:
         raise SystemExit(
@@ -984,7 +998,14 @@ for required_runtime_stt_boundary in (
     "permit.dispatch(|cancellation| port.open_stream(request, cancellation))",
     ".dispatch(|cancellation| self.stream.push_audio(pcm, cancellation))",
     ".dispatch(|cancellation| self.stream.finish_input(cancellation))",
-    ".dispatch(|cancellation| self.stream.next_event(cancellation))",
+    """self.permit.dispatch(|cancellation| {
+            let result = self.stream.next_event(cancellation)?;
+            if result.is_none() {
+                settlement = self.permit.settle(&self.stream.usage());
+            }
+            Ok(result)
+        })?;
+        settlement?;""",
 ):
     if required_runtime_stt_boundary not in turn_source:
         raise SystemExit(

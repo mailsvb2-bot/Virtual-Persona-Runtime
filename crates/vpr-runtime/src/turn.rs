@@ -6,9 +6,9 @@ use vpr_domain::{
     TurnExecutionSnapshot, TurnId, TurnState,
 };
 use vpr_integration::{
-    AudioInput, AvatarPort, GeneratedAudioSink, GeneratedTextSink, GeneratedVideoSink, LlmPort,
-    LlmRequest, LlmTextStream, SttAudioStream, SttPort, SttRequest, SttStreamEvent,
-    SttStreamRequest, Transcript, TtsPort, TtsRequest, UsageEvidence,
+    AudioInput, AvatarPort, CancellationProbe, GeneratedAudioSink, GeneratedTextSink,
+    GeneratedVideoSink, LlmPort, LlmRequest, LlmTextStream, SttAudioStream, SttPort, SttRequest,
+    SttStreamEvent, SttStreamRequest, Transcript, TtsPort, TtsRequest, UsageEvidence,
 };
 use vpr_policy::{AuthorityScope, AuthorizationSnapshot, DataClass};
 
@@ -36,8 +36,18 @@ impl AuthorizedLlmStream {
     /// # Errors
     /// Returns a typed provider failure or cancellation observed by the runtime permit.
     pub fn next_chunk(&mut self) -> Result<Option<String>, ProviderExecutionError> {
-        self.permit
-            .dispatch(|cancellation| self.stream.next_chunk(cancellation))
+        // Persist final usage inside dispatch, before its cancellation fence
+        // can discard a late provider completion. Never deliver revoked output.
+        let mut settlement = Ok(());
+        let result = self.permit.dispatch(|cancellation| {
+            let result = self.stream.next_chunk(cancellation)?;
+            if result.is_none() {
+                settlement = self.permit.settle(&self.stream.usage());
+            }
+            Ok(result)
+        })?;
+        settlement?;
+        Ok(result)
     }
 
     #[must_use]
@@ -75,8 +85,18 @@ impl AuthorizedSttStream {
     /// # Errors
     /// Returns a typed provider failure or cancellation observed by the runtime permit.
     pub fn next_event(&mut self) -> Result<Option<SttStreamEvent>, ProviderExecutionError> {
-        self.permit
-            .dispatch(|cancellation| self.stream.next_event(cancellation))
+        // Persist final usage inside dispatch, before its cancellation fence
+        // can discard a late provider completion. Never deliver revoked output.
+        let mut settlement = Ok(());
+        let result = self.permit.dispatch(|cancellation| {
+            let result = self.stream.next_event(cancellation)?;
+            if result.is_none() {
+                settlement = self.permit.settle(&self.stream.usage());
+            }
+            Ok(result)
+        })?;
+        settlement?;
+        Ok(result)
     }
 
     #[must_use]
@@ -268,9 +288,20 @@ impl ActiveTurn {
     pub(crate) fn issue_provider_operation(
         &self,
         operation: ProviderOperation,
+        provider: &vpr_integration::ProviderDescriptor,
     ) -> Result<ProviderExecutionPermit, RuntimeDenyReason> {
         let required_scope = operation.required_scope();
-        self.issue_provider_permit(&required_scope, operation.data_class())
+        let mut permit = self.issue_provider_permit(&required_scope, operation.data_class())?;
+        if permit.cancellation.is_cancelled() {
+            return Err(RuntimeDenyReason::TurnCancelled);
+        }
+        permit.reservation = self.gate.reserve_provider(operation, provider)?;
+        // Durable reservation can overlap revocation. Do not dispatch a
+        // cancelled permit even when the owner transaction succeeded.
+        if permit.cancellation.is_cancelled() {
+            return Err(RuntimeDenyReason::TurnCancelled);
+        }
+        Ok(permit)
     }
 
     /// Opens one pull-based LLM stream through the canonical provider enforcement boundary.
@@ -287,7 +318,7 @@ impl ActiveTurn {
         request: &LlmRequest,
     ) -> Result<AuthorizedLlmStream, ProviderExecutionError> {
         let permit = self
-            .issue_provider_operation(ProviderOperation::Llm)
+            .issue_provider_operation(ProviderOperation::Llm, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
         let stream = permit.dispatch(|cancellation| port.open_stream(request, cancellation))?;
         Ok(AuthorizedLlmStream { stream, permit })
@@ -305,9 +336,12 @@ impl ActiveTurn {
         sink: &mut dyn GeneratedTextSink,
     ) -> Result<UsageEvidence, ProviderExecutionError> {
         let permit = self
-            .issue_provider_operation(ProviderOperation::Llm)
+            .issue_provider_operation(ProviderOperation::Llm, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
-        permit.dispatch(|cancellation| port.stream(request, cancellation, sink))
+        permit.dispatch_accounted(
+            |cancellation| port.stream(request, cancellation, sink),
+            |usage| usage,
+        )
     }
 
     /// Opens one full-duplex STT stream through the canonical provider enforcement boundary.
@@ -324,7 +358,7 @@ impl ActiveTurn {
         request: &SttStreamRequest,
     ) -> Result<AuthorizedSttStream, ProviderExecutionError> {
         let permit = self
-            .issue_provider_operation(ProviderOperation::Stt)
+            .issue_provider_operation(ProviderOperation::Stt, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
         let stream = permit.dispatch(|cancellation| port.open_stream(request, cancellation))?;
         Ok(AuthorizedSttStream { stream, permit })
@@ -341,9 +375,12 @@ impl ActiveTurn {
         request: &SttRequest,
     ) -> Result<(Transcript, UsageEvidence), ProviderExecutionError> {
         let permit = self
-            .issue_provider_operation(ProviderOperation::Stt)
+            .issue_provider_operation(ProviderOperation::Stt, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
-        permit.dispatch(|cancellation| port.transcribe(request, cancellation))
+        permit.dispatch_accounted(
+            |cancellation| port.transcribe(request, cancellation),
+            |result| &result.1,
+        )
     }
 
     /// Executes one TTS operation through the canonical provider enforcement boundary.
@@ -358,9 +395,12 @@ impl ActiveTurn {
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderExecutionError> {
         let permit = self
-            .issue_provider_operation(ProviderOperation::Tts)
+            .issue_provider_operation(ProviderOperation::Tts, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
-        permit.dispatch(|cancellation| port.synthesize(request, cancellation, sink))
+        permit.dispatch_accounted(
+            |cancellation| port.synthesize(request, cancellation, sink),
+            |usage| usage,
+        )
     }
 
     /// Executes one avatar-render operation through the canonical provider enforcement boundary.
@@ -375,9 +415,12 @@ impl ActiveTurn {
         sink: &mut dyn GeneratedVideoSink,
     ) -> Result<UsageEvidence, ProviderExecutionError> {
         let permit = self
-            .issue_provider_operation(ProviderOperation::Avatar)
+            .issue_provider_operation(ProviderOperation::Avatar, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
-        permit.dispatch(|cancellation| port.render(audio, cancellation, sink))
+        permit.dispatch_accounted(
+            |cancellation| port.render(audio, cancellation, sink),
+            |usage| usage,
+        )
     }
 
     /// Moves an authorized turn into processing.

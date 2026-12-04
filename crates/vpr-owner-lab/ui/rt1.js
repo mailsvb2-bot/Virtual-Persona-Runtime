@@ -86,6 +86,13 @@
     const key = el("owner-token").value.trim();
     const authorized = key && ownerSnapshotToken === key && ownerSnapshot;
     const publication = authorized ? ownerSnapshot.publication_status : null;
+    for (const id of ["budget-limit", "budget-save", "rights-id", "rights-revoke"]) {
+      el(id).disabled = Boolean(visitorOnly || ownerBusy || !authorized);
+    }
+    if (!authorized) {
+      el("budget-limit").value = "";
+      el("rights-id").value = "";
+    }
     el("owner-refresh").disabled = visitorOnly || ownerBusy || !key;
     el("provision").disabled = visitorOnly || ownerBusy || Boolean(key);
     el("publish").disabled = visitorOnly || ownerBusy || !authorized || publication === "published";
@@ -95,6 +102,13 @@
     el("persona-version").value = authorized ? String(ownerSnapshot.persona_version) : "";
     el("copy-invite").disabled = visitorOnly || ownerBusy || !authorized ||
       publication !== "published" || !el("invite-link").value;
+    el("owner-rights-budget").textContent = authorized
+      ? "Записей о правах: " + (ownerSnapshot.representation_rights_count ?? "неизвестно") +
+        " · Остаток бюджета (учётные единицы): " +
+        (ownerSnapshot.budget_remaining_minor_units ?? "не настроен") +
+        " · Подтверждённые расходы: " + (ownerSnapshot.budget_confirmed_minor_units ?? "—") +
+        " · Резерв: " + (ownerSnapshot.budget_reserved_minor_units ?? "—")
+      : "";
     const publicationLabel = {
       private: "закрыта", published: "опубликована",
       paused: "приостановлена", unpublished: "снята с публикации"
@@ -357,6 +371,40 @@
     el("owner-token").value = owner.owner_token;
     await refreshOwnerStatus();
     message("Кабинет создан. Сохраните ключ владельца вне браузера.");
+  }));
+
+  async function mutateOwnerControls(path, fields) {
+    const token = ownerToken();
+    if (!ownerSnapshot || ownerSnapshotToken !== token) {
+      throw new Error("Сначала подтвердите ключ владельца.");
+    }
+    const epoch = ownerStatusEpoch;
+    await api(path, {
+      owner_token: token,
+      expected_persona_version: ownerSnapshot.persona_version,
+      ...fields
+    });
+    if (epoch !== ownerStatusEpoch || el("owner-token").value.trim() !== token) return;
+    if (path.endsWith("/revoke")) clearOwnerInvite();
+    await refreshOwnerStatus();
+  }
+
+  el("budget-save").addEventListener("click", () => busy(async () => {
+    const raw = el("budget-limit").value.trim();
+    const limit = Number(raw);
+    if (!raw || !Number.isSafeInteger(limit) || limit < 0) {
+      throw new Error("Введите неотрицательный целочисленный лимит.");
+    }
+    await mutateOwnerControls("/api/rt1/owner/budget", { limit_minor_units: limit });
+  }));
+
+  el("rights-revoke").addEventListener("click", () => busy(async () => {
+    const representation = el("rights-id").value.trim();
+    if (!representation || representation.length > 256) {
+      throw new Error("Введите идентификатор представления.");
+    }
+    if (!window.confirm("Отозвать права и остановить связанные сессии?")) return;
+    await mutateOwnerControls("/api/rt1/owner/rights/revoke", { representation_id: representation });
   }));
 
   el("publish").addEventListener("click", () => busy(async () => {
