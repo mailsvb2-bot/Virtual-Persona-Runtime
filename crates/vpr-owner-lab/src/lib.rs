@@ -68,8 +68,8 @@ pub use state::{
     OwnerLabStartRequest, OwnerLabTurnInput,
 };
 
-pub use state::browser_audio::{BrowserAudio, synthesize_browser_audio};
 pub use providers::{ProviderBundle, ProviderDescriptor};
+pub use state::browser_audio::{BrowserAudio, synthesize_browser_audio};
 pub use voice_diagnostic::event as voice_trace_event;
 pub use voice_profile::{VoiceProfile, VoiceProfileStatus};
 

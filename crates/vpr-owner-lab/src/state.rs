@@ -242,51 +242,6 @@ impl OwnerLabEngine {
         self.voice_playback.clone()
     }
 
-    #[must_use]
-    pub fn status(&self) -> LabStatus {
-        LabStatus {
-            session_state: self.session.as_ref().map_or_else(
-                || "none".to_owned(),
-                |session| state_name(session.state()).to_owned(),
-            ),
-            avatar_open: self
-                .avatar
-                .as_ref()
-                .is_some_and(|handle| !handle.is_closed()),
-            egress_enabled: self.egress_enabled,
-            text_egress: if self.text_egress_enabled {
-                TextEgress::Permitted
-            } else {
-                TextEgress::Denied
-            },
-            conversation_readiness: if self.reviewed_owner_context.is_none() {
-                ConversationReadiness::None
-            } else {
-                match (self.llm.is_some(), self.stt.is_some()) {
-                    (true, true) => ConversationReadiness::TextAndVoice,
-                    (true, false) => ConversationReadiness::Text,
-                    (false, _) => ConversationReadiness::None,
-                }
-            },
-            greeting_available: self.tts.is_some(),
-            modality_readiness: self.readiness.snapshot(),
-            session_audience: self.session_audience,
-            owner_context_state: if self.reviewed_owner_context.is_some() {
-                OwnerContextState::Reviewed
-            } else {
-                OwnerContextState::Missing
-            },
-            persona_version: self.persona_identity().version().get(),
-            reviewed_owner_claims: if self.session_audience == Some(LabSessionAudience::Visitor) {
-                0
-            } else {
-                self.reviewed_owner_context
-                    .as_ref()
-                    .map_or(0, ReviewedOwnerContext::claim_count)
-            },
-        }
-    }
-
     /// Starts one owner-lab runtime session and opens the provider realtime-avatar session.
     /// # Errors
     /// Fails closed without both process-level egress enablement and explicit user consent.
@@ -569,6 +524,7 @@ const fn map_owner_context_error(error: OwnerContextError) -> LabError {
     }
 }
 
+pub mod browser_audio;
 mod client_control;
 mod persistence;
 mod readiness;
@@ -578,7 +534,6 @@ mod status;
 mod text;
 mod voice;
 mod voice_delivery;
-pub mod browser_audio;
 mod voice_input;
 mod voice_metrics;
 mod voice_phrase;
@@ -586,7 +541,6 @@ mod voice_playback;
 mod voice_stt;
 pub use client_control::{LabClientCommand, LabClientControl, LabClientEvent, LabClientRoute};
 pub use readiness::{LabModalityReadiness, LabModalityState};
-use status::state_name;
 pub use text::LabTextResult;
 pub use voice::{LabProviderUsage, LabVoiceResult, LabVoiceSegment, LabVoiceUsage};
 pub use voice_input::LabVoiceInput;
