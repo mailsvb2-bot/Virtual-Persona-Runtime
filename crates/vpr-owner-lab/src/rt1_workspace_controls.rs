@@ -107,8 +107,9 @@ impl Rt1WorkspaceService {
                     .map_err(|_| "RT1_BUDGET_LIMIT_BELOW_USAGE")?;
             }
             None => {
-                workspace.session_budget =
-                    Some(vpr_policy::session_budget::SessionBudget::new_denominated(limit, currency));
+                workspace.session_budget = Some(
+                    vpr_policy::session_budget::SessionBudget::new_denominated(limit, currency),
+                );
             }
         }
         commit_current_record(&record)
