@@ -103,7 +103,13 @@ mod windows_restart_script_tests {
     #[test]
     fn restart_script_pins_port_and_egress_for_the_launched_binary() {
         let script = fs::read_to_string(script_path()).expect("restart script must be readable");
-        assert!(script.contains("VPR_OWNER_LAB_ALLOW_EGRESS=true"));
+        assert!(script.contains("VPR_OWNER_LAB_ALLOW_EGRESS=$egressValue"));
+        assert!(script.contains("$egressValue = if ($providerEgress) { 'true' } else { 'false' }"));
+        assert!(script.contains("$launchArgs = if ($providerEgress) { '--allow-egress' } else { $null }"));
+        assert!(script.contains("$env:VPR_OWNER_LAB_ALLOW_EGRESS = $egressValue"));
+        assert!(script.contains("-ExpectedEgress $providerEgress"));
+        assert!(script.contains("$bootstrap.egress_enabled -ne $providerEgress"));
+        assert!(script.contains("$status.egress_enabled -ne $providerEgress"));
         assert!(script.contains("VPR_OWNER_LAB_PORT=$Port"));
         assert!(script.contains("VPR_OWNER_LAB_RT0_EVIDENCE=$rt0EvidenceValue"));
         assert!(script.contains("--allow-egress"));
