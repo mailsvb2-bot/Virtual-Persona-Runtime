@@ -46,6 +46,8 @@ const visitorOption = audienceSelect.querySelector('option[value="visitor"]');
 const consent = byId("consent");
 const message = byId("message");
 const connectButton = byId("connect");
+const textConnectButton = byId("connect-text");
+let localTextSession = false;
 const audioUnlockButton = byId("audio-unlock");
 const speakButton = byId("speak");
 const interruptButton = byId("interrupt");
@@ -1132,7 +1134,9 @@ const updateControls = () => {
         && playbackReady
         && providerPlaybackInFlight;
     const strictPlaybackBlocked = rt0EvidenceMode && rt0PlaybackPending;
-    speakButton.disabled = !transportReady || !textReady || textRequestInFlight || voiceRequestInFlight || strictPlaybackBlocked || audioUnlockRequired;
+    const textSessionReady = localTextSession && sessionState.backend.session_state === "active"
+        && locallyFencedSessionSequence !== evidenceSessionSequence;
+    speakButton.disabled = !(transportReady || textSessionReady) || !textReady || textRequestInFlight || voiceRequestInFlight || strictPlaybackBlocked || audioUnlockRequired;
     const protectedServerStopReady = transportReady && serverEchoStopAvailable();
     interruptButton.disabled = manualInterruptActionInFlight || interruptOperation !== null
         || (!voiceRequestInFlight && !clientInterruptReady && !protectedServerStopReady);
@@ -1149,6 +1153,8 @@ const updateControls = () => {
     closeButton.disabled = !backendSessionPresent()
         || (rt0EvidenceMode && avSyncCollectionPending);
     connectButton.disabled = !egressEnabled || backendSessionPresent() || !ownerCaptureReviewed;
+    textConnectButton.disabled = connectButton.disabled || rt0EvidenceMode || !textReady
+        || audienceSelect.value !== "owner";
     renderOwnerWorkflow();
     audioUnlockButton.hidden = !transportReady || !audioUnlockRequired;
     audioUnlockButton.disabled = audioUnlockInFlight;
@@ -1425,6 +1431,7 @@ const clearRealtimeMedia = () => {
     updateControls();
 };
 const closePeerTransport = () => {
+    localTextSession = false;
     clearInterruptedAnswer();
     voiceDeliveryGeneration += 1;
     voiceCommandScheduler.interrupt();
@@ -1690,13 +1697,14 @@ const connectLiveKitTransport = async (transport) => {
     sessionState.setRealtimeReadiness({ control: true });
     updateControls();
 };
-const connectAvatar = async () => {
+const connectAvatar = async (textOnly = false) => {
     if (!consent.checked) {
         setStatus("Нужно явное согласие", "error");
         return;
     }
     setLocalAudioMuted(false);
     connectButton.disabled = true;
+    textConnectButton.disabled = true;
     connectEvidenceStartedAt = 0;
     connectJourneyStartedAt = performance.now();
     resetTelemetry();
@@ -1716,7 +1724,7 @@ const connectAvatar = async () => {
     let backendSessionStarted = false;
     try {
         const audience = audienceSelect.value;
-        const start = await api("/api/avatar/start", { consent: true, audience });
+        const start = await api("/api/avatar/start", { consent: true, audience, text_only: textOnly });
         backendSessionStarted = true;
         const backendReadyAt = performance.now();
         evidenceSessionSequence = start.evidence_session_sequence;
@@ -1727,9 +1735,16 @@ const connectAvatar = async () => {
         activeClientControl = start.client_control;
         const startedStatus = await syncStatus();
         if (startedStatus.session_state !== "active"
-            || startedStatus.avatar_open !== true
+            || startedStatus.avatar_open !== !textOnly
+            || (start.transport.kind === "text_only") !== textOnly
             || startedStatus.session_audience !== audience) {
             throw new Error("SESSION_START_STATE_MISMATCH");
+        }
+        if (start.transport.kind === "text_only") {
+            localTextSession = true;
+            updateControls();
+            setStatus("Текстовая сессия без аватара готова", "ready");
+            return;
         }
         queueConnectionMediaEvidence("transport_connect_started", performance.now() - connectJourneyStartedAt);
         if (start.transport.kind === "web_rtc") {
@@ -2740,6 +2755,7 @@ audienceSelect.addEventListener("change", () => {
     updateControls();
 });
 connectButton.addEventListener("click", () => void connectAvatar());
+textConnectButton.addEventListener("click", () => void connectAvatar(true));
 audioUnlockButton.addEventListener("click", () => void unlockAudioPlayback());
 speakButton.addEventListener("click", () => void speak());
 interruptButton.addEventListener("click", () => void interruptAndOfferResume());
