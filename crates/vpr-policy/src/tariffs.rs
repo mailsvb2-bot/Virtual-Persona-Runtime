@@ -52,9 +52,44 @@ pub enum TariffError {
     Invalid,
     Stale,
     Overflow,
+    UnitMismatch,
+    CurrencyMismatch,
+}
+
+impl EstimatedCost {
+    /// Combine estimates only in the same currency; FX requires separate evidence.
+    /// # Errors
+    /// Rejects different currencies or arithmetic overflow.
+    pub fn checked_add(self, other: Self) -> Result<Self, TariffError> {
+        if self.currency != other.currency {
+            return Err(TariffError::CurrencyMismatch);
+        }
+        Ok(Self {
+            currency: self.currency,
+            microunits: self
+                .microunits
+                .checked_add(other.microunits)
+                .ok_or(TariffError::Overflow)?,
+        })
+    }
 }
 
 impl ReferenceTariff {
+    /// Check the measured resource unit before calculating its reference cost.
+    /// # Errors
+    /// Rejects a mismatched unit or invalid tariff.
+    pub fn estimate_usage(
+        &self,
+        unit: BillingUnit,
+        units: u64,
+        now_millis: u64,
+    ) -> Result<EstimatedCost, TariffError> {
+        if self.unit != unit {
+            return Err(TariffError::UnitMismatch);
+        }
+        self.estimate(units, now_millis)
+    }
+
     /// Calculate a reference estimate only, rounding upward to a currency microunit.
     /// # Errors
     /// Rejects invalid, expired or overflowing tariffs.
@@ -120,5 +155,18 @@ mod tests {
         );
         assert_eq!(tariff.estimate(1, 20), Err(TariffError::Stale));
         assert_eq!(tariff.estimate(1, 9), Err(TariffError::Stale));
+        assert_eq!(
+            tariff.estimate_usage(BillingUnit::InputToken, 15_001, 10),
+            Err(TariffError::UnitMismatch)
+        );
+        let rub = tariff
+            .estimate_usage(BillingUnit::AudioMillisecond, 15_001, 10)
+            .unwrap();
+        let usd = EstimatedCost {
+            currency: Currency::USD,
+            microunits: 1,
+        };
+        assert_eq!(rub.checked_add(usd), Err(TariffError::CurrencyMismatch));
+        assert_eq!(rub.checked_add(rub).unwrap().microunits, 650_400);
     }
 }
