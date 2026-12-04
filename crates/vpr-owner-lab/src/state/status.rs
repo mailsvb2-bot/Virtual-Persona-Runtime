@@ -1,8 +1,6 @@
 use vpr_domain::RealtimeSessionState;
 
-use super::{
-    ConversationReadiness, LabSessionAudience, LabStatus, OwnerContextState, TextEgress,
-};
+use super::{ConversationReadiness, LabSessionAudience, LabStatus, OwnerContextState, TextEgress};
 use crate::owner_context::ReviewedOwnerContext;
 
 impl super::OwnerLabEngine {

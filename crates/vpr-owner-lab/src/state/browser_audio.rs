@@ -97,9 +97,9 @@ pub fn synthesize_browser_audio(
     )
     .map_err(|error| terminalize_provider_error(turn, error))?;
     let output = BrowserAudioPort::default();
-    let delivery = turn.deliver_audio(&output, &audio).map_err(|error| {
-        terminalize_failed_turn(turn, LabError::Runtime(error.reason_code()))
-    })?;
+    let delivery = turn
+        .deliver_audio(&output, &audio)
+        .map_err(|error| terminalize_failed_turn(turn, LabError::Runtime(error.reason_code())))?;
     let packet = output
         .packet
         .into_inner()
