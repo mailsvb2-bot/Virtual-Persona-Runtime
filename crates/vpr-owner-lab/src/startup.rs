@@ -42,13 +42,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let providers = ProviderBundle::from_env(false)?;
     let evidence_provenance = evidence_provenance::resolve(&providers, rt0_evidence_mode)?;
     let voice_profile = providers.voice_profile.clone();
-    let mut engine = engine_bootstrap::assemble(providers, egress_enabled)?;
-    if !rt0_evidence_mode && env::var("VPR_OWNER_LAB_ALLOW_TEXT_EGRESS").as_deref() == Ok("true") {
-        engine = engine.with_owner_text_egress();
-    }
-    if restore_reviewed_persona(&mut engine)? {
-        println!("Restored reviewed Persona from persistent store.");
-    }
+    let engine = assemble_owner_engine(providers, egress_enabled, rt0_evidence_mode)?;
     let voice_playback = engine.voice_playback_registry();
     let mut evidence_recorder = LabSessionEvidenceRecorder::default();
     if let Some((candidate_sha, provider_state_sha256)) = evidence_provenance {
@@ -121,4 +115,19 @@ pub(super) fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         worker.join().map_err(|_| "owner-lab HTTP worker failed")?;
     }
     Ok(())
+}
+
+fn assemble_owner_engine(
+    providers: ProviderBundle,
+    egress_enabled: bool,
+    rt0_evidence_mode: bool,
+) -> Result<vpr_owner_lab::OwnerLabEngine, Box<dyn Error + Send + Sync>> {
+    let mut engine = engine_bootstrap::assemble(providers, egress_enabled)?;
+    if !rt0_evidence_mode && env::var("VPR_OWNER_LAB_ALLOW_TEXT_EGRESS").as_deref() == Ok("true") {
+        engine = engine.with_owner_text_egress();
+    }
+    if restore_reviewed_persona(&mut engine)? {
+        println!("Restored reviewed Persona from persistent store.");
+    }
+    Ok(engine)
 }
