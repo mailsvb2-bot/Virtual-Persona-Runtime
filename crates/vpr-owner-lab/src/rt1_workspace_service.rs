@@ -24,6 +24,7 @@ pub struct WorkspaceStatus {
     pub persona_version: u64,
     pub publication_status: Option<&'static str>,
     pub representation_rights_count: usize,
+    pub budget_currency: Option<vpr_policy::tariffs::Currency>,
     pub budget_remaining_minor_units: Option<u64>,
     pub budget_confirmed_minor_units: Option<u64>,
     pub budget_reserved_minor_units: Option<u64>,

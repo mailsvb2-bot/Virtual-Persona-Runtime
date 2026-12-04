@@ -79,6 +79,7 @@ impl Rt1WorkspaceService {
         owner_token: &str,
         expected_persona_version: u64,
         limit: u64,
+        currency: vpr_policy::tariffs::Currency,
     ) -> Result<(), String> {
         let _transaction = persona_transaction::begin_workspace(self.transaction)?;
         let mut record = required_persona()?;
@@ -97,12 +98,17 @@ impl Rt1WorkspaceService {
             return Err("RT1_BUDGET_ENABLE_REQUIRES_PAUSE".into());
         }
         match &mut workspace.session_budget {
-            Some(budget) => budget
-                .set_limit(limit)
-                .map_err(|_| "RT1_BUDGET_LIMIT_BELOW_USAGE")?,
+            Some(budget) => {
+                budget
+                    .require_currency(currency)
+                    .map_err(|_| "RT1_BUDGET_CURRENCY_MISMATCH")?;
+                budget
+                    .set_limit(limit)
+                    .map_err(|_| "RT1_BUDGET_LIMIT_BELOW_USAGE")?;
+            }
             None => {
                 workspace.session_budget =
-                    Some(vpr_policy::session_budget::SessionBudget::new(limit));
+                    Some(vpr_policy::session_budget::SessionBudget::new_denominated(limit, currency));
             }
         }
         commit_current_record(&record)
@@ -205,6 +211,7 @@ impl Rt1WorkspaceService {
 pub(crate) struct VerifiedProviderScope<'a> {
     pub operation: &'a str,
     pub maximum_charge: u64,
+    pub currency: vpr_policy::tariffs::Currency,
     pub representations: &'a [(
         &'a str,
         vpr_policy::representation_rights::RepresentationKind,
@@ -230,6 +237,9 @@ pub(super) fn require_verified_provider_scope(
         .session_budget
         .as_mut()
         .ok_or("RT1_BUDGET_REQUIRED")?;
+    budget
+        .require_currency(scope.currency)
+        .map_err(|_| "RT1_BUDGET_CURRENCY_MISMATCH")?;
     budget
         .reserve(scope.operation, scope.maximum_charge)
         .map_err(|error| {
@@ -278,6 +288,7 @@ fn require_representation_rights(
 /// Trusted server-verified quote in the existing ledger denomination.
 pub struct VerifiedProviderQuote {
     pub maximum_charge: u64,
+    pub currency: vpr_policy::tariffs::Currency,
     pub representations: Vec<(
         String,
         vpr_policy::representation_rights::RepresentationKind,
@@ -363,6 +374,7 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
         let scope = VerifiedProviderScope {
             operation: &operation_id,
             maximum_charge: quote.maximum_charge,
+            currency: quote.currency,
             representations: &representations,
             commercial: quote.commercial,
             territory: quote.territory.as_deref(),
@@ -423,6 +435,7 @@ impl OwnerProviderReservation {
         let scope = VerifiedProviderScope {
             operation: &self.operation_id,
             maximum_charge: self.quote.maximum_charge,
+            currency: self.quote.currency,
             representations: &representations,
             commercial: self.quote.commercial,
             territory: self.quote.territory.as_deref(),

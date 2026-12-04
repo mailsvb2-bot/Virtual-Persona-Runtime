@@ -58,6 +58,10 @@ fn workspace_status(
         persona_version,
         publication_status,
         representation_rights_count: workspace.representation_rights.len(),
+        budget_currency: workspace
+            .session_budget
+            .as_ref()
+            .and_then(vpr_policy::session_budget::SessionBudget::currency),
         budget_confirmed_minor_units: usage.map(|(spent, _)| spent),
         budget_reserved_minor_units: usage.map(|(_, reserved)| reserved),
         budget_remaining_minor_units: workspace

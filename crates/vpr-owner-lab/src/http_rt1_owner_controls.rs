@@ -7,7 +7,8 @@ use serde::Deserialize;
 struct OwnerBudget {
     owner_token: String,
     expected_persona_version: u64,
-    limit_minor_units: u64,
+    limit_microunits: u64,
+    currency: vpr_policy::tariffs::Currency,
 }
 
 #[derive(Deserialize)]
@@ -24,7 +25,8 @@ pub(super) fn owner_budget(request: &mut tiny_http::Request) -> Rt1HttpResult {
         .set_budget_limit(
             &body.owner_token,
             body.expected_persona_version,
-            body.limit_minor_units,
+            body.limit_microunits,
+            body.currency,
         )
         .map_err(|_| error_response(403, "RT1_BUDGET_UPDATE_DENIED"))?;
     Ok(json_response(200, &serde_json::json!({"ok": true})))

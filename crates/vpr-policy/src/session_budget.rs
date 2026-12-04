@@ -14,6 +14,8 @@ struct Reservation {
 #[serde(deny_unknown_fields)]
 pub struct SessionBudget {
     limit: u64,
+    #[serde(default)]
+    currency: Option<crate::tariffs::Currency>,
     operations: BTreeMap<String, Reservation>,
 }
 
@@ -26,6 +28,7 @@ pub enum BudgetDenial {
     ConflictingReceipt,
     AboveReservation,
     InvalidLedger,
+    CurrencyMismatch,
 }
 
 impl SessionBudget {
@@ -33,7 +36,33 @@ impl SessionBudget {
     pub fn new(limit: u64) -> Self {
         Self {
             limit,
+            currency: None,
             operations: BTreeMap::new(),
+        }
+    }
+
+    /// Create an explicitly denominated ledger in millionths of a currency unit.
+    #[must_use]
+    pub fn new_denominated(limit: u64, currency: crate::tariffs::Currency) -> Self {
+        Self {
+            currency: Some(currency),
+            ..Self::new(limit)
+        }
+    }
+
+    #[must_use]
+    pub const fn currency(&self) -> Option<crate::tariffs::Currency> {
+        self.currency
+    }
+
+    /// Reject ambiguous legacy balances and mismatched currency.
+    /// # Errors
+    /// Denies a ledger without an explicit denomination or with another currency.
+    pub fn require_currency(&self, currency: crate::tariffs::Currency) -> Result<(), BudgetDenial> {
+        if self.currency == Some(currency) {
+            Ok(())
+        } else {
+            Err(BudgetDenial::CurrencyMismatch)
         }
     }
 

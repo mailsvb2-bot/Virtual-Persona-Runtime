@@ -211,9 +211,10 @@ impl Rt1OwnerController {
         owner_token: &str,
         expected_persona_version: u64,
         limit: u64,
+        currency: vpr_policy::tariffs::Currency,
     ) -> Result<(), String> {
         self.workspace
-            .set_budget_limit(owner_token, expected_persona_version, limit)
+            .set_budget_limit(owner_token, expected_persona_version, limit, currency)
     }
 
     /// Withdraw representation rights and stop affected visitor transports.
