@@ -48,6 +48,10 @@ const message = byId("message");
 const connectButton = byId("connect");
 const textConnectButton = byId("connect-text");
 let localTextSession = false;
+let localVoiceSession = false;
+let browserPlaybackContext = null;
+let browserPlaybackSource = null;
+const voiceConnectButton = byId("connect-voice");
 const audioUnlockButton = byId("audio-unlock");
 const speakButton = byId("speak");
 const interruptButton = byId("interrupt");
@@ -1139,13 +1143,13 @@ const updateControls = () => {
     speakButton.disabled = !(transportReady || textSessionReady) || !textReady || textRequestInFlight || voiceRequestInFlight || strictPlaybackBlocked || audioUnlockRequired;
     const protectedServerStopReady = transportReady && serverEchoStopAvailable();
     interruptButton.disabled = manualInterruptActionInFlight || interruptOperation !== null
-        || (!voiceRequestInFlight && !clientInterruptReady && !protectedServerStopReady);
+        || (!voiceRequestInFlight && !clientInterruptReady && !protectedServerStopReady && !(localVoiceSession && voiceCommandScheduler.hasPendingPlayback));
     resumeAnswerButton.disabled = resumeAnswerRow.hidden || !transportReady
         || voiceRequestInFlight || textRequestInFlight || recording || !liveKitRoom
         || resumeRequestInFlight;
     voiceButton.disabled = recording
         ? false
-        : !transportReady || !voiceReady || textRequestInFlight || voiceRequestInFlight
+        : !(transportReady || (localVoiceSession && textSessionReady)) || !voiceReady || textRequestInFlight || voiceRequestInFlight
             || (strictPlaybackBlocked && !greetingPlaybackPending) || audioUnlockRequired;
     voiceButton.textContent = recording ? "Остановить и отправить" : "Начать говорить";
     revokeButton.disabled = !backendSessionPresent()
@@ -1156,6 +1160,7 @@ const updateControls = () => {
     textConnectButton.disabled = !(egressEnabled || sessionState.backend.text_egress === "permitted")
         || backendSessionPresent() || !ownerCaptureReviewed || rt0EvidenceMode || !textReady
         || audienceSelect.value !== "owner";
+    voiceConnectButton.disabled = textConnectButton.disabled || !voiceReady;
     renderOwnerWorkflow();
     audioUnlockButton.hidden = !transportReady || !audioUnlockRequired;
     audioUnlockButton.disabled = audioUnlockInFlight;
@@ -1326,7 +1331,50 @@ const dispatchClientCommand = async (command) => {
         throw new Error("CLIENT_TRANSPORT_UNAVAILABLE");
     await room.localParticipant.sendText(command.payload, { topic: command.route.topic });
 };
-const voiceCommandScheduler = new PlaybackAwareCommandScheduler(dispatchClientCommand);
+const stopBrowserPlayback = () => {
+    const source = browserPlaybackSource;
+    browserPlaybackSource = null;
+    if (source) {
+        source.onended = null;
+        try { source.stop(); } catch { /* already stopped */ }
+        source.disconnect();
+    }
+};
+const dispatchBrowserAudio = async (audio) => {
+    const generation = voiceDeliveryGeneration;
+    if (!localVoiceSession || audio.channels < 1 || audio.channels > 2
+        || audio.sample_rate_hz < 8000 || audio.sample_rate_hz > 48000
+        || audio.pcm.length === 0 || audio.pcm.length > 960000
+        || audio.pcm.length % (2 * audio.channels) !== 0) throw new Error("INVALID_BROWSER_AUDIO");
+    const context = browserPlaybackContext ??= createRuntimeAudioContext();
+    await context.resume();
+    if (generation !== voiceDeliveryGeneration || !localVoiceSession) return;
+    const bytes = Uint8Array.from(audio.pcm);
+    const view = new DataView(bytes.buffer);
+    const frames = bytes.length / (2 * audio.channels);
+    const buffer = context.createBuffer(audio.channels, frames, audio.sample_rate_hz);
+    for (let channel = 0; channel < audio.channels; channel++) {
+        const samples = buffer.getChannelData(channel);
+        for (let frame = 0; frame < frames; frame++) {
+            samples[frame] = view.getInt16((frame * audio.channels + channel) * 2, true) / 32768;
+        }
+    }
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    browserPlaybackSource = source;
+    source.onended = () => {
+        if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration) return;
+        browserPlaybackSource = null;
+        source.disconnect();
+        voiceCommandScheduler.playbackDone();
+        updateControls();
+    };
+    source.start();
+};
+const voiceCommandScheduler = new PlaybackAwareCommandScheduler(
+    (command) => "pcm" in command ? dispatchBrowserAudio(command) : dispatchClientCommand(command),
+);
 const syncRt0PlaybackPending = (voice) => {
     if (!rt0EvidenceMode)
         return;
@@ -1433,8 +1481,12 @@ const clearRealtimeMedia = () => {
 };
 const closePeerTransport = () => {
     localTextSession = false;
+    localVoiceSession = false;
+    void browserPlaybackContext?.close();
+    browserPlaybackContext = null;
     clearInterruptedAnswer();
     voiceDeliveryGeneration += 1;
+    stopBrowserPlayback();
     voiceCommandScheduler.interrupt();
     rt0PlaybackPending = false;
     greetingPlaybackPending = false;
@@ -1698,7 +1750,7 @@ const connectLiveKitTransport = async (transport) => {
     sessionState.setRealtimeReadiness({ control: true });
     updateControls();
 };
-const connectAvatar = async (textOnly = false) => {
+const connectAvatar = async (textOnly = false, voiceOnly = false) => {
     if (!consent.checked) {
         setStatus("Нужно явное согласие", "error");
         return;
@@ -1706,6 +1758,7 @@ const connectAvatar = async (textOnly = false) => {
     setLocalAudioMuted(false);
     connectButton.disabled = true;
     textConnectButton.disabled = true;
+    voiceConnectButton.disabled = true;
     connectEvidenceStartedAt = 0;
     connectJourneyStartedAt = performance.now();
     resetTelemetry();
@@ -1725,7 +1778,7 @@ const connectAvatar = async (textOnly = false) => {
     let backendSessionStarted = false;
     try {
         const audience = audienceSelect.value;
-        const start = await api("/api/avatar/start", { consent: true, audience, text_only: textOnly });
+        const start = await api("/api/avatar/start", { consent: true, audience, text_only: textOnly, voice_only: voiceOnly });
         backendSessionStarted = true;
         const backendReadyAt = performance.now();
         evidenceSessionSequence = start.evidence_session_sequence;
@@ -1736,15 +1789,17 @@ const connectAvatar = async (textOnly = false) => {
         activeClientControl = start.client_control;
         const startedStatus = await syncStatus();
         if (startedStatus.session_state !== "active"
-            || startedStatus.avatar_open !== !textOnly
+            || startedStatus.avatar_open !== !(textOnly || voiceOnly)
             || (start.transport.kind === "text_only") !== textOnly
+            || (start.transport.kind === "voice_only") !== voiceOnly
             || startedStatus.session_audience !== audience) {
             throw new Error("SESSION_START_STATE_MISMATCH");
         }
-        if (start.transport.kind === "text_only") {
+        if (start.transport.kind === "text_only" || start.transport.kind === "voice_only") {
             localTextSession = true;
+            localVoiceSession = voiceOnly;
             updateControls();
-            setStatus("Текстовая сессия без аватара готова", "ready");
+            setStatus(voiceOnly ? "Голосовая сессия без аватара готова" : "Текстовая сессия без аватара готова", "ready");
             return;
         }
         queueConnectionMediaEvidence("transport_connect_started", performance.now() - connectJourneyStartedAt);
@@ -2180,7 +2235,24 @@ const finishMicrophoneTurn = async () => {
         const scheduleSegmentDelivery = (segment) => {
             if (deliveryGeneration !== voiceDeliveryGeneration)
                 return;
-            const command = segment.client_command;
+            if (segment.browser_audio) {
+            if (!localVoiceSession || segment.client_command) throw new Error("INVALID_BROWSER_AUDIO_SCOPE");
+            const task = voiceCommandScheduler.dispatch(segment.browser_audio).then(async (sent) => {
+                if (!sent || deliveryGeneration !== voiceDeliveryGeneration) return;
+                await api("/api/avatar/client-delivery-sent", {
+                    evidence_turn_sequence: segment.evidence_turn_sequence,
+                    evidence_output_sequence: segment.evidence_output_sequence,
+                });
+            }).catch(async (error) => {
+                await interruptAvatar(false);
+                throw error;
+            });
+            deliveryTasks.push(task);
+            void task.catch(() => undefined);
+            updateControls();
+            return;
+        }
+        const command = segment.client_command;
             const voiceForSegment = activeVoiceEvidence;
             if (voiceForSegment?.requestSequence === requestSequence) {
                 voiceForSegment.providerPlaybackExpectedCount += 1;
@@ -2255,7 +2327,8 @@ const finishMicrophoneTurn = async () => {
                 }
                 else {
                     voiceDeliveryGeneration += 1;
-                    voiceCommandScheduler.interrupt();
+                    stopBrowserPlayback();
+    voiceCommandScheduler.interrupt();
                     rt0PlaybackPending = false;
                     updateControls();
                     await api("/api/avatar/interrupt", sessionEndRequest()).catch(() => undefined);
@@ -2281,7 +2354,7 @@ const finishMicrophoneTurn = async () => {
             else
                 void evidence.catch(() => undefined);
         }
-        if (rt0EvidenceMode) {
+        if (rt0EvidenceMode || localVoiceSession) {
             await Promise.all(deliveryTasks);
         }
         if (deliveryFailure)
@@ -2419,6 +2492,7 @@ const performInterruptAvatar = async (recordEvidence = true) => {
     const preparedInterrupt = activeClientControl?.prepared_interrupt ?? null;
     const providerStopRequired = providerPlaybackInFlight || voiceCommandScheduler.hasPendingPlayback;
     voiceDeliveryGeneration += 1;
+    stopBrowserPlayback();
     voiceCommandScheduler.interrupt();
     providerPlaybackInFlight = false;
     const fastProviderStop = clientReady && preparedInterrupt
@@ -2757,6 +2831,7 @@ audienceSelect.addEventListener("change", () => {
 });
 connectButton.addEventListener("click", () => void connectAvatar());
 textConnectButton.addEventListener("click", () => void connectAvatar(true));
+voiceConnectButton.addEventListener("click", () => void connectAvatar(false, true));
 audioUnlockButton.addEventListener("click", () => void unlockAudioPlayback());
 speakButton.addEventListener("click", () => void speak());
 interruptButton.addEventListener("click", () => void interruptAndOfferResume());
