@@ -1518,7 +1518,7 @@ const updateControls = (): void => {
   closeButton.disabled = !backendSessionPresent()
     || (rt0EvidenceMode && avSyncCollectionPending);
   connectButton.disabled = !egressEnabled || backendSessionPresent() || !ownerCaptureReviewed;
-  textConnectButton.disabled = !(egressEnabled || sessionState.backend.text_egress_enabled === true)
+  textConnectButton.disabled = !(egressEnabled || sessionState.backend.text_egress === "permitted")
     || backendSessionPresent() || !ownerCaptureReviewed || rt0EvidenceMode || !textReady
     || audienceSelect.value !== "owner";
   renderOwnerWorkflow();
@@ -3356,7 +3356,7 @@ void api<Bootstrap>("/api/bootstrap")
       personaPanel.hidden = true;
     }
     if (!egressEnabled) {
-      setStatus(sessionState.backend.text_egress_enabled === true
+      setStatus(sessionState.backend.text_egress === "permitted"
         ? "Видео недоступно. Доступен текстовый режим после подтверждения Persona."
         : "Egress выключен на backend", "error");
     } else if (backendSessionPresent()) {

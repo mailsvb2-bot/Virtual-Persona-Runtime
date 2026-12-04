@@ -96,12 +96,19 @@ pub enum ConversationReadiness {
     TextAndVoice,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TextEgress {
+    Denied,
+    Permitted,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct LabStatus {
     pub session_state: String,
     pub avatar_open: bool,
     pub egress_enabled: bool,
-    pub text_egress_enabled: bool,
+    pub text_egress: TextEgress,
     pub conversation_readiness: ConversationReadiness,
     /// Only an installed, canonical server-owned TTS may greet automatically.
     pub greeting_available: bool,
@@ -247,7 +254,11 @@ impl OwnerLabEngine {
                 .as_ref()
                 .is_some_and(|handle| !handle.is_closed()),
             egress_enabled: self.egress_enabled,
-            text_egress_enabled: self.text_egress_enabled,
+            text_egress: if self.text_egress_enabled {
+                TextEgress::Permitted
+            } else {
+                TextEgress::Denied
+            },
             conversation_readiness: if self.reviewed_owner_context.is_none() {
                 ConversationReadiness::None
             } else {
@@ -314,11 +325,11 @@ impl OwnerLabEngine {
         register_interrupt: impl FnOnce(TurnInterruptHandle),
         text_only: bool,
     ) -> Result<LabSignalBundle, LabError> {
-        if !(if text_only {
-            self.text_egress_enabled
-        } else {
-            self.egress_enabled
-        }) {
+        if text_only {
+            if !self.text_egress_enabled || audience != LabSessionAudience::Owner {
+                return Err(LabError::EgressDisabled);
+            }
+        } else if !self.egress_enabled {
             return Err(LabError::EgressDisabled);
         }
         if !request.consent {

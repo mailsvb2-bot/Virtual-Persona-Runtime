@@ -10,7 +10,7 @@ export type LabStatus = {
   session_state: string;
   avatar_open: boolean;
   egress_enabled: boolean;
-  text_egress_enabled?: boolean;
+  text_egress?: "denied" | "permitted";
   conversation_readiness: ConversationReadiness;
   greeting_available?: boolean;
   modality_readiness: ModalityReadinessStatus;

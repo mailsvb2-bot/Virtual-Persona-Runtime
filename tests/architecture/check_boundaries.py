@@ -574,8 +574,13 @@ for required in (
 ):
     if required not in owner_lab_client_control:
         raise SystemExit(f"Owner Lab client control must remain runtime-bound: {required}")
-if "if !self.egress_enabled" not in owner_lab_state or "if !request.consent" not in owner_lab_state:
-    raise SystemExit("Owner Lab production start path must retain process egress and explicit-consent gates")
+for required in (
+    "if !self.text_egress_enabled || audience != LabSessionAudience::Owner",
+    "else if !self.egress_enabled",
+    "if !request.consent",
+):
+    if required not in owner_lab_state:
+        raise SystemExit(f"Owner Lab production start path must retain scoped egress and explicit-consent gates: {required}")
 for forbidden in ("VPR_DID_API_KEY", "api.d-id.com", "integration-secret", "secret-key"):
     if forbidden in owner_lab_production_ui:
         raise SystemExit(f"Owner Lab production UI must not contain provider secrets/endpoints: {forbidden}")
