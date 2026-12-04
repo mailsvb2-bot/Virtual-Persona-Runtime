@@ -21,7 +21,7 @@ impl OwnerLabEngine {
         if self.reviewed_owner_context.is_none() {
             return Err(LabError::InvalidState);
         }
-        self.start_scoped(request, LabSessionAudience::Visitor, register_interrupt)
+        self.start_scoped(request, LabSessionAudience::Visitor, register_interrupt, false)
     }
 
     /// Returns a revoke-only capability tied to this exact runtime session.

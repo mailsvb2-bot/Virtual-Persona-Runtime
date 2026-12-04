@@ -65,6 +65,7 @@ pub enum LabRealtimeTransport {
         server_url: String,
         token: String,
     },
+    TextOnly,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -268,7 +269,21 @@ impl OwnerLabEngine {
     /// # Errors
     /// Fails closed without both process-level egress enablement and explicit user consent.
     pub fn start(&mut self, request: OwnerLabStartRequest) -> Result<LabSignalBundle, LabError> {
-        self.start_scoped(request, LabSessionAudience::Owner, |_| {})
+        self.start_scoped(request, LabSessionAudience::Owner, |_| {}, false)
+    }
+
+    /// Starts an owner text session without allocating an avatar resource.
+    ///
+    /// # Errors
+    /// Requires reviewed owner context, LLM configuration, egress and consent.
+    pub fn start_text_only(
+        &mut self,
+        request: OwnerLabStartRequest,
+    ) -> Result<LabSignalBundle, LabError> {
+        if self.reviewed_owner_context.is_none() || self.llm.is_none() {
+            return Err(LabError::InvalidState);
+        }
+        self.start_scoped(request, LabSessionAudience::Owner, |_| {}, true)
     }
 
     /// Starts a visitor session using the canonical owner engine.
@@ -286,6 +301,7 @@ impl OwnerLabEngine {
         request: OwnerLabStartRequest,
         audience: LabSessionAudience,
         register_interrupt: impl FnOnce(TurnInterruptHandle),
+        text_only: bool,
     ) -> Result<LabSignalBundle, LabError> {
         if !self.egress_enabled {
             return Err(LabError::EgressDisabled);
@@ -315,6 +331,17 @@ impl OwnerLabEngine {
             SessionSecurityConfig::new(authority, None, true, ConsentState::Granted, false),
         );
         session.activate().map_err(LabError::Runtime)?;
+        if text_only {
+            self.session = Some(session);
+            self.avatar = None;
+            self.session_audience = Some(audience);
+            return Ok(LabSignalBundle {
+                evidence_session_sequence: self.session_counter,
+                transport: LabRealtimeTransport::TextOnly,
+                capabilities: vec!["text".to_owned()],
+                client_control: None,
+            });
+        }
         let turn = self.new_turn_for(&session)?;
         // The narrow handle must exist before provider CREATE: otherwise an
         // owner revoke racing a hung CREATE cannot reach its cancellation.

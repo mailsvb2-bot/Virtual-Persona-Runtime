@@ -110,6 +110,8 @@ struct ErrorResponse<'a> {
 struct StartBody {
     consent: bool,
     audience: Option<String>,
+    #[serde(default)]
+    text_only: bool,
 }
 #[derive(Deserialize)]
 struct AnswerBody {
@@ -300,6 +302,11 @@ fn route_post(path: &str, request: &mut Request, state: &Arc<AppState>) -> HttpR
                     };
                     let (bundle, participant_role) =
                         match body.audience.as_deref().unwrap_or("owner") {
+                            "owner" if body.text_only && !state.rt0_evidence_mode => (
+                                engine.start_text_only(start_request)?,
+                                ParticipantRole::Owner,
+                            ),
+                            _ if body.text_only => return Err(LabError::InvalidInput),
                             "owner" => (engine.start(start_request)?, ParticipantRole::Owner),
                             "visitor" => (
                                 engine.start_visitor(start_request)?,
