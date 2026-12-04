@@ -205,9 +205,22 @@ impl ChunkedCredentialStore {
     }
 
     fn write_password(&self, account: &str, value: &str) -> Result<(), String> {
-        self.entry(account)?
+        let entry = self.entry(account)?;
+        entry
             .set_password(value)
-            .map_err(|_| "Windows secure store write failed".to_owned())
+            .map_err(|_| "Windows secure store write failed".to_owned())?;
+        // Never commit a manifest or report a successful credential write
+        // until the native store returns the exact bytes just written.
+        for attempt in 0..5 {
+            match entry.get_password() {
+                Ok(stored) if stored == value => return Ok(()),
+                Ok(_) | Err(KeyringError::NoEntry) if attempt < 4 => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                _ => return Err("Windows secure store write verification failed".into()),
+            }
+        }
+        Err("Windows secure store write verification failed".into())
     }
 
     fn delete_optional(&self, account: &str) -> Result<(), String> {
