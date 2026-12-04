@@ -105,7 +105,10 @@ mod windows_restart_script_tests {
         let script = fs::read_to_string(script_path()).expect("restart script must be readable");
         assert!(script.contains("VPR_OWNER_LAB_ALLOW_EGRESS=$egressValue"));
         assert!(script.contains("$egressValue = if ($providerEgress) { 'true' } else { 'false' }"));
-        assert!(script.contains("$launchArgs = if ($providerEgress) { '--allow-egress' } else { $null }"));
+        assert!(
+            script
+                .contains("$launchArgs = if ($providerEgress) { '--allow-egress' } else { $null }")
+        );
         assert!(script.contains("$env:VPR_OWNER_LAB_ALLOW_EGRESS = $egressValue"));
         assert!(script.contains("-ExpectedEgress $providerEgress"));
         assert!(script.contains("$bootstrap.egress_enabled -ne $providerEgress"));
