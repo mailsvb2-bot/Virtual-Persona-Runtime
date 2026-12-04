@@ -42,6 +42,7 @@ fn audio_start_does_not_prove_full_playback_before_provider_completion() {
         evidence_turn_sequence: 7,
         evidence_output_sequence: 1,
         client_command: None,
+        browser_audio: None,
     };
     recorder.bind_voice_segment(1, &segment).unwrap();
 
