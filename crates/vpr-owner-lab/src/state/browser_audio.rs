@@ -118,9 +118,33 @@ type StreamPhraseDelivery = (
 );
 
 impl super::OwnerLabEngine {
+    /// Opens a reviewed owner session with explicit consent and configured voice providers.
+    /// No avatar is allocated.
+    /// # Errors
+    /// Rejects missing voice providers, authority or consent.
+    pub fn start_voice_only(
+        &mut self,
+        request: super::OwnerLabStartRequest,
+    ) -> Result<super::LabSignalBundle, LabError> {
+        if self.reviewed_owner_context.is_none()
+            || self.stt.is_none()
+            || self.llm.is_none()
+            || self.tts.is_none()
+        {
+            return Err(LabError::InvalidState);
+        }
+        self.start_scoped(
+            request,
+            super::LabSessionAudience::Owner,
+            |_| {},
+            super::SessionMode::Voice,
+        )
+    }
+
     pub(super) fn voice_output_available(&self) -> bool {
         self.avatar.is_some()
-            || (self.egress_enabled
+            || (self.text_egress_enabled
+                && self.session_mode == super::SessionMode::Voice
                 && self.session_audience == Some(super::LabSessionAudience::Owner)
                 && self.tts.is_some())
     }

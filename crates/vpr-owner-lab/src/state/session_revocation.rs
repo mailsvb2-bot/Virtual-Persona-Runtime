@@ -25,7 +25,7 @@ impl OwnerLabEngine {
             request,
             LabSessionAudience::Visitor,
             register_interrupt,
-            false,
+            super::SessionMode::Avatar,
         )
     }
 
