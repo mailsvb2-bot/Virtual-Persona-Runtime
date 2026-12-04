@@ -578,6 +578,7 @@ mod status;
 mod text;
 mod voice;
 mod voice_delivery;
+pub mod browser_audio;
 mod voice_input;
 mod voice_metrics;
 mod voice_phrase;

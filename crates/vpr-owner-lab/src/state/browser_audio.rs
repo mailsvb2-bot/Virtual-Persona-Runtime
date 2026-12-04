@@ -1,0 +1,109 @@
+//! Browser audio transport payload; no provider credentials or avatar session.
+use std::sync::Mutex;
+
+use serde::Serialize;
+use vpr_integration::{
+    CancellationProbe, GeneratedAudioBuffer, RealtimeAudioOutputEvent, RealtimeOutputPort,
+    RealtimeTextOutputEvent, TransportError, TransportErrorKind, TtsPort, TtsRequest,
+};
+use vpr_runtime::{ActiveTurn, OutputDeliveryHandle};
+
+use super::{
+    LabError,
+    voice::{terminalize_failed_turn, terminalize_provider_error},
+};
+
+#[derive(Clone, Serialize, PartialEq, Eq)]
+pub struct BrowserAudio {
+    pub pcm: Vec<u8>,
+    pub sample_rate_hz: u32,
+    pub channels: u16,
+}
+
+impl std::fmt::Debug for BrowserAudio {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BrowserAudio")
+            .field("pcm_bytes", &self.pcm.len())
+            .field("sample_rate_hz", &self.sample_rate_hz)
+            .field("channels", &self.channels)
+            .finish()
+    }
+}
+
+#[derive(Default)]
+struct BrowserAudioPort {
+    packet: Mutex<Option<BrowserAudio>>,
+}
+
+fn unavailable() -> TransportError {
+    TransportError {
+        kind: TransportErrorKind::Unavailable,
+        retryable: false,
+    }
+}
+
+impl RealtimeOutputPort for BrowserAudioPort {
+    fn send_text(
+        &self,
+        _event: &RealtimeTextOutputEvent,
+        _cancellation: &dyn CancellationProbe,
+    ) -> Result<(), TransportError> {
+        Err(unavailable())
+    }
+
+    fn send_audio(
+        &self,
+        event: &RealtimeAudioOutputEvent,
+        cancellation: &dyn CancellationProbe,
+    ) -> Result<(), TransportError> {
+        if cancellation.is_cancelled() {
+            return Err(TransportError {
+                kind: TransportErrorKind::Cancelled,
+                retryable: false,
+            });
+        }
+        let mut packet = self.packet.lock().map_err(|_| unavailable())?;
+        if packet.is_some() {
+            return Err(unavailable());
+        }
+        *packet = Some(BrowserAudio {
+            pcm: event.pcm.clone(),
+            sample_rate_hz: event.sample_rate_hz,
+            channels: event.channels,
+        });
+        Ok(())
+    }
+}
+
+/// Synthesizes and stages a canonical PCM delivery without creating an avatar.
+/// The returned handle records transport staging, not actual browser playback.
+///
+/// # Errors
+/// Returns a runtime or provider failure when synthesis or delivery is denied.
+pub fn synthesize_browser_audio(
+    turn: &ActiveTurn,
+    tts: &dyn TtsPort,
+    phrase: &str,
+) -> Result<(OutputDeliveryHandle, BrowserAudio), LabError> {
+    let mut audio = GeneratedAudioBuffer::default();
+    turn.execute_tts(
+        tts,
+        &TtsRequest {
+            text: phrase.to_owned(),
+            locale_hint: Some("ru-RU".to_owned()),
+        },
+        &mut audio,
+    )
+    .map_err(|error| terminalize_provider_error(turn, error))?;
+    let output = BrowserAudioPort::default();
+    let delivery = turn.deliver_audio(&output, &audio).map_err(|error| {
+        terminalize_failed_turn(turn, LabError::Runtime(error.reason_code()))
+    })?;
+    let packet = output
+        .packet
+        .into_inner()
+        .map_err(|_| terminalize_failed_turn(turn, LabError::Internal))?
+        .ok_or_else(|| terminalize_failed_turn(turn, LabError::Internal))?;
+    Ok((delivery, packet))
+}

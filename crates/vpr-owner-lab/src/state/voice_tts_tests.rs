@@ -272,3 +272,40 @@ fn visitor_typed_question_never_generates_silent_text_only_fallback() {
     assert_eq!(stats.avatar_text.load(Ordering::SeqCst), 0);
     assert_eq!(stats.avatar_pcm.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn browser_audio_uses_canonical_turn_without_avatar_creation() {
+    let stats = Arc::new(VoiceStats::default());
+    let mut engine = OwnerLabEngine::new(
+        Box::new(VoiceAvatar {
+            stats: Arc::clone(&stats),
+        }),
+        true,
+    )
+    .unwrap()
+    .with_reviewed_profile(reviewed_profile())
+    .unwrap()
+    .with_llm(Box::new(VoiceLlm {
+        stats: Arc::clone(&stats),
+        block_until_cancelled: false,
+        started: None,
+    }));
+    engine
+        .start_text_only(OwnerLabStartRequest { consent: true })
+        .unwrap();
+    let turn = engine.new_turn().unwrap();
+    turn.begin_output().unwrap();
+    let tts = TestCanonicalTts {
+        stats: Arc::clone(&stats),
+        qwen: true,
+    };
+    let (delivery, audio) =
+        super::super::browser_audio::synthesize_browser_audio(&turn, &tts, "Проверка").unwrap();
+    assert!(delivery.sequence() > 0);
+    assert_eq!(audio.pcm.len(), 320);
+    assert_eq!(audio.sample_rate_hz, 16_000);
+    assert_eq!(audio.channels, 1);
+    assert_eq!(stats.avatar_creates.load(Ordering::SeqCst), 0);
+    assert_eq!(stats.avatar_pcm.load(Ordering::SeqCst), 0);
+    assert_eq!(stats.tts_qwen.load(Ordering::SeqCst), 1);
+}
