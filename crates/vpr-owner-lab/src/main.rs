@@ -304,10 +304,13 @@ fn route_post(path: &str, request: &mut Request, state: &Arc<AppState>) -> HttpR
                     };
                     let (bundle, participant_role) =
                         match body.audience.as_deref().unwrap_or("owner") {
-                            "owner" if body.voice_only && !body.text_only && !state.rt0_evidence_mode => (
-                                engine.start_voice_only(start_request)?,
-                                ParticipantRole::Owner,
-                            ),
+                            "owner"
+                                if body.voice_only
+                                    && !body.text_only
+                                    && !state.rt0_evidence_mode =>
+                            {
+                                (engine.start_voice_only(start_request)?, ParticipantRole::Owner)
+                            }
                             _ if body.voice_only => return Err(LabError::InvalidInput),
                             "owner" if body.text_only && !state.rt0_evidence_mode => (
                                 engine.start_text_only(start_request)?,

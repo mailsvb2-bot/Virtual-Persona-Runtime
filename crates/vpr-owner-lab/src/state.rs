@@ -256,7 +256,12 @@ impl OwnerLabEngine {
     /// # Errors
     /// Fails closed without both process-level egress enablement and explicit user consent.
     pub fn start(&mut self, request: OwnerLabStartRequest) -> Result<LabSignalBundle, LabError> {
-        self.start_scoped(request, LabSessionAudience::Owner, |_| {}, SessionMode::Avatar)
+        self.start_scoped(
+            request,
+            LabSessionAudience::Owner,
+            |_| {},
+            SessionMode::Avatar,
+        )
     }
 
     /// Starts an owner text session without allocating an avatar resource.
@@ -270,7 +275,12 @@ impl OwnerLabEngine {
         if self.reviewed_owner_context.is_none() || self.llm.is_none() {
             return Err(LabError::InvalidState);
         }
-        self.start_scoped(request, LabSessionAudience::Owner, |_| {}, SessionMode::Text)
+        self.start_scoped(
+            request,
+            LabSessionAudience::Owner,
+            |_| {},
+            SessionMode::Text,
+        )
     }
 
     /// Starts a visitor session using the canonical owner engine.
