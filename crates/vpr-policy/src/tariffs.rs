@@ -78,7 +78,9 @@ impl ReferenceTariff {
         let amount = if self.round_up_blocks {
             units.div_ceil(denominator).checked_mul(price)
         } else {
-            units.checked_mul(price).map(|value| value.div_ceil(denominator))
+            units
+                .checked_mul(price)
+                .map(|value| value.div_ceil(denominator))
         }
         .and_then(|value| u64::try_from(value).ok())
         .ok_or(TariffError::Overflow)?;
