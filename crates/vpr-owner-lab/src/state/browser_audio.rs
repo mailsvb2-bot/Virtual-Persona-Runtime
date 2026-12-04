@@ -108,7 +108,6 @@ pub fn synthesize_browser_audio(
     Ok((delivery, packet))
 }
 
-
 // Keep the existing avatar path unchanged; the browser is an alternative
 // output transport of the same authorized streaming turn.
 type StreamPhraseDelivery = (
