@@ -275,19 +275,30 @@ function Get-AvailableCanaryPort {
     throw 'No free canary port; refusing to replace an existing Owner Lab'
 }
 
+# Readiness of the management plane is separate from permission to call providers.
+function Resolve-ProviderEgress {
+    param([int]$ProbeExitCode, [bool]$StrictEvidence, [bool]$ExistingListener)
+    if ($ProbeExitCode -eq 0) { return $true }
+    if ($StrictEvidence -or $ExistingListener) {
+        throw 'Avatar provider preflight failed; Owner Lab was not started'
+    }
+    return $false
+}
+
 function Assert-CanaryReadiness {
     param(
         [Parameter(Mandatory = $true)][object]$Bootstrap,
         [Parameter(Mandatory = $true)][object]$Status,
-        [bool]$StrictEvidence
+        [bool]$StrictEvidence,
+        [bool]$ExpectedEgress = $true
     )
-    if (-not $Bootstrap.egress_enabled -or -not $Status.egress_enabled) {
-        throw 'Staged Owner Lab did not acknowledge provider egress'
+    if ($Bootstrap.egress_enabled -ne $ExpectedEgress -or $Status.egress_enabled -ne $ExpectedEgress) {
+        throw 'Staged Owner Lab did not acknowledge requested provider egress state'
     }
     if ($StrictEvidence -and -not $Bootstrap.rt0_evidence_mode) {
         throw 'Staged Owner Lab did not acknowledge exact-candidate RT0 evidence mode'
     }
-    if ($Status.conversation_readiness -ne 'text_and_voice') {
+    if ($StrictEvidence -and $Status.conversation_readiness -ne 'text_and_voice') {
         throw "Staged Owner Lab is not text-and-voice ready: $($Status.conversation_readiness)"
     }
     if ($Status.session_state -notin @('none', 'closed')) {
@@ -301,7 +312,8 @@ function Wait-CanaryLabReady {
         [Parameter(Mandatory = $true)][int]$ListenPort,
         [Parameter(Mandatory = $true)][string]$ExpectedExe,
         [bool]$StrictEvidence,
-        [int]$TimeoutSeconds = 45
+        [int]$TimeoutSeconds = 45,
+        [bool]$ExpectedEgress = $true
     )
     $canaryUrl = "http://127.0.0.1:$ListenPort"
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
@@ -320,7 +332,7 @@ function Wait-CanaryLabReady {
             try {
                 $bootstrap = Invoke-RestMethod -Method Get -Uri "$canaryUrl/api/bootstrap" -TimeoutSec 2
                 $status = Invoke-RestMethod -Method Get -Uri "$canaryUrl/api/status" -TimeoutSec 2
-                Assert-CanaryReadiness -Bootstrap $bootstrap -Status $status -StrictEvidence $StrictEvidence
+                Assert-CanaryReadiness -Bootstrap $bootstrap -Status $status -StrictEvidence $StrictEvidence -ExpectedEgress $ExpectedEgress
                 # A listening server without its embedded browser UI is not
                 # a usable Owner Lab. Check both frontend entrypoints.
                 $page = Invoke-WebRequest -UseBasicParsing -Method Get -Uri "$canaryUrl/" -TimeoutSec 2
@@ -619,8 +631,12 @@ try {
         $env:VPR_DID_ECHO_PYTHON = $piperPython
     }
     & $credentialsExe probe-avatar
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Avatar provider preflight failed; Owner Lab was not started'
+    $providerEgress = Resolve-ProviderEgress -ProbeExitCode $LASTEXITCODE -StrictEvidence ([bool]$Rt0Evidence) -ExistingListener ([bool]$oldExe)
+    $egressValue = if ($providerEgress) { 'true' } else { 'false' }
+    $launchArgs = if ($providerEgress) { '--allow-egress' } else { $null }
+    if (-not $providerEgress) {
+        Write-Warning 'Avatar provider unavailable. Starting management UI only; all provider egress remains disabled.'
+        $env:VPR_RT1_LOCAL_EXPERIMENT = 'false'
     }
 
     $rt0EvidenceValue = if ($Rt0Evidence) { 'true' } else { 'false' }
@@ -648,10 +664,12 @@ try {
             $env:VPR_OWNER_LAB_PERSONA_STORE_PATH = $canaryPersonaStore
         }
         $env:VPR_OWNER_LAB_PORT = [string]$canaryPort
-        $env:VPR_OWNER_LAB_ALLOW_EGRESS = 'true'
+        $env:VPR_OWNER_LAB_ALLOW_EGRESS = $egressValue
         $env:VPR_OWNER_LAB_RT0_EVIDENCE = $rt0EvidenceValue
-        $canaryProcess = Start-Process -FilePath $exe -ArgumentList '--allow-egress' -WorkingDirectory $repoRoot -PassThru
-        Wait-CanaryLabReady -Process $canaryProcess -ListenPort $canaryPort -ExpectedExe $exe -StrictEvidence ([bool]$Rt0Evidence)
+        $canaryArgs = @{ FilePath = $exe; WorkingDirectory = $repoRoot; PassThru = $true }
+        if ($launchArgs) { $canaryArgs.ArgumentList = $launchArgs }
+        $canaryProcess = Start-Process @canaryArgs
+        Wait-CanaryLabReady -Process $canaryProcess -ListenPort $canaryPort -ExpectedExe $exe -StrictEvidence ([bool]$Rt0Evidence) -ExpectedEgress $providerEgress
         Write-Host "Candidate Owner Lab verified on private port $canaryPort; no previous session was stopped."
     } finally {
         try {
@@ -679,12 +697,16 @@ try {
         Stop-PortListener -ExpectedExe $oldExe
     }
     if ($Piper -or $SystemVoice) {
-        $env:VPR_OWNER_LAB_ALLOW_EGRESS = 'true'
+        $env:VPR_OWNER_LAB_ALLOW_EGRESS = $egressValue
         $env:VPR_OWNER_LAB_PORT = [string]$Port
         $env:VPR_OWNER_LAB_RT0_EVIDENCE = $rt0EvidenceValue
-        $labProcess = Start-Process -FilePath $exe -ArgumentList '--allow-egress' -WorkingDirectory $repoRoot -PassThru
+        $labProcess = if ($launchArgs) {
+            Start-Process -FilePath $exe -ArgumentList $launchArgs -WorkingDirectory $repoRoot -PassThru
+        } else {
+            Start-Process -FilePath $exe -WorkingDirectory $repoRoot -PassThru
+        }
     } else {
-        $cmd = "set `"VPR_OWNER_LAB_ALLOW_EGRESS=true`" && set `"VPR_OWNER_LAB_PORT=$Port`" && set `"VPR_OWNER_LAB_RT0_EVIDENCE=$rt0EvidenceValue`" && `"$exe`" --allow-egress"
+        $cmd = "set `"VPR_OWNER_LAB_ALLOW_EGRESS=$egressValue`" && set `"VPR_OWNER_LAB_PORT=$Port`" && set `"VPR_OWNER_LAB_RT0_EVIDENCE=$rt0EvidenceValue`" && `"$exe`" $launchArgs"
         Start-Process -FilePath 'cmd.exe' -ArgumentList '/k', $cmd -WorkingDirectory $repoRoot | Out-Null
     }
     Wait-LabUp
@@ -692,13 +714,13 @@ try {
     $listenerPid = Assert-ExpectedListener -ExpectedExe $exe
     $bootstrap = Get-Bootstrap
     $status = Get-LabStatus
-    if (-not $bootstrap.egress_enabled -or -not $status.egress_enabled) {
-        throw 'New Owner Lab started, but backend egress is still disabled'
+    if ($bootstrap.egress_enabled -ne $providerEgress -or $status.egress_enabled -ne $providerEgress) {
+        throw 'New Owner Lab did not acknowledge requested provider egress state'
     }
     if ($Rt0Evidence -and -not $bootstrap.rt0_evidence_mode) {
         throw 'RT0 evidence launcher requested strict mode, but backend did not acknowledge it'
     }
-    if ($status.conversation_readiness -ne 'text_and_voice') {
+    if ($Rt0Evidence -and $status.conversation_readiness -ne 'text_and_voice') {
         throw "Provider profile is incomplete: conversation_readiness=$($status.conversation_readiness)"
     }
 

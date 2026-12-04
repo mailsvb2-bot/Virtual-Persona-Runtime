@@ -11,7 +11,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
 )
 if ($parseErrors.Count -gt 0) { throw "Windows launcher has PowerShell parse errors" }
 
-foreach ($name in @('Assert-ExpectedListener', 'Stop-PortListener', 'Get-Rt0GitCandidate', 'Get-VerifiedExistingOwnerLabExe', 'Get-AvailablePrivateVoicePort', 'Get-AvailableCanaryPort', 'Assert-CanaryReadiness', 'Wait-CanaryLabReady', 'Stop-CanaryLab')) {
+foreach ($name in @('Assert-ExpectedListener', 'Stop-PortListener', 'Get-Rt0GitCandidate', 'Get-VerifiedExistingOwnerLabExe', 'Get-AvailablePrivateVoicePort', 'Get-AvailableCanaryPort', 'Resolve-ProviderEgress', 'Assert-CanaryReadiness', 'Wait-CanaryLabReady', 'Stop-CanaryLab')) {
     $matching = @($ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -216,7 +216,7 @@ $warm = $source.IndexOf('Wait-PiperReady -Process $piperProcess')
 $canary = $source.IndexOf('Wait-CanaryLabReady -Process $canaryProcess')
 $canaryStop = $source.IndexOf('Stop-CanaryLab -Process $canaryProcess')
 $stop = $source.IndexOf('Stop-PortListener -ExpectedExe $oldExe')
-$launch = $source.IndexOf('$labProcess = Start-Process -FilePath $exe')
+$launch = $source.IndexOf('$labProcess = if ($launchArgs)')
 if ($build -lt 0 -or $copy -le $build -or $probe -le $copy -or
     $warm -le $probe -or $canary -le $warm -or $canaryStop -le $canary -or
     $stop -le $canaryStop -or $launch -le $stop) {
@@ -241,3 +241,24 @@ function Get-NetTCPConnection {
 }
 if ((Get-AvailablePrivateVoicePort) -ne 8898) { throw 'Port selection must preserve an existing voice listener' }
 Write-Host 'Windows transactional candidate preparation and port isolation: PASS'
+
+# A failed avatar probe may expose management UI, never live provider calls.
+if (Resolve-ProviderEgress -ProbeExitCode 1 -StrictEvidence $false -ExistingListener $false) {
+    throw 'Failed probe enabled external provider egress'
+}
+if (-not (Resolve-ProviderEgress -ProbeExitCode 0 -StrictEvidence $false -ExistingListener $false)) {
+    throw 'Successful probe disabled normal launch'
+}
+foreach ($case in @(@{ StrictEvidence = $true; ExistingListener = $false }, @{ StrictEvidence = $false; ExistingListener = $true })) {
+    $rejected = $false
+    try { $null = Resolve-ProviderEgress -ProbeExitCode 1 @case } catch { $rejected = $true }
+    if (-not $rejected) { throw 'Failed probe must preserve strict evidence or existing listener' }
+}
+$offlineBootstrap = [pscustomobject]@{ egress_enabled = $false; rt0_evidence_mode = $false }
+$offlineStatus = [pscustomobject]@{ egress_enabled = $false; conversation_readiness = 'none'; session_state = 'none' }
+Assert-CanaryReadiness -Bootstrap $offlineBootstrap -Status $offlineStatus -StrictEvidence $false -ExpectedEgress $false
+$offlineStatus.egress_enabled = $true
+$rejected = $false
+try { Assert-CanaryReadiness -Bootstrap $offlineBootstrap -Status $offlineStatus -StrictEvidence $false -ExpectedEgress $false } catch { $rejected = $true }
+if (-not $rejected) { throw 'Management-only readiness accepted active provider egress' }
+Write-Host 'Provider outage management-only startup regression: PASS'
