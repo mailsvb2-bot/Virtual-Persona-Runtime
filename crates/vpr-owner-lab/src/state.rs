@@ -101,6 +101,7 @@ pub struct LabStatus {
     pub session_state: String,
     pub avatar_open: bool,
     pub egress_enabled: bool,
+    pub text_egress_enabled: bool,
     pub conversation_readiness: ConversationReadiness,
     /// Only an installed, canonical server-owned TTS may greet automatically.
     pub greeting_available: bool,
@@ -159,6 +160,7 @@ pub struct OwnerLabEngine {
     turn_counter: u64,
     voice_playback: voice_playback::LabVoicePlaybackRegistry,
     egress_enabled: bool,
+    text_egress_enabled: bool,
 }
 
 impl OwnerLabEngine {
@@ -190,6 +192,7 @@ impl OwnerLabEngine {
             turn_counter: 0,
             voice_playback: voice_playback::LabVoicePlaybackRegistry::default(),
             egress_enabled,
+            text_egress_enabled: egress_enabled,
         })
     }
 
@@ -220,6 +223,13 @@ impl OwnerLabEngine {
         Ok(())
     }
 
+    /// Enables owner text sessions only; does not grant avatar or visitor egress.
+    #[must_use]
+    pub fn with_owner_text_egress(mut self) -> Self {
+        self.text_egress_enabled = true;
+        self
+    }
+
     #[must_use]
     pub fn voice_playback_registry(&self) -> LabVoicePlaybackRegistry {
         self.voice_playback.clone()
@@ -237,6 +247,7 @@ impl OwnerLabEngine {
                 .as_ref()
                 .is_some_and(|handle| !handle.is_closed()),
             egress_enabled: self.egress_enabled,
+            text_egress_enabled: self.text_egress_enabled,
             conversation_readiness: if self.reviewed_owner_context.is_none() {
                 ConversationReadiness::None
             } else {
@@ -303,7 +314,11 @@ impl OwnerLabEngine {
         register_interrupt: impl FnOnce(TurnInterruptHandle),
         text_only: bool,
     ) -> Result<LabSignalBundle, LabError> {
-        if !self.egress_enabled {
+        if !(if text_only {
+            self.text_egress_enabled
+        } else {
+            self.egress_enabled
+        }) {
             return Err(LabError::EgressDisabled);
         }
         if !request.consent {

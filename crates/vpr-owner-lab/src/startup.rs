@@ -43,6 +43,9 @@ pub(super) fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let evidence_provenance = evidence_provenance::resolve(&providers, rt0_evidence_mode)?;
     let voice_profile = providers.voice_profile.clone();
     let mut engine = engine_bootstrap::assemble(providers, egress_enabled)?;
+    if !rt0_evidence_mode && env::var("VPR_OWNER_LAB_ALLOW_TEXT_EGRESS").as_deref() == Ok("true") {
+        engine = engine.with_owner_text_egress();
+    }
     if restore_reviewed_persona(&mut engine)? {
         println!("Restored reviewed Persona from persistent store.");
     }

@@ -634,8 +634,9 @@ try {
     $providerEgress = Resolve-ProviderEgress -ProbeExitCode $LASTEXITCODE -StrictEvidence ([bool]$Rt0Evidence) -ExistingListener ([bool]$oldExe)
     $egressValue = if ($providerEgress) { 'true' } else { 'false' }
     $launchArgs = if ($providerEgress) { '--allow-egress' } else { $null }
+    $env:VPR_OWNER_LAB_ALLOW_TEXT_EGRESS = if ($providerEgress) { 'false' } else { 'true' }
     if (-not $providerEgress) {
-        Write-Warning 'Avatar provider unavailable. Starting management UI only; all provider egress remains disabled.'
+        Write-Warning 'Avatar provider unavailable. Owner text sessions are permitted with consent; avatar and visitor egress remain disabled.'
         $env:VPR_RT1_LOCAL_EXPERIMENT = 'false'
     }
 
