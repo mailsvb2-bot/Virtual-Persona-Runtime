@@ -47,7 +47,7 @@ impl OwnerLabEngine {
         let generation = self.streaming_generation(
             &turn,
             llm.as_ref(),
-            handle,
+            Some(handle),
             &request,
             evidence_turn_sequence,
             &mut emit_segment,

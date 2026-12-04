@@ -107,3 +107,46 @@ pub fn synthesize_browser_audio(
         .ok_or_else(|| terminalize_failed_turn(turn, LabError::Internal))?;
     Ok((delivery, packet))
 }
+
+
+// Keep the existing avatar path unchanged; the browser is an alternative
+// output transport of the same authorized streaming turn.
+type StreamPhraseDelivery = (
+    OutputDeliveryHandle,
+    Option<super::LabClientCommand>,
+    Option<vpr_runtime::RealtimeAudioStageTimings>,
+    Option<BrowserAudio>,
+);
+
+impl super::OwnerLabEngine {
+    pub(super) fn voice_output_available(&self) -> bool {
+        self.avatar.is_some()
+            || (self.egress_enabled
+                && self.session_audience == Some(super::LabSessionAudience::Owner)
+                && self.tts.is_some())
+    }
+
+    pub(super) fn deliver_stream_phrase(
+        &self,
+        turn: &ActiveTurn,
+        handle: Option<&vpr_runtime::RealtimeAvatarHandle>,
+        phrase: &str,
+    ) -> Result<StreamPhraseDelivery, LabError> {
+        if let Some(handle) = handle {
+            let (delivery, command, timings) = super::voice_delivery::deliver_phrase(
+                turn,
+                self.provider.as_ref(),
+                self.tts.as_deref(),
+                handle,
+                phrase,
+            )?;
+            return Ok((delivery, command, timings, None));
+        }
+        if !self.voice_output_available() {
+            return Err(terminalize_failed_turn(turn, LabError::EgressDisabled));
+        }
+        let tts = self.tts.as_deref().ok_or(LabError::InvalidState)?;
+        let (delivery, audio) = synthesize_browser_audio(turn, tts, phrase)?;
+        Ok((delivery, None, None, Some(audio)))
+    }
+}

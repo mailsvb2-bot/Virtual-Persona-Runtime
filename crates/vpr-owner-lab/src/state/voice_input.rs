@@ -69,7 +69,7 @@ impl OwnerLabEngine {
         &mut self,
         register_interrupt: impl FnOnce(TurnInterruptHandle),
     ) -> Result<LabVoiceInput, LabError> {
-        if self.stt.is_none() || self.llm.is_none() || self.avatar.is_none() {
+        if self.stt.is_none() || self.llm.is_none() || !self.voice_output_available() {
             return Err(LabError::InvalidState);
         }
 

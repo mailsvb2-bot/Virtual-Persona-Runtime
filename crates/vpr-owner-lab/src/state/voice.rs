@@ -33,6 +33,8 @@ pub struct LabVoiceSegment {
     pub evidence_turn_sequence: u64,
     pub evidence_output_sequence: u64,
     pub client_command: Option<LabClientCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_audio: Option<super::browser_audio::BrowserAudio>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -254,7 +256,7 @@ impl OwnerLabEngine {
         };
         let pre_llm_millis = elapsed_millis(total_started);
         let llm = self.llm.as_ref().ok_or(LabError::InvalidState)?;
-        let handle = self.avatar.as_ref().ok_or(LabError::InvalidState)?;
+        let handle = self.avatar.as_ref();
         crate::voice_diagnostic::record("llm_generation", "started");
         let generation = self.streaming_generation(
             &turn,
@@ -350,7 +352,7 @@ impl OwnerLabEngine {
             VoiceOutputMode::Streaming(emit_segment) => self.streaming_generation(
                 &turn,
                 llm.as_ref(),
-                handle,
+                Some(handle),
                 &request,
                 evidence_turn_sequence,
                 emit_segment,
@@ -440,7 +442,7 @@ impl OwnerLabEngine {
         &self,
         turn: &Arc<ActiveTurn>,
         llm: &dyn LlmPort,
-        handle: &RealtimeAvatarHandle,
+        handle: Option<&RealtimeAvatarHandle>,
         request: &LlmRequest,
         evidence_turn_sequence: u64,
         emit_segment: &mut dyn FnMut(LabVoiceSegment) -> Result<(), LabError>,
@@ -466,19 +468,8 @@ impl OwnerLabEngine {
                             output_started = true;
                         }
                         let avatar_started = Instant::now();
-                        let (delivery, client_command, audio_timings) = deliver_phrase(
-                            turn,
-                            self.provider.as_ref(),
-                            self.tts.as_deref(),
-                            handle,
-                            &phrase,
-                        )
-                        .inspect_err(|error| {
-                            eprintln!(
-                                "VPR voice stage=avatar_delivery failed code={}",
-                                error.code()
-                            );
-                        })?;
+                        let (delivery, client_command, audio_timings, browser_audio) =
+                            self.deliver_stream_phrase(turn, handle, &phrase)?;
                         if first_audio_timings.is_none() {
                             first_audio_timings = audio_timings;
                         }
@@ -493,6 +484,7 @@ impl OwnerLabEngine {
                             evidence_turn_sequence,
                             evidence_output_sequence: output_sequence,
                             client_command,
+                            browser_audio,
                         })
                         .map_err(|error| terminalize_failed_turn(turn, error))?;
                         output_sequences.push(output_sequence);
