@@ -33,6 +33,7 @@ type ResumedSpeech = { client_command: ClientCommand | null; evidence_turn_seque
 type VoiceResult = { transcript: string; reply: string; locale: string; evidence_turn_sequence: number; evidence_output_sequence: number; stt_millis: number; llm_millis: number; llm_first_meaningful_millis: number; avatar_millis: number; total_millis: number; client_command: ClientCommand | null };
 type VoiceStartAck = { ok: true; request_sequence: number };
 type BrowserAudio = { pcm: number[]; sample_rate_hz: number; channels: number };
+type BrowserAudioCommand = BrowserAudio & { expected_session_sequence: number; evidence_turn_sequence: number; evidence_output_sequence: number };
 type VoiceSegment = { browser_audio?: BrowserAudio; evidence_turn_sequence: number; evidence_output_sequence: number; client_command: ClientCommand | null };
 type VoiceStreamEvent =
   | { kind: "segment"; segment: VoiceSegment }
@@ -1726,7 +1727,7 @@ const stopBrowserPlayback = (): void => {
     source.disconnect();
   }
 };
-const dispatchBrowserAudio = async (audio: BrowserAudio): Promise<void> => {
+const dispatchBrowserAudio = async (audio: BrowserAudioCommand): Promise<void> => {
   const generation = voiceDeliveryGeneration;
   if (!localVoiceSession || audio.channels < 1 || audio.channels > 2
     || audio.sample_rate_hz < 8000 || audio.sample_rate_hz > 48000
@@ -1749,16 +1750,35 @@ const dispatchBrowserAudio = async (audio: BrowserAudio): Promise<void> => {
   source.buffer = buffer;
   source.connect(context.destination);
   browserPlaybackSource = source;
-  source.onended = () => {
-    if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration) return;
-    browserPlaybackSource = null;
-    source.disconnect();
-    voiceCommandScheduler.playbackDone();
-    updateControls();
+  const receipt = {
+    expected_session_sequence: audio.expected_session_sequence,
+    evidence_turn_sequence: audio.evidence_turn_sequence,
+    evidence_output_sequence: audio.evidence_output_sequence,
   };
   source.start();
+  const sent = api<{ ok: true }>("/api/avatar/client-delivery-sent", {
+    evidence_turn_sequence: receipt.evidence_turn_sequence,
+    evidence_output_sequence: receipt.evidence_output_sequence,
+  });
+  source.onended = () => {
+    void (async () => {
+      await sent;
+      if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration) return;
+      await api<{ ok: true }>("/api/avatar/browser-playback-ended", receipt);
+      if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration) return;
+      browserPlaybackSource = null;
+      source.disconnect();
+      voiceCommandScheduler.playbackDone();
+      updateControls();
+    })().catch(async (error: unknown) => {
+      if (generation !== voiceDeliveryGeneration) return;
+      await interruptAvatar(false);
+      setStatus(error instanceof Error ? error.message : "BROWSER_PLAYBACK_RECEIPT_FAILED", "error");
+    });
+  };
+  await sent;
 };
-const voiceCommandScheduler = new PlaybackAwareCommandScheduler<ClientCommand | BrowserAudio>(
+const voiceCommandScheduler = new PlaybackAwareCommandScheduler<ClientCommand | BrowserAudioCommand>(
   (command) => "pcm" in command ? dispatchBrowserAudio(command) : dispatchClientCommand(command),
 );
 
@@ -2717,13 +2737,12 @@ const finishMicrophoneTurn = async (): Promise<void> => {
       if (deliveryGeneration !== voiceDeliveryGeneration) return;
       if (segment.browser_audio) {
       if (!localVoiceSession || segment.client_command) throw new Error("INVALID_BROWSER_AUDIO_SCOPE");
-      const task = voiceCommandScheduler.dispatch(segment.browser_audio).then(async (sent) => {
-        if (!sent || deliveryGeneration !== voiceDeliveryGeneration) return;
-        await api<{ ok: true }>("/api/avatar/client-delivery-sent", {
-          evidence_turn_sequence: segment.evidence_turn_sequence,
-          evidence_output_sequence: segment.evidence_output_sequence,
-        });
-      }).catch(async (error) => {
+      const task = voiceCommandScheduler.dispatch({
+        ...segment.browser_audio,
+        expected_session_sequence: sessionSequence,
+        evidence_turn_sequence: segment.evidence_turn_sequence,
+        evidence_output_sequence: segment.evidence_output_sequence,
+      }).then(() => undefined).catch(async (error) => {
         await interruptAvatar(false);
         throw error;
       });
