@@ -378,6 +378,7 @@ workflowNext.addEventListener("click", () => {
 let bootstrapComplete = false;
 let microphoneDeviceListenerInstalled = false;
 let microphoneSwitchGeneration = 0;
+let microphoneStarting = false;
 let statusSyncTail: Promise<void> = Promise.resolve();
 let peer: RTCPeerConnection | null = null;
 let liveKitRoom: LiveKitRoom | null = null;
@@ -1515,10 +1516,10 @@ const updateControls = (): void => {
   resumeAnswerButton.disabled = resumeAnswerRow.hidden || !transportReady
     || voiceRequestInFlight || textRequestInFlight || recording || !liveKitRoom
     || resumeRequestInFlight;
-  voiceButton.disabled = recording
+  voiceButton.disabled = microphoneStarting || (recording
     ? false
     : !(transportReady || (localVoiceSession && textSessionReady)) || !voiceReady || textRequestInFlight || voiceRequestInFlight
-      || (strictPlaybackBlocked && !greetingPlaybackPending) || audioUnlockRequired;
+      || (strictPlaybackBlocked && !greetingPlaybackPending) || audioUnlockRequired);
   voiceButton.textContent = recording ? "Остановить и отправить" : "Начать говорить";
   revokeButton.disabled = !backendSessionPresent()
     || (sessionState.backend.session_state === "revoked" && !sessionState.backend.avatar_open);
@@ -2565,6 +2566,10 @@ const switchRecordingMicrophone = async (selectedDeviceId: string): Promise<void
 };
 
 const startMicrophone = async (): Promise<void> => {
+  const generation = microphoneSwitchGeneration;
+  const assertCurrent = (): void => {
+    if (generation !== microphoneSwitchGeneration || sessionState.backend.session_state !== "active" || locallyFencedSessionSequence === evidenceSessionSequence) throw new Error("MIC_CAPTURE_CANCELLED");
+  };
   const mediaDevices = runtimeMediaDevices();
   if (!mediaDevices?.getUserMedia) throw new Error("MIC_UNAVAILABLE");
   // Firefox may take time to show a capture permission prompt. A device
@@ -2573,7 +2578,7 @@ const startMicrophone = async (): Promise<void> => {
   microphoneSelect.disabled = true;
   try {
     const selectedDeviceId = microphoneSelect.value.trim();
-    micStream = await mediaDevices.getUserMedia({
+    const stream = await mediaDevices.getUserMedia({
       audio: {
         ...(selectedDeviceId ? { deviceId: { exact: selectedDeviceId } } : {}),
         channelCount: 1,
@@ -2583,9 +2588,17 @@ const startMicrophone = async (): Promise<void> => {
         autoGainControl: true,
       },
     });
+    try {
+      assertCurrent();
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw error;
+    }
+    micStream = stream;
     // Choosing the browser default is a persistent preference, not an alias
     // for whichever device happened to be active during the last recording.
     await refreshMicrophoneDevices(selectedDeviceId);
+    assertCurrent();
     if (selectedDeviceId) rememberMicrophoneDeviceId(selectedDeviceId);
   } catch (error) {
     throw microphoneCaptureError(error);
@@ -2596,6 +2609,7 @@ const startMicrophone = async (): Promise<void> => {
     throw new Error("MIC_SAMPLE_RATE_UNSUPPORTED");
   }
   await audioContext.audioWorklet.addModule("/mic-worklet.js");
+  assertCurrent();
   micSource = audioContext.createMediaStreamSource(micStream);
   micWorklet = createRuntimeAudioWorkletNode(audioContext, "vpr-mic-capture");
 
@@ -2616,6 +2630,7 @@ const startMicrophone = async (): Promise<void> => {
     requestSequence,
     sessionSequence,
   );
+  assertCurrent();
   if (started.request_sequence !== requestSequence) {
     throw new Error("VOICE_STREAM_SEQUENCE_MISMATCH");
   }
@@ -2914,6 +2929,9 @@ const finishMicrophoneTurn = async (): Promise<void> => {
 };
 
 const toggleVoice = async (): Promise<void> => {
+  if (microphoneStarting) return;
+  microphoneStarting = true;
+  updateControls();
   try {
     if (recording) {
       await finishMicrophoneTurn();
@@ -2937,6 +2955,9 @@ const toggleVoice = async (): Promise<void> => {
     if (sessionState.backend.session_state === "active") {
       setStatus(error instanceof Error ? error.message : "Ошибка микрофона", "error");
     }
+  } finally {
+    microphoneStarting = false;
+    updateControls();
   }
 };
 
@@ -3451,7 +3472,7 @@ void api<Bootstrap>("/api/bootstrap")
     }
     if (!egressEnabled) {
       setStatus(sessionState.backend.text_egress === "permitted"
-        ? "Видео недоступно. Доступен текстовый режим после подтверждения Persona."
+        ? "Видео недоступно. Текстовый и голосовой режимы зависят от готовности соответствующих провайдеров."
         : "Egress выключен на backend", "error");
     } else if (backendSessionPresent()) {
       setStatus("Найдена незакрытая сессия — доступно безопасное завершение", "error");
