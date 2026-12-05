@@ -307,19 +307,48 @@ fn browser_audio_uses_canonical_turn_without_avatar_creation() {
         .start_voice_only(OwnerLabStartRequest { consent: true })
         .unwrap();
     assert!(engine.browser_voice_session());
-    let turn = engine.new_turn().unwrap();
-    turn.begin_output().unwrap();
-    let (delivery, _, _, audio) = engine
-        .deliver_stream_phrase(&turn, None, "Проверка")
-        .unwrap();
-    let audio = audio.unwrap();
-    assert!(delivery.sequence() > 0);
-    assert_eq!(audio.pcm.len(), 320);
-    assert_eq!(audio.sample_rate_hz, 16_000);
-    assert_eq!(audio.channels, 1);
+    let playback = engine.voice_playback_registry();
+    let mut previous_turn = 0;
+    for _ in 0..2 {
+        let mut input = engine.begin_voice_input(|_| {}).unwrap();
+        input.push_audio(&sample_pcm()).unwrap();
+        let mut segments = Vec::new();
+        let result = engine
+            .finish_voice_input_streaming(input, |segment| {
+                segments.push(segment);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(result.transcript, "Как дела?");
+        assert_eq!(result.reply, "Всё хорошо.");
+        assert!(result.evidence_turn_sequence > previous_turn);
+        previous_turn = result.evidence_turn_sequence;
+        assert!(!segments.is_empty());
+        for segment in segments {
+            assert!(segment.client_command.is_none());
+            let audio = segment.browser_audio.unwrap();
+            assert_eq!(audio.pcm.len(), 320);
+            assert_eq!(audio.sample_rate_hz, 16_000);
+            assert_eq!(audio.channels, 1);
+            playback
+                .acknowledge_voice_delivery_sent(
+                    segment.evidence_turn_sequence,
+                    segment.evidence_output_sequence,
+                )
+                .unwrap();
+            playback
+                .acknowledge_voice_playback(
+                    segment.evidence_turn_sequence,
+                    segment.evidence_output_sequence,
+                )
+                .unwrap();
+        }
+    }
+    assert_eq!(stats.stt.load(Ordering::SeqCst), 2);
+    assert_eq!(stats.llm.load(Ordering::SeqCst), 2);
     assert_eq!(stats.avatar_creates.load(Ordering::SeqCst), 0);
     assert_eq!(stats.avatar_pcm.load(Ordering::SeqCst), 0);
-    assert_eq!(stats.tts_qwen.load(Ordering::SeqCst), 1);
+    assert_eq!(stats.tts_qwen.load(Ordering::SeqCst), 2);
     engine.close().unwrap();
     assert!(!engine.browser_voice_session());
 }
