@@ -40,9 +40,7 @@ fn browser_playback_response(
 ) -> Result<HttpResponse, HttpResponse> {
     let body = parse_json::<BrowserPlaybackBody>(request)?;
     reject_if_session_ending(state)?;
-    if body.session == 0
-        || state.active_session_sequence.load(Ordering::Acquire) != body.session
-    {
+    if body.session == 0 || state.active_session_sequence.load(Ordering::Acquire) != body.session {
         return Err(super::error_response(409, "INVALID_STATE_TRANSITION"));
     }
     state
