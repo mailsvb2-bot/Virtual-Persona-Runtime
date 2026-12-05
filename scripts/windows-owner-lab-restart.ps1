@@ -1,6 +1,7 @@
 param(
     [int]$Port = 8787,
     [switch]$NoBrowser,
+    [switch]$UseCurrentCheckout,
     [switch]$Rt0Evidence,
     [switch]$Piper,
     [switch]$SystemVoice,
@@ -580,7 +581,7 @@ $labReady = $false
 try {
     Push-Location $repoRoot
     try {
-        if (-not $Rt0Evidence) {
+        if (-not $Rt0Evidence -and -not $UseCurrentCheckout) {
             git switch main
             if ($LASTEXITCODE -ne 0) { throw 'git switch main failed' }
             git pull --ff-only
