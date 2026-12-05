@@ -64,7 +64,11 @@ impl RealtimeOutputPort for BrowserAudioPort {
             });
         }
         let mut packet = self.packet.lock().map_err(|_| unavailable())?;
-        if packet.is_some() {
+        if packet.is_some()
+            || !(8_000..=48_000).contains(&event.sample_rate_hz)
+            || !(1..=2).contains(&event.channels)
+            || event.pcm.len() > 960_000
+        {
             return Err(unavailable());
         }
         *packet = Some(BrowserAudio {
@@ -150,6 +154,13 @@ impl super::OwnerLabEngine {
             |_| {},
             super::SessionMode::Voice,
         )
+    }
+
+    /// Returns whether the active session owns browser audio rather than an avatar.
+    #[must_use]
+    pub fn browser_voice_session(&self) -> bool {
+        self.session_mode == super::SessionMode::Voice
+            && self.status().session_state == "active"
     }
 
     pub(super) fn voice_output_available(&self) -> bool {

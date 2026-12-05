@@ -280,27 +280,37 @@ fn browser_audio_uses_canonical_turn_without_avatar_creation() {
         Box::new(VoiceAvatar {
             stats: Arc::clone(&stats),
         }),
-        true,
+        false,
     )
     .unwrap()
+    .with_owner_text_egress()
     .with_reviewed_profile(reviewed_profile())
     .unwrap()
+    .with_stt(Box::new(ImmediateStt {
+        stats: Arc::clone(&stats),
+    }))
     .with_llm(Box::new(VoiceLlm {
         stats: Arc::clone(&stats),
         block_until_cancelled: false,
         started: None,
+    }))
+    .with_tts(Box::new(TestCanonicalTts {
+        stats: Arc::clone(&stats),
+        qwen: true,
     }));
     engine
         .start_text_only(OwnerLabStartRequest { consent: true })
         .unwrap();
+    assert!(engine.begin_voice_input(|_| {}).is_err());
+    engine.close().unwrap();
+    engine
+        .start_voice_only(OwnerLabStartRequest { consent: true })
+        .unwrap();
+    assert!(engine.browser_voice_session());
     let turn = engine.new_turn().unwrap();
     turn.begin_output().unwrap();
-    let tts = TestCanonicalTts {
-        stats: Arc::clone(&stats),
-        qwen: true,
-    };
-    let (delivery, audio) =
-        super::super::browser_audio::synthesize_browser_audio(&turn, &tts, "Проверка").unwrap();
+    let (delivery, _, _, audio) = engine.deliver_stream_phrase(&turn, None, "Проверка").unwrap();
+    let audio = audio.unwrap();
     assert!(delivery.sequence() > 0);
     assert_eq!(audio.pcm.len(), 320);
     assert_eq!(audio.sample_rate_hz, 16_000);
@@ -308,4 +318,6 @@ fn browser_audio_uses_canonical_turn_without_avatar_creation() {
     assert_eq!(stats.avatar_creates.load(Ordering::SeqCst), 0);
     assert_eq!(stats.avatar_pcm.load(Ordering::SeqCst), 0);
     assert_eq!(stats.tts_qwen.load(Ordering::SeqCst), 1);
+    engine.close().unwrap();
+    assert!(!engine.browser_voice_session());
 }

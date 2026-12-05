@@ -57,6 +57,15 @@ pub(super) fn interrupt_response(
         return Ok(json_response(200, &serde_json::json!({"ok": true})));
     }
     with_engine_result(state, |engine| {
+        if engine.browser_voice_session() {
+            if body.expected_session_sequence == Some(0)
+                || body.expected_session_sequence
+                    != Some(state.active_session_sequence.load(Ordering::Acquire))
+            {
+                return Err(LabError::InvalidState);
+            }
+            return Ok(json_response(200, &serde_json::json!({"ok": true})));
+        }
         engine
             .apply(OwnerLabTurnInput::Interrupt)
             .map(|()| json_response(200, &serde_json::json!({"ok": true})))

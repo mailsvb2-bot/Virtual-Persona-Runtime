@@ -23,6 +23,32 @@ struct ClientDeliverySentBody {
     evidence_output_sequence: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserPlaybackBody {
+    expected_session_sequence: u64,
+    evidence_turn_sequence: u64,
+    evidence_output_sequence: u64,
+}
+
+fn browser_playback_response(
+    request: &mut Request,
+    state: &AppState,
+) -> Result<HttpResponse, HttpResponse> {
+    let body = parse_json::<BrowserPlaybackBody>(request)?;
+    reject_if_session_ending(state)?;
+    if body.expected_session_sequence == 0
+        || state.active_session_sequence.load(Ordering::Acquire) != body.expected_session_sequence
+    {
+        return Err(super::error_response(409, "INVALID_STATE_TRANSITION"));
+    }
+    state
+        .voice_playback
+        .acknowledge_voice_playback(body.evidence_turn_sequence, body.evidence_output_sequence)
+        .map(|()| super::json_response(200, &serde_json::json!({"ok": true})))
+        .map_err(|error| super::lab_error_response(&error))
+}
+
 const MAX_RESUMES_PER_REPLY: u8 = 4;
 
 #[derive(Clone)]
@@ -385,6 +411,7 @@ pub(super) fn route_post(
                 })
             }))
         }
+        "/api/avatar/browser-playback-ended" => Some(browser_playback_response(request, state)),
         "/api/avatar/client-delivery-sent" => Some(
             parse_json::<ClientDeliverySentBody>(request).and_then(|body| {
                 reject_if_session_ending(state)?;
