@@ -69,13 +69,14 @@ impl OwnerLabEngine {
         &mut self,
         register_interrupt: impl FnOnce(TurnInterruptHandle),
     ) -> Result<LabVoiceInput, LabError> {
-        if self.stt.is_none() || self.llm.is_none() || self.avatar.is_none() {
+        if self.stt.is_none() || self.llm.is_none() || !self.voice_output_available() {
             return Err(LabError::InvalidState);
         }
 
         let turn = Arc::new(self.new_turn()?);
         let evidence_turn_sequence = self.turn_counter;
         let stt = self.stt.as_ref().ok_or(LabError::InvalidState)?;
+        register_interrupt(turn.interrupt_handle());
         let stt_input = VoiceSttInput::open(
             &turn,
             stt.as_ref(),
@@ -86,7 +87,6 @@ impl OwnerLabEngine {
                 locale_hint: Some("ru-RU".to_owned()),
             },
         )?;
-        register_interrupt(turn.interrupt_handle());
 
         Ok(LabVoiceInput {
             turn,

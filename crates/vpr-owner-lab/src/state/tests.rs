@@ -763,3 +763,14 @@ fn visitor_private_echo_stop_capability_is_scoped_and_survives_revocation() {
     assert!(webrtc.visitor_avatar_stop_handle().is_none());
     webrtc.stop_visitor_provider_confirmed().unwrap();
 }
+
+#[test]
+fn text_only_start_requires_reviewed_context_and_llm_without_avatar_create() {
+    let (mut lab, stats) = engine(true);
+    lab.bind_reviewed_profile(reviewed_profile()).unwrap();
+    assert_eq!(
+        lab.start_text_only(OwnerLabStartRequest { consent: true }),
+        Err(LabError::InvalidState)
+    );
+    assert_eq!(stats.create.load(Ordering::SeqCst), 0);
+}

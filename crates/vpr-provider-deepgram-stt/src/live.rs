@@ -437,7 +437,11 @@ fn map_websocket_error(error: tungstenite::Error) -> ProviderError {
             kind: ProviderErrorKind::PolicyDenied,
             retryable: false,
         },
-        tungstenite::Error::Http(response) => map_status(response.status().as_u16()),
+        tungstenite::Error::Http(response) => {
+            let status = response.status().as_u16();
+            eprintln!("VPR Deepgram STT WebSocket rejected: HTTP {status}");
+            map_status(status)
+        }
         tungstenite::Error::Capacity(_) => invalid_response(),
         tungstenite::Error::Io(error)
             if matches!(

@@ -7,6 +7,7 @@ fn segment(sequence: u64) -> VoiceStreamEvent {
             evidence_turn_sequence: sequence,
             evidence_output_sequence: 1,
             client_command: None,
+            browser_audio: None,
         },
     }
 }
