@@ -78,7 +78,11 @@ fn strict_rt0_launcher_preserves_the_frozen_candidate() {
         "strict RT0 mode must reject dirty candidates"
     );
     assert!(
-        WINDOWS_LAUNCHER.contains("if (-not $Rt0Evidence) {\n            git switch main"),
+        WINDOWS_LAUNCHER.contains(concat!(
+            "if (-not $Rt0Evidence) {\n",
+            "            if (-not $UseCurrentCheckout) {\n",
+            "                git switch main"
+        )),
         "normal launch may update main, but strict RT0 must not switch branches"
     );
     assert!(
