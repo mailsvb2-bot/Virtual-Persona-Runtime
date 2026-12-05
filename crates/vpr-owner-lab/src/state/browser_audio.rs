@@ -159,8 +159,7 @@ impl super::OwnerLabEngine {
     /// Returns whether the active session owns browser audio rather than an avatar.
     #[must_use]
     pub fn browser_voice_session(&self) -> bool {
-        self.session_mode == super::SessionMode::Voice
-            && self.status().session_state == "active"
+        self.session_mode == super::SessionMode::Voice && self.status().session_state == "active"
     }
 
     pub(super) fn voice_output_available(&self) -> bool {

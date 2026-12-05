@@ -309,7 +309,9 @@ fn browser_audio_uses_canonical_turn_without_avatar_creation() {
     assert!(engine.browser_voice_session());
     let turn = engine.new_turn().unwrap();
     turn.begin_output().unwrap();
-    let (delivery, _, _, audio) = engine.deliver_stream_phrase(&turn, None, "Проверка").unwrap();
+    let (delivery, _, _, audio) = engine
+        .deliver_stream_phrase(&turn, None, "Проверка")
+        .unwrap();
     let audio = audio.unwrap();
     assert!(delivery.sequence() > 0);
     assert_eq!(audio.pcm.len(), 320);

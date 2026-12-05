@@ -26,9 +26,12 @@ struct ClientDeliverySentBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserPlaybackBody {
-    expected_session_sequence: u64,
-    evidence_turn_sequence: u64,
-    evidence_output_sequence: u64,
+    #[serde(rename = "expected_session_sequence")]
+    session: u64,
+    #[serde(rename = "evidence_turn_sequence")]
+    turn: u64,
+    #[serde(rename = "evidence_output_sequence")]
+    output: u64,
 }
 
 fn browser_playback_response(
@@ -37,14 +40,14 @@ fn browser_playback_response(
 ) -> Result<HttpResponse, HttpResponse> {
     let body = parse_json::<BrowserPlaybackBody>(request)?;
     reject_if_session_ending(state)?;
-    if body.expected_session_sequence == 0
-        || state.active_session_sequence.load(Ordering::Acquire) != body.expected_session_sequence
+    if body.session == 0
+        || state.active_session_sequence.load(Ordering::Acquire) != body.session
     {
         return Err(super::error_response(409, "INVALID_STATE_TRANSITION"));
     }
     state
         .voice_playback
-        .acknowledge_voice_playback(body.evidence_turn_sequence, body.evidence_output_sequence)
+        .acknowledge_voice_playback(body.turn, body.output)
         .map(|()| super::json_response(200, &serde_json::json!({"ok": true})))
         .map_err(|error| super::lab_error_response(&error))
 }
