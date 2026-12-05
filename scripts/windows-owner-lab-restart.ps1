@@ -581,11 +581,13 @@ $labReady = $false
 try {
     Push-Location $repoRoot
     try {
-        if (-not $Rt0Evidence -and -not $UseCurrentCheckout) {
-            git switch main
-            if ($LASTEXITCODE -ne 0) { throw 'git switch main failed' }
-            git pull --ff-only
-            if ($LASTEXITCODE -ne 0) { throw 'git pull --ff-only failed' }
+        if (-not $Rt0Evidence) {
+            if (-not $UseCurrentCheckout) {
+                git switch main
+                if ($LASTEXITCODE -ne 0) { throw 'git switch main failed' }
+                git pull --ff-only
+                if ($LASTEXITCODE -ne 0) { throw 'git pull --ff-only failed' }
+            }
         }
         $previousCargoTargetDir = $env:CARGO_TARGET_DIR
         try {
