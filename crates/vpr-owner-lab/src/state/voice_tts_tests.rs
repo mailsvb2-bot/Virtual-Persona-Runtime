@@ -324,6 +324,15 @@ fn browser_audio_uses_canonical_turn_without_avatar_creation() {
         assert!(result.evidence_turn_sequence > previous_turn);
         previous_turn = result.evidence_turn_sequence;
         assert!(!segments.is_empty());
+        assert!(
+            playback
+                .acknowledge_voice_playback_complete(
+                    result.evidence_turn_sequence,
+                    result.evidence_output_sequence,
+                )
+                .is_err(),
+            "staged PCM must not count as played"
+        );
         for segment in segments {
             assert!(segment.client_command.is_none());
             let audio = segment.browser_audio.unwrap();
@@ -337,12 +346,18 @@ fn browser_audio_uses_canonical_turn_without_avatar_creation() {
                 )
                 .unwrap();
             playback
-                .acknowledge_voice_playback(
+                .acknowledge_browser_playback(
                     segment.evidence_turn_sequence,
                     segment.evidence_output_sequence,
                 )
                 .unwrap();
         }
+        playback
+            .acknowledge_voice_playback_complete(
+                result.evidence_turn_sequence,
+                result.evidence_output_sequence,
+            )
+            .unwrap();
     }
     assert_eq!(stats.stt.load(Ordering::SeqCst), 2);
     assert_eq!(stats.llm.load(Ordering::SeqCst), 2);
@@ -351,4 +366,9 @@ fn browser_audio_uses_canonical_turn_without_avatar_creation() {
     assert_eq!(stats.tts_qwen.load(Ordering::SeqCst), 2);
     engine.close().unwrap();
     assert!(!engine.browser_voice_session());
+    assert!(
+        playback
+            .acknowledge_browser_playback(previous_turn, 1)
+            .is_err()
+    );
 }
