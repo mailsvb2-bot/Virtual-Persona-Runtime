@@ -81,7 +81,13 @@ impl Rt1WorkspaceService {
         let _transaction = persona_transaction::begin_workspace(self.transaction)?;
         let record = required_persona()?;
         let (workspace, persona_id, version) = published_visitor_workspace(&record, permit)?;
-        workspace.authorize_visitor(bearer_token, permit, persona_id, version, server_now_millis()?)?;
+        workspace.authorize_visitor(
+            bearer_token,
+            permit,
+            persona_id,
+            version,
+            server_now_millis()?,
+        )?;
         if workspace.session_budget.is_none() || workspace.representation_rights.is_empty() {
             return Err("RT1_ACCOUNTING_CONTROLS_REQUIRED".into());
         }
