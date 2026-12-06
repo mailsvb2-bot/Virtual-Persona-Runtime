@@ -32,7 +32,10 @@ pub(crate) fn open(
         return Err(invalid_response());
     }
 
-    let url = streaming_url(config, request)?;
+    let mut url = streaming_url(config, request)?;
+    if let Some(operation_id) = cancellation.accounting_operation_id() {
+        url.query_pairs_mut().append_pair("tag", operation_id);
+    }
     let mut websocket_request = url
         .as_str()
         .into_client_request()

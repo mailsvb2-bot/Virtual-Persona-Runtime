@@ -107,6 +107,9 @@ impl SttPort for DeepgramStt {
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("model", &self.config.model);
+            if let Some(operation_id) = cancellation.accounting_operation_id() {
+                query.append_pair("tag", operation_id);
+            }
             query.append_pair("encoding", "linear16");
             query.append_pair("sample_rate", &request.audio.sample_rate_hz.to_string());
             query.append_pair("channels", &request.audio.channels.to_string());
