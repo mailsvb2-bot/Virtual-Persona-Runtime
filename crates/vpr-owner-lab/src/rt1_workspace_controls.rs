@@ -354,6 +354,24 @@ pub trait VerifiedProviderPricing: std::fmt::Debug + Send + Sync {
         provider: &vpr_integration::ProviderDescriptor,
         evidence: &vpr_integration::UsageEvidence,
     ) -> Result<u64, vpr_runtime::RuntimeDenyReason>;
+
+    /// Confirm the exact reserved operation, including its original currency.
+    ///
+    /// # Errors
+    /// Denies absent or inconsistent provider evidence.
+    fn confirmed_reserved_charge(
+        &self,
+        operation_id: &str,
+        _operation: vpr_runtime::ProviderOperation,
+        provider: &vpr_integration::ProviderDescriptor,
+        _currency: vpr_policy::tariffs::Currency,
+        evidence: &vpr_integration::UsageEvidence,
+    ) -> Result<u64, vpr_runtime::RuntimeDenyReason> {
+        if evidence.provider_charge_microunits.is_none() {
+            return Err(vpr_runtime::RuntimeDenyReason::EgressDenied);
+        }
+        self.confirmed_charge(operation_id, provider, evidence)
+    }
 }
 
 struct OwnerProviderAccounting {
@@ -378,6 +396,7 @@ struct OwnerProviderReservation {
     permit: VisitorPermit,
     quote: VerifiedProviderQuote,
     operation_id: String,
+    operation: vpr_runtime::ProviderOperation,
     provider: vpr_integration::ProviderDescriptor,
     pricing: std::sync::Arc<dyn VerifiedProviderPricing>,
 }
@@ -424,6 +443,7 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
             permit: self.permit.clone(),
             quote,
             operation_id,
+            operation,
             provider: provider.clone(),
             pricing: std::sync::Arc::clone(&self.pricing),
         }))
@@ -441,12 +461,16 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
         evidence: &vpr_integration::UsageEvidence,
     ) -> Result<(), vpr_runtime::RuntimeDenyReason> {
         use vpr_runtime::RuntimeDenyReason;
-        if evidence.provider_charge_microunits.is_none() {
+        let amount = self.pricing.confirmed_reserved_charge(
+            &self.operation_id,
+            self.operation,
+            &self.provider,
+            self.quote.currency,
+            evidence,
+        )?;
+        if amount > self.quote.maximum_charge {
             return Err(RuntimeDenyReason::EgressDenied);
         }
-        let amount = self
-            .pricing
-            .confirmed_charge(&self.operation_id, &self.provider, evidence)?;
         self.workspace
             .settle_provider_charge(&self.owner_id, &self.operation_id, amount)
             .map_err(|_| RuntimeDenyReason::EgressDenied)

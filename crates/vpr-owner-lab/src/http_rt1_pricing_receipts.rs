@@ -26,7 +26,9 @@ struct Receipt {
 pub(super) fn confirmed_charge(
     pricing: &ServerPricing,
     operation_id: &str,
+    operation: &str,
     provider: &ProviderDescriptor,
+    currency: Currency,
     evidence: &UsageEvidence,
 ) -> Result<u64, RuntimeDenyReason> {
     let deny = RuntimeDenyReason::EgressDenied;
@@ -36,6 +38,8 @@ pub(super) fn confirmed_charge(
     let raw = read_receipt(operation_id)?;
     let receipt: Receipt = serde_json::from_slice(&raw).map_err(|_| deny)?;
     if receipt.operation_id != operation_id
+        || receipt.operation != operation
+        || receipt.currency != currency
         || receipt.owner_id != pricing.owner_id
         || receipt.persona_id != pricing.persona_id
         || receipt.persona_version != pricing.persona_version

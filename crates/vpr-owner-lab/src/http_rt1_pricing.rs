@@ -69,18 +69,22 @@ impl ServerPricing {
     }
 }
 
+fn operation_name(operation: ProviderOperation) -> &'static str {
+    match operation {
+        ProviderOperation::Llm => "llm",
+        ProviderOperation::Stt => "stt",
+        ProviderOperation::Tts => "tts",
+        ProviderOperation::Avatar => "avatar",
+    }
+}
+
 impl VerifiedProviderPricing for ServerPricing {
     fn quote(
         &self,
         operation: ProviderOperation,
         provider: &ProviderDescriptor,
     ) -> Result<VerifiedProviderQuote, RuntimeDenyReason> {
-        let operation = match operation {
-            ProviderOperation::Llm => "llm",
-            ProviderOperation::Stt => "stt",
-            ProviderOperation::Tts => "tts",
-            ProviderOperation::Avatar => "avatar",
-        };
+        let operation = operation_name(operation);
         let mut matches = self.contracts.iter().filter(|contract| {
             contract.operation == operation
                 && contract.provider == provider.provider
@@ -111,6 +115,26 @@ impl VerifiedProviderPricing for ServerPricing {
         provider: &ProviderDescriptor,
         evidence: &UsageEvidence,
     ) -> Result<u64, RuntimeDenyReason> {
-        receipts::confirmed_charge(self, operation_id, provider, evidence)
+        // The unscoped API cannot prove the original reservation currency/type.
+        let _ = (operation_id, provider, evidence);
+        Err(RuntimeDenyReason::EgressDenied)
+    }
+
+    fn confirmed_reserved_charge(
+        &self,
+        operation_id: &str,
+        operation: ProviderOperation,
+        provider: &ProviderDescriptor,
+        currency: Currency,
+        evidence: &UsageEvidence,
+    ) -> Result<u64, RuntimeDenyReason> {
+        receipts::confirmed_charge(
+            self,
+            operation_id,
+            operation_name(operation),
+            provider,
+            currency,
+            evidence,
+        )
     }
 }
