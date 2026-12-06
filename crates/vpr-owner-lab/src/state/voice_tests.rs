@@ -205,7 +205,10 @@ impl LlmPort for VoiceLlm {
             return Err(cancelled());
         }
         // The RT1 typed-text journey must use genuine provider pull streaming.
-        assert_eq!(request.user_input, "Ответьте на вопрос посетителя");
+        assert!(matches!(
+            request.user_input.as_str(),
+            "Ответьте на вопрос посетителя" | "Как дела?"
+        ));
         self.stats.llm.fetch_add(1, Ordering::SeqCst);
         self.stats
             .contexts

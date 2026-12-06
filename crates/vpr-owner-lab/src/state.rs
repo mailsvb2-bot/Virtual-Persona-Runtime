@@ -65,6 +65,8 @@ pub enum LabRealtimeTransport {
         server_url: String,
         token: String,
     },
+    TextOnly,
+    VoiceOnly,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -95,11 +97,19 @@ pub enum ConversationReadiness {
     TextAndVoice,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TextEgress {
+    Denied,
+    Permitted,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct LabStatus {
     pub session_state: String,
     pub avatar_open: bool,
     pub egress_enabled: bool,
+    pub text_egress: TextEgress,
     pub conversation_readiness: ConversationReadiness,
     /// Only an installed, canonical server-owned TTS may greet automatically.
     pub greeting_available: bool,
@@ -139,6 +149,13 @@ impl LabError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionMode {
+    Avatar,
+    Text,
+    Voice,
+}
+
 pub struct OwnerLabEngine {
     persona: PersonaIdentity,
     reviewed_owner_context: Option<ReviewedOwnerContext>,
@@ -158,6 +175,8 @@ pub struct OwnerLabEngine {
     turn_counter: u64,
     voice_playback: voice_playback::LabVoicePlaybackRegistry,
     egress_enabled: bool,
+    text_egress_enabled: bool,
+    session_mode: SessionMode,
 }
 
 impl OwnerLabEngine {
@@ -189,6 +208,8 @@ impl OwnerLabEngine {
             turn_counter: 0,
             voice_playback: voice_playback::LabVoicePlaybackRegistry::default(),
             egress_enabled,
+            text_egress_enabled: egress_enabled,
+            session_mode: SessionMode::Avatar,
         })
     }
 
@@ -219,56 +240,47 @@ impl OwnerLabEngine {
         Ok(())
     }
 
+    /// Enables owner text sessions only; does not grant avatar or visitor egress.
     #[must_use]
-    pub fn voice_playback_registry(&self) -> LabVoicePlaybackRegistry {
-        self.voice_playback.clone()
+    pub fn with_owner_text_egress(mut self) -> Self {
+        self.text_egress_enabled = true;
+        self
     }
 
     #[must_use]
-    pub fn status(&self) -> LabStatus {
-        LabStatus {
-            session_state: self.session.as_ref().map_or_else(
-                || "none".to_owned(),
-                |session| state_name(session.state()).to_owned(),
-            ),
-            avatar_open: self
-                .avatar
-                .as_ref()
-                .is_some_and(|handle| !handle.is_closed()),
-            egress_enabled: self.egress_enabled,
-            conversation_readiness: if self.reviewed_owner_context.is_none() {
-                ConversationReadiness::None
-            } else {
-                match (self.llm.is_some(), self.stt.is_some()) {
-                    (true, true) => ConversationReadiness::TextAndVoice,
-                    (true, false) => ConversationReadiness::Text,
-                    (false, _) => ConversationReadiness::None,
-                }
-            },
-            greeting_available: self.tts.is_some(),
-            modality_readiness: self.readiness.snapshot(),
-            session_audience: self.session_audience,
-            owner_context_state: if self.reviewed_owner_context.is_some() {
-                OwnerContextState::Reviewed
-            } else {
-                OwnerContextState::Missing
-            },
-            persona_version: self.persona_identity().version().get(),
-            reviewed_owner_claims: if self.session_audience == Some(LabSessionAudience::Visitor) {
-                0
-            } else {
-                self.reviewed_owner_context
-                    .as_ref()
-                    .map_or(0, ReviewedOwnerContext::claim_count)
-            },
-        }
+    pub fn voice_playback_registry(&self) -> LabVoicePlaybackRegistry {
+        self.voice_playback.clone()
     }
 
     /// Starts one owner-lab runtime session and opens the provider realtime-avatar session.
     /// # Errors
     /// Fails closed without both process-level egress enablement and explicit user consent.
     pub fn start(&mut self, request: OwnerLabStartRequest) -> Result<LabSignalBundle, LabError> {
-        self.start_scoped(request, LabSessionAudience::Owner, |_| {})
+        self.start_scoped(
+            request,
+            LabSessionAudience::Owner,
+            |_| {},
+            SessionMode::Avatar,
+        )
+    }
+
+    /// Starts an owner text session without allocating an avatar resource.
+    ///
+    /// # Errors
+    /// Requires reviewed owner context, LLM configuration, egress and consent.
+    pub fn start_text_only(
+        &mut self,
+        request: OwnerLabStartRequest,
+    ) -> Result<LabSignalBundle, LabError> {
+        if self.reviewed_owner_context.is_none() || self.llm.is_none() {
+            return Err(LabError::InvalidState);
+        }
+        self.start_scoped(
+            request,
+            LabSessionAudience::Owner,
+            |_| {},
+            SessionMode::Text,
+        )
     }
 
     /// Starts a visitor session using the canonical owner engine.
@@ -286,8 +298,13 @@ impl OwnerLabEngine {
         request: OwnerLabStartRequest,
         audience: LabSessionAudience,
         register_interrupt: impl FnOnce(TurnInterruptHandle),
+        mode: SessionMode,
     ) -> Result<LabSignalBundle, LabError> {
-        if !self.egress_enabled {
+        if mode != SessionMode::Avatar {
+            if !self.text_egress_enabled || audience != LabSessionAudience::Owner {
+                return Err(LabError::EgressDisabled);
+            }
+        } else if !self.egress_enabled {
             return Err(LabError::EgressDisabled);
         }
         if !request.consent {
@@ -315,6 +332,26 @@ impl OwnerLabEngine {
             SessionSecurityConfig::new(authority, None, true, ConsentState::Granted, false),
         );
         session.activate().map_err(LabError::Runtime)?;
+        if mode != SessionMode::Avatar {
+            self.session = Some(session);
+            self.session_mode = mode;
+            self.avatar = None;
+            self.session_audience = Some(audience);
+            return Ok(LabSignalBundle {
+                evidence_session_sequence: self.session_counter,
+                transport: if mode == SessionMode::Voice {
+                    LabRealtimeTransport::VoiceOnly
+                } else {
+                    LabRealtimeTransport::TextOnly
+                },
+                capabilities: if mode == SessionMode::Voice {
+                    vec!["text".to_owned(), "voice".to_owned()]
+                } else {
+                    vec!["text".to_owned()]
+                },
+                client_control: None,
+            });
+        }
         let turn = self.new_turn_for(&session)?;
         // The narrow handle must exist before provider CREATE: otherwise an
         // owner revoke racing a hung CREATE cannot reach its cancellation.
@@ -350,6 +387,7 @@ impl OwnerLabEngine {
         );
         self.session = Some(session);
         self.avatar = Some(handle);
+        self.session_mode = SessionMode::Avatar;
         self.session_audience = Some(audience);
         Ok(bundle)
     }
@@ -516,6 +554,7 @@ const fn map_owner_context_error(error: OwnerContextError) -> LabError {
     }
 }
 
+pub mod browser_audio;
 mod client_control;
 mod persistence;
 mod readiness;
@@ -532,7 +571,6 @@ mod voice_playback;
 mod voice_stt;
 pub use client_control::{LabClientCommand, LabClientControl, LabClientEvent, LabClientRoute};
 pub use readiness::{LabModalityReadiness, LabModalityState};
-use status::state_name;
 pub use text::LabTextResult;
 pub use voice::{LabProviderUsage, LabVoiceResult, LabVoiceSegment, LabVoiceUsage};
 pub use voice_input::LabVoiceInput;

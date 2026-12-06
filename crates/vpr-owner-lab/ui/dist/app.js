@@ -46,6 +46,12 @@ const visitorOption = audienceSelect.querySelector('option[value="visitor"]');
 const consent = byId("consent");
 const message = byId("message");
 const connectButton = byId("connect");
+const textConnectButton = byId("connect-text");
+let localTextSession = false;
+let localVoiceSession = false;
+let browserPlaybackContext = null;
+let browserPlaybackSource = null;
+const voiceConnectButton = byId("connect-voice");
 const audioUnlockButton = byId("audio-unlock");
 const speakButton = byId("speak");
 const interruptButton = byId("interrupt");
@@ -159,6 +165,7 @@ workflowNext.addEventListener("click", () => {
 let bootstrapComplete = false;
 let microphoneDeviceListenerInstalled = false;
 let microphoneSwitchGeneration = 0;
+let microphoneStarting = false;
 let statusSyncTail = Promise.resolve();
 let peer = null;
 let liveKitRoom = null;
@@ -1132,23 +1139,29 @@ const updateControls = () => {
         && playbackReady
         && providerPlaybackInFlight;
     const strictPlaybackBlocked = rt0EvidenceMode && rt0PlaybackPending;
-    speakButton.disabled = !transportReady || !textReady || textRequestInFlight || voiceRequestInFlight || strictPlaybackBlocked || audioUnlockRequired;
+    const textSessionReady = localTextSession && sessionState.backend.session_state === "active"
+        && locallyFencedSessionSequence !== evidenceSessionSequence;
+    speakButton.disabled = !(transportReady || textSessionReady) || !textReady || textRequestInFlight || voiceRequestInFlight || strictPlaybackBlocked || audioUnlockRequired;
     const protectedServerStopReady = transportReady && serverEchoStopAvailable();
     interruptButton.disabled = manualInterruptActionInFlight || interruptOperation !== null
-        || (!voiceRequestInFlight && !clientInterruptReady && !protectedServerStopReady);
+        || (!voiceRequestInFlight && !clientInterruptReady && !protectedServerStopReady && !(localVoiceSession && voiceCommandScheduler.hasPendingPlayback));
     resumeAnswerButton.disabled = resumeAnswerRow.hidden || !transportReady
         || voiceRequestInFlight || textRequestInFlight || recording || !liveKitRoom
         || resumeRequestInFlight;
-    voiceButton.disabled = recording
+    voiceButton.disabled = microphoneStarting || (recording
         ? false
-        : !transportReady || !voiceReady || textRequestInFlight || voiceRequestInFlight
-            || (strictPlaybackBlocked && !greetingPlaybackPending) || audioUnlockRequired;
+        : !(transportReady || (localVoiceSession && textSessionReady)) || !voiceReady || textRequestInFlight || voiceRequestInFlight
+            || (strictPlaybackBlocked && !greetingPlaybackPending) || audioUnlockRequired);
     voiceButton.textContent = recording ? "Остановить и отправить" : "Начать говорить";
     revokeButton.disabled = !backendSessionPresent()
         || (sessionState.backend.session_state === "revoked" && !sessionState.backend.avatar_open);
     closeButton.disabled = !backendSessionPresent()
         || (rt0EvidenceMode && avSyncCollectionPending);
     connectButton.disabled = !egressEnabled || backendSessionPresent() || !ownerCaptureReviewed;
+    textConnectButton.disabled = !(egressEnabled || sessionState.backend.text_egress === "permitted")
+        || backendSessionPresent() || !ownerCaptureReviewed || rt0EvidenceMode || !textReady
+        || audienceSelect.value !== "owner";
+    voiceConnectButton.disabled = textConnectButton.disabled || !voiceReady;
     renderOwnerWorkflow();
     audioUnlockButton.hidden = !transportReady || !audioUnlockRequired;
     audioUnlockButton.disabled = audioUnlockInFlight;
@@ -1319,7 +1332,80 @@ const dispatchClientCommand = async (command) => {
         throw new Error("CLIENT_TRANSPORT_UNAVAILABLE");
     await room.localParticipant.sendText(command.payload, { topic: command.route.topic });
 };
-const voiceCommandScheduler = new PlaybackAwareCommandScheduler(dispatchClientCommand);
+const stopBrowserPlayback = () => {
+    const source = browserPlaybackSource;
+    browserPlaybackSource = null;
+    if (source) {
+        source.onended = null;
+        try {
+            source.stop();
+        }
+        catch { }
+        source.disconnect();
+    }
+};
+const dispatchBrowserAudio = async (audio) => {
+    const generation = voiceDeliveryGeneration;
+    if (!localVoiceSession || audio.channels < 1 || audio.channels > 2
+        || audio.sample_rate_hz < 8000 || audio.sample_rate_hz > 48000
+        || audio.pcm.length === 0 || audio.pcm.length > 960000
+        || audio.pcm.length % (2 * audio.channels) !== 0)
+        throw new Error("INVALID_BROWSER_AUDIO");
+    const context = browserPlaybackContext ??= createRuntimeAudioContext();
+    await context.resume();
+    if (generation !== voiceDeliveryGeneration || !localVoiceSession)
+        return;
+    const bytes = Uint8Array.from(audio.pcm);
+    const view = new DataView(bytes.buffer);
+    const frames = bytes.length / (2 * audio.channels);
+    const buffer = context.createBuffer(audio.channels, frames, audio.sample_rate_hz);
+    for (let channel = 0; channel < audio.channels; channel++) {
+        const samples = buffer.getChannelData(channel);
+        for (let frame = 0; frame < frames; frame++) {
+            samples[frame] = view.getInt16((frame * audio.channels + channel) * 2, true) / 32768;
+        }
+    }
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    browserPlaybackSource = source;
+    const receipt = {
+        expected_session_sequence: audio.expected_session_sequence,
+        evidence_turn_sequence: audio.evidence_turn_sequence,
+        evidence_output_sequence: audio.evidence_output_sequence,
+    };
+    source.start();
+    const sent = api("/api/avatar/client-delivery-sent", {
+        evidence_turn_sequence: receipt.evidence_turn_sequence,
+        evidence_output_sequence: receipt.evidence_output_sequence,
+    });
+    source.onended = () => {
+        void (async () => {
+            await sent;
+            if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration)
+                return;
+            await api("/api/avatar/browser-playback-ended", receipt);
+            if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration)
+                return;
+            browserPlaybackSource = null;
+            source.disconnect();
+            voiceCommandScheduler.playbackDone();
+            const voice = activeVoiceEvidence;
+            if (voice && !voice.interrupted) {
+                voice.providerPlaybackDoneCount += 1;
+                await maybeFinalizeProviderPlayback(voice);
+            }
+            updateControls();
+        })().catch(async (error) => {
+            if (generation !== voiceDeliveryGeneration)
+                return;
+            await interruptAvatar(false);
+            setStatus(error instanceof Error ? error.message : "BROWSER_PLAYBACK_RECEIPT_FAILED", "error");
+        });
+    };
+    await sent;
+};
+const voiceCommandScheduler = new PlaybackAwareCommandScheduler((command) => "pcm" in command ? dispatchBrowserAudio(command) : dispatchClientCommand(command));
 const syncRt0PlaybackPending = (voice) => {
     if (!rt0EvidenceMode)
         return;
@@ -1336,6 +1422,11 @@ const maybeFinalizeProviderPlayback = async (voice) => {
         || voice.providerPlaybackExpectedCount === 0
         || voice.providerPlaybackDoneCount !== voice.providerPlaybackExpectedCount
         || voiceCommandScheduler.hasPendingPlayback) {
+        return;
+    }
+    if (localVoiceSession) {
+        voice.providerPlaybackDone = true;
+        await postMediaEvidence("playback_completed", performance.now() - voice.startedAt, voice.requestSequence);
         return;
     }
     voice.providerPlaybackDone = true;
@@ -1425,8 +1516,13 @@ const clearRealtimeMedia = () => {
     updateControls();
 };
 const closePeerTransport = () => {
+    localTextSession = false;
+    localVoiceSession = false;
+    void browserPlaybackContext?.close();
+    browserPlaybackContext = null;
     clearInterruptedAnswer();
     voiceDeliveryGeneration += 1;
+    stopBrowserPlayback();
     voiceCommandScheduler.interrupt();
     rt0PlaybackPending = false;
     greetingPlaybackPending = false;
@@ -1690,13 +1786,15 @@ const connectLiveKitTransport = async (transport) => {
     sessionState.setRealtimeReadiness({ control: true });
     updateControls();
 };
-const connectAvatar = async () => {
+const connectAvatar = async (textOnly = false, voiceOnly = false) => {
     if (!consent.checked) {
         setStatus("Нужно явное согласие", "error");
         return;
     }
     setLocalAudioMuted(false);
     connectButton.disabled = true;
+    textConnectButton.disabled = true;
+    voiceConnectButton.disabled = true;
     connectEvidenceStartedAt = 0;
     connectJourneyStartedAt = performance.now();
     resetTelemetry();
@@ -1716,7 +1814,7 @@ const connectAvatar = async () => {
     let backendSessionStarted = false;
     try {
         const audience = audienceSelect.value;
-        const start = await api("/api/avatar/start", { consent: true, audience });
+        const start = await api("/api/avatar/start", { consent: true, audience, text_only: textOnly, voice_only: voiceOnly });
         backendSessionStarted = true;
         const backendReadyAt = performance.now();
         evidenceSessionSequence = start.evidence_session_sequence;
@@ -1727,9 +1825,18 @@ const connectAvatar = async () => {
         activeClientControl = start.client_control;
         const startedStatus = await syncStatus();
         if (startedStatus.session_state !== "active"
-            || startedStatus.avatar_open !== true
+            || startedStatus.avatar_open !== !(textOnly || voiceOnly)
+            || (start.transport.kind === "text_only") !== textOnly
+            || (start.transport.kind === "voice_only") !== voiceOnly
             || startedStatus.session_audience !== audience) {
             throw new Error("SESSION_START_STATE_MISMATCH");
+        }
+        if (start.transport.kind === "text_only" || start.transport.kind === "voice_only") {
+            localTextSession = true;
+            localVoiceSession = voiceOnly;
+            updateControls();
+            setStatus(voiceOnly ? "Голосовая сессия без аватара готова" : "Текстовая сессия без аватара готова", "ready");
+            return;
         }
         queueConnectionMediaEvidence("transport_connect_started", performance.now() - connectJourneyStartedAt);
         if (start.transport.kind === "web_rtc") {
@@ -2013,13 +2120,18 @@ const switchRecordingMicrophone = async (selectedDeviceId) => {
     }
 };
 const startMicrophone = async () => {
+    const generation = microphoneSwitchGeneration;
+    const assertCurrent = () => {
+        if (generation !== microphoneSwitchGeneration || sessionState.backend.session_state !== "active" || locallyFencedSessionSequence === evidenceSessionSequence)
+            throw new Error("MIC_CAPTURE_CANCELLED");
+    };
     const mediaDevices = runtimeMediaDevices();
     if (!mediaDevices?.getUserMedia)
         throw new Error("MIC_UNAVAILABLE");
     microphoneSelect.disabled = true;
     try {
         const selectedDeviceId = microphoneSelect.value.trim();
-        micStream = await mediaDevices.getUserMedia({
+        const stream = await mediaDevices.getUserMedia({
             audio: {
                 ...(selectedDeviceId ? { deviceId: { exact: selectedDeviceId } } : {}),
                 channelCount: 1,
@@ -2029,7 +2141,16 @@ const startMicrophone = async () => {
                 autoGainControl: true,
             },
         });
+        try {
+            assertCurrent();
+        }
+        catch (error) {
+            stream.getTracks().forEach((track) => track.stop());
+            throw error;
+        }
+        micStream = stream;
         await refreshMicrophoneDevices(selectedDeviceId);
+        assertCurrent();
         if (selectedDeviceId)
             rememberMicrophoneDeviceId(selectedDeviceId);
     }
@@ -2042,6 +2163,7 @@ const startMicrophone = async () => {
         throw new Error("MIC_SAMPLE_RATE_UNSUPPORTED");
     }
     await audioContext.audioWorklet.addModule("/mic-worklet.js");
+    assertCurrent();
     micSource = audioContext.createMediaStreamSource(micStream);
     micWorklet = createRuntimeAudioWorkletNode(audioContext, "vpr-mic-capture");
     nextVoiceRequestSequence += 1;
@@ -2056,6 +2178,7 @@ const startMicrophone = async () => {
     micChunkTail = Promise.resolve();
     micUploadFailure = null;
     const started = await apiEvidenceJson("/api/voice/input/start", {}, requestSequence, sessionSequence);
+    assertCurrent();
     if (started.request_sequence !== requestSequence) {
         throw new Error("VOICE_STREAM_SEQUENCE_MISMATCH");
     }
@@ -2164,6 +2287,26 @@ const finishMicrophoneTurn = async () => {
         const scheduleSegmentDelivery = (segment) => {
             if (deliveryGeneration !== voiceDeliveryGeneration)
                 return;
+            if (segment.browser_audio) {
+                if (activeVoiceEvidence?.requestSequence === requestSequence) {
+                    activeVoiceEvidence.providerPlaybackExpectedCount += 1;
+                }
+                if (!localVoiceSession || segment.client_command)
+                    throw new Error("INVALID_BROWSER_AUDIO_SCOPE");
+                const task = voiceCommandScheduler.dispatch({
+                    ...segment.browser_audio,
+                    expected_session_sequence: sessionSequence,
+                    evidence_turn_sequence: segment.evidence_turn_sequence,
+                    evidence_output_sequence: segment.evidence_output_sequence,
+                }).then(() => undefined).catch(async (error) => {
+                    await interruptAvatar(false);
+                    throw error;
+                });
+                deliveryTasks.push(task);
+                void task.catch(() => undefined);
+                updateControls();
+                return;
+            }
             const command = segment.client_command;
             const voiceForSegment = activeVoiceEvidence;
             if (voiceForSegment?.requestSequence === requestSequence) {
@@ -2239,6 +2382,7 @@ const finishMicrophoneTurn = async () => {
                 }
                 else {
                     voiceDeliveryGeneration += 1;
+                    stopBrowserPlayback();
                     voiceCommandScheduler.interrupt();
                     rt0PlaybackPending = false;
                     updateControls();
@@ -2265,7 +2409,7 @@ const finishMicrophoneTurn = async () => {
             else
                 void evidence.catch(() => undefined);
         }
-        if (rt0EvidenceMode) {
+        if (rt0EvidenceMode || localVoiceSession) {
             await Promise.all(deliveryTasks);
         }
         if (deliveryFailure)
@@ -2313,6 +2457,10 @@ const finishMicrophoneTurn = async () => {
     }
 };
 const toggleVoice = async () => {
+    if (microphoneStarting)
+        return;
+    microphoneStarting = true;
+    updateControls();
     try {
         if (recording) {
             await finishMicrophoneTurn();
@@ -2338,6 +2486,10 @@ const toggleVoice = async () => {
         if (sessionState.backend.session_state === "active") {
             setStatus(error instanceof Error ? error.message : "Ошибка микрофона", "error");
         }
+    }
+    finally {
+        microphoneStarting = false;
+        updateControls();
     }
 };
 const speak = async () => {
@@ -2403,6 +2555,7 @@ const performInterruptAvatar = async (recordEvidence = true) => {
     const preparedInterrupt = activeClientControl?.prepared_interrupt ?? null;
     const providerStopRequired = providerPlaybackInFlight || voiceCommandScheduler.hasPendingPlayback;
     voiceDeliveryGeneration += 1;
+    stopBrowserPlayback();
     voiceCommandScheduler.interrupt();
     providerPlaybackInFlight = false;
     const fastProviderStop = clientReady && preparedInterrupt
@@ -2740,6 +2893,8 @@ audienceSelect.addEventListener("change", () => {
     updateControls();
 });
 connectButton.addEventListener("click", () => void connectAvatar());
+textConnectButton.addEventListener("click", () => void connectAvatar(true));
+voiceConnectButton.addEventListener("click", () => void connectAvatar(false, true));
 audioUnlockButton.addEventListener("click", () => void unlockAudioPlayback());
 speakButton.addEventListener("click", () => void speak());
 interruptButton.addEventListener("click", () => void interruptAndOfferResume());
@@ -2773,7 +2928,9 @@ void api("/api/bootstrap")
         personaPanel.hidden = true;
     }
     if (!egressEnabled) {
-        setStatus("Egress выключен на backend", "error");
+        setStatus(sessionState.backend.text_egress === "permitted"
+            ? "Видео недоступно. Текстовый и голосовой режимы зависят от готовности соответствующих провайдеров."
+            : "Egress выключен на backend", "error");
     }
     else if (backendSessionPresent()) {
         setStatus("Найдена незакрытая сессия — доступно безопасное завершение", "error");

@@ -110,6 +110,10 @@ struct ErrorResponse<'a> {
 struct StartBody {
     consent: bool,
     audience: Option<String>,
+    #[serde(default)]
+    text_only: bool,
+    #[serde(default)]
+    voice_only: bool,
 }
 #[derive(Deserialize)]
 struct AnswerBody {
@@ -265,29 +269,11 @@ fn route_request(
     }
 }
 
-fn route_post(path: &str, request: &mut Request, state: &Arc<AppState>) -> HttpResponse {
-    if let Some(result) = http_owner_capture::route_post(path, request, state) {
-        return result.unwrap_or_else(|response| response);
-    }
-    if let Some(result) = http_client_control::route_post(path, request, state) {
-        return result.unwrap_or_else(|response| response);
-    }
-    if let Some(result) = http_avatar_input::route_post(path, request, state) {
-        return result.unwrap_or_else(|response| response);
-    }
-    if let Some(result) = http_evidence::route_post(path, request, state) {
-        return result.unwrap_or_else(|response| response);
-    }
-    if path == "/api/references/clear" {
-        return http_references::clear_response(request, &state.reference_intake)
-            .unwrap_or_else(|response| response);
-    }
-    match path {
-        "/api/avatar/start" => http_evidence::ensure_previous_exported(
-            &state.engine,
-            &state.evidence,
-            &state.evidence_export,
-        )
+fn start_owner_lab_session(
+    request: &mut Request,
+    state: &Arc<AppState>,
+) -> Result<HttpResponse, HttpResponse> {
+    http_evidence::ensure_previous_exported(&state.engine, &state.evidence, &state.evidence_export)
         .map_err(|error| error_response(error.status(), error.code()))
         .and_then(|()| reject_if_session_ending(state))
         .and_then(|()| {
@@ -300,6 +286,22 @@ fn route_post(path: &str, request: &mut Request, state: &Arc<AppState>) -> HttpR
                     };
                     let (bundle, participant_role) =
                         match body.audience.as_deref().unwrap_or("owner") {
+                            "owner"
+                                if body.voice_only
+                                    && !body.text_only
+                                    && !state.rt0_evidence_mode =>
+                            {
+                                (
+                                    engine.start_voice_only(start_request)?,
+                                    ParticipantRole::Owner,
+                                )
+                            }
+                            _ if body.voice_only => return Err(LabError::InvalidInput),
+                            "owner" if body.text_only && !state.rt0_evidence_mode => (
+                                engine.start_text_only(start_request)?,
+                                ParticipantRole::Owner,
+                            ),
+                            _ if body.text_only => return Err(LabError::InvalidInput),
                             "owner" => (engine.start(start_request)?, ParticipantRole::Owner),
                             "visitor" => (
                                 engine.start_visitor(start_request)?,
@@ -325,7 +327,28 @@ fn route_post(path: &str, request: &mut Request, state: &Arc<AppState>) -> HttpR
                     Ok(json_response(200, &bundle))
                 })
             })
-        }),
+        })
+}
+
+fn route_post(path: &str, request: &mut Request, state: &Arc<AppState>) -> HttpResponse {
+    if let Some(result) = http_owner_capture::route_post(path, request, state) {
+        return result.unwrap_or_else(|response| response);
+    }
+    if let Some(result) = http_client_control::route_post(path, request, state) {
+        return result.unwrap_or_else(|response| response);
+    }
+    if let Some(result) = http_avatar_input::route_post(path, request, state) {
+        return result.unwrap_or_else(|response| response);
+    }
+    if let Some(result) = http_evidence::route_post(path, request, state) {
+        return result.unwrap_or_else(|response| response);
+    }
+    if path == "/api/references/clear" {
+        return http_references::clear_response(request, &state.reference_intake)
+            .unwrap_or_else(|response| response);
+    }
+    match path {
+        "/api/avatar/start" => start_owner_lab_session(request, state),
         "/api/avatar/answer" => parse_json::<AnswerBody>(request).and_then(|body| {
             apply_input(
                 state,
