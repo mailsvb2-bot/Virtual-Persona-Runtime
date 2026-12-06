@@ -28,6 +28,15 @@ impl Rt1WorkspaceService {
         }))
     }
 
+    pub(crate) fn visitor_requires_accounting(&self, token: &str) -> Result<bool, String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let record = required_persona()?;
+        let permit = super::admit_visitor_in_record(&record, token, server_now_millis()?)?;
+        let (workspace, _, _) = published_visitor_workspace(&record, &permit)?;
+        Ok(workspace.session_budget.is_some() || !workspace.representation_rights.is_empty())
+    }
+
     /// The scope must come from the trusted provider dispatcher, never HTTP.
     /// The reservation is durable before the local lease can escape.
     pub(crate) fn admit_scoped_provider_egress<T>(

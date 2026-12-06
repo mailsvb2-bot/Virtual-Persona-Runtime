@@ -7,6 +7,9 @@ use super::{
     restore_reviewed_persona_for_visitor, startup_errors, verified_worker,
 };
 use std::sync::Arc;
+
+#[path = "http_rt1_pricing.rs"]
+mod pricing;
 use vpr_owner_lab::{OwnerProviderProfile, VisitorOwnerBinding};
 
 fn selected_provider_bundle(
@@ -200,6 +203,20 @@ pub(super) fn visitor_start(
     restore_reviewed_persona_for_visitor(&mut engine, &body.visitor_token)
         .map_err(|_| error_response(409, "RT1_PERSONA_NOT_REVIEWED"))?;
     bind_optional_memory_on_start(&mut engine, body.memory_token.as_deref())?;
+    let controller = Rt1OwnerController::new();
+    if controller
+        .visitor_requires_accounting(&body.visitor_token)
+        .map_err(|_| error_response(409, "RT1_VISITOR_ACCESS_DENIED"))?
+    {
+        if worker.is_none() {
+            return Err(error_response(503, "RT1_ACCOUNTED_WORKER_REQUIRED"));
+        }
+        let pricing = pricing::ServerPricing::load(&owner)
+            .map_err(|_| error_response(503, "RT1_PROVIDER_PRICING_UNVERIFIED"))?;
+        controller
+            .bind_visitor_accounting(&mut engine, &body.visitor_token, Arc::new(pricing))
+            .map_err(|_| error_response(403, "RT1_ACCOUNTING_BIND_DENIED"))?;
+    }
     let started = if let Some(worker) = worker {
         let retry_id = session_id.clone();
         Rt1VisitorConversation::start_with_verified_worker(

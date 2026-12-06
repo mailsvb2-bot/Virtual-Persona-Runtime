@@ -62,6 +62,14 @@ impl Rt1OwnerController {
             .map_err(|error| error.code().to_owned())
     }
 
+    /// Determine whether the authenticated visitor requires accounted dispatch.
+    ///
+    /// # Errors
+    /// Denies invalid or stale visitor authority.
+    pub fn visitor_requires_accounting(&self, token: &str) -> Result<bool, String> {
+        self.workspace.visitor_requires_accounting(token)
+    }
+
     /// Read the reviewed Persona identity from the SAME durable workspace
     /// used to admit and revoke visitor sessions.
     ///

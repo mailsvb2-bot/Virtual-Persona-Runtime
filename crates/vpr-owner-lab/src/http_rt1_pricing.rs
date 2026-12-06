@@ -1,0 +1,107 @@
+//! Operator-attested bounded quotes, never public reference prices.
+//! No receipt is accepted until an authenticated billing adapter is installed.
+use serde::Deserialize;
+use vpr_integration::{ProviderDescriptor, UsageEvidence};
+use vpr_owner_lab::{VerifiedProviderPricing, VerifiedProviderQuote, VisitorOwnerBinding};
+use vpr_policy::{representation_rights::RepresentationKind, tariffs::Currency};
+use vpr_runtime::{ProviderOperation, RuntimeDenyReason};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Contract {
+    owner_id: String,
+    persona_id: String,
+    persona_version: u64,
+    operation: String,
+    provider: String,
+    model: String,
+    representation: Option<String>,
+    maximum_charge: u64,
+    currency: Currency,
+    representations: Vec<(String, RepresentationKind)>,
+    commercial: bool,
+    territory: Option<String>,
+    evidence_ref: String,
+    expires_at_millis: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct ServerPricing {
+    contracts: Vec<Contract>,
+}
+
+fn now() -> Result<u64, RuntimeDenyReason> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| RuntimeDenyReason::InternalError)?;
+    u64::try_from(elapsed.as_millis()).map_err(|_| RuntimeDenyReason::InternalError)
+}
+
+impl ServerPricing {
+    pub(super) fn load(owner: &VisitorOwnerBinding) -> Result<Self, RuntimeDenyReason> {
+        let raw = std::env::var("VPR_RT1_VERIFIED_PROVIDER_CONTRACTS")
+            .map_err(|_| RuntimeDenyReason::EgressDenied)?;
+        let contracts: Vec<Contract> =
+            serde_json::from_str(&raw).map_err(|_| RuntimeDenyReason::EgressDenied)?;
+        let contracts: Vec<_> = contracts
+            .into_iter()
+            .filter(|contract| {
+                contract.owner_id == owner.owner_id
+                    && contract.persona_id == owner.persona_id
+                    && contract.persona_version == owner.persona_version
+            })
+            .collect();
+        if contracts.is_empty() {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
+        Ok(Self { contracts })
+    }
+}
+
+impl VerifiedProviderPricing for ServerPricing {
+    fn quote(
+        &self,
+        operation: ProviderOperation,
+        provider: &ProviderDescriptor,
+    ) -> Result<VerifiedProviderQuote, RuntimeDenyReason> {
+        let operation = match operation {
+            ProviderOperation::Llm => "llm",
+            ProviderOperation::Stt => "stt",
+            ProviderOperation::Tts => "tts",
+            ProviderOperation::Avatar => "avatar",
+        };
+        let mut matches = self.contracts.iter().filter(|contract| {
+            contract.operation == operation
+                && contract.provider == provider.provider
+                && contract.model == provider.model
+                && contract.representation == provider.representation
+        });
+        let contract = matches.next().ok_or(RuntimeDenyReason::EgressDenied)?;
+        if matches.next().is_some()
+            || contract.evidence_ref.trim().is_empty()
+            || contract.expires_at_millis <= now()?
+            || contract.representations.is_empty()
+            || contract.maximum_charge == 0
+        {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
+        Ok(VerifiedProviderQuote {
+            maximum_charge: contract.maximum_charge,
+            currency: contract.currency,
+            representations: contract.representations.clone(),
+            commercial: contract.commercial,
+            territory: contract.territory.clone(),
+        })
+    }
+
+    fn confirmed_charge(
+        &self,
+        _operation_id: &str,
+        _provider: &ProviderDescriptor,
+        _evidence: &UsageEvidence,
+    ) -> Result<u64, RuntimeDenyReason> {
+        // Current UsageEvidence has no authenticated receipt identity or currency.
+        // Retain the reservation rather than treating an estimate as a receipt.
+        Err(RuntimeDenyReason::EgressDenied)
+    }
+}
