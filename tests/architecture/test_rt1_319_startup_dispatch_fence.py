@@ -39,12 +39,17 @@ class Rt1StartupDispatchFenceTests(unittest.TestCase):
         start = conversation.split("fn start_inner(", 1)[1].split(
             "    pub fn start_diagnostic(", 1
         )[0]
-        self.assertLess(start.index("manager.open_with_fast_revoke("),
+        self.assertLess(start.index("manager.open_with_accounting("),
                         start.index("manager.authorize_persona("))
         self.assertLess(start.index("manager.authorize_persona("),
                         start.index("helpers::start_engine_with_provider_egress("))
         self.assertLess(start.index("register(remote)"),
                         start.index("helpers::start_engine_with_provider_egress("))
+        self.assertIn("engine.has_provider_accounting()", start)
+        manager = source("rt1_visitor_session_manager.rs")
+        self.assertIn("self.open_with_accounting(visitor_token, false, fast_revoke, stop)", manager)
+        self.assertIn("session.authority.admit_accounted_local_egress(register)", manager)
+        self.assertIn("session.authority.admit_provider_egress(register)", manager)
         self.assertIn("remote.request_revoke()", start)
         self.assertIn("manager.close(&id)", start)
         self.assertIn("engine.stop_visitor_provider_confirmed()", start)
