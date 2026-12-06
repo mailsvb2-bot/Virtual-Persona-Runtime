@@ -1,4 +1,4 @@
-//! Accounting capability binding for the existing OwnerLabEngine and ActiveSession.
+//! Accounting capability binding for the existing `OwnerLabEngine` and `ActiveSession`.
 use std::sync::Arc;
 
 use vpr_domain::RealtimeSessionState;
