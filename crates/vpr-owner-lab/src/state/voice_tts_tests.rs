@@ -366,5 +366,9 @@ fn browser_audio_uses_canonical_turn_without_avatar_creation() {
     assert_eq!(stats.tts_qwen.load(Ordering::SeqCst), 2);
     engine.close().unwrap();
     assert!(!engine.browser_voice_session());
-    assert!(playback.acknowledge_browser_playback(previous_turn, 1).is_err());
+    assert!(
+        playback
+            .acknowledge_browser_playback(previous_turn, 1)
+            .is_err()
+    );
 }
