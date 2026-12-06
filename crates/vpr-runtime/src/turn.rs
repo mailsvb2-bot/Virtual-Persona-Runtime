@@ -296,6 +296,12 @@ impl ActiveTurn {
             return Err(RuntimeDenyReason::TurnCancelled);
         }
         permit.reservation = self.gate.reserve_provider(operation, provider)?;
+        permit.cancellation.bind_accounting_operation(
+            permit
+                .reservation
+                .as_ref()
+                .and_then(|reservation| reservation.operation_id()),
+        );
         // Durable reservation can overlap revocation. Do not dispatch a
         // cancelled permit even when the owner transaction succeeded.
         if permit.cancellation.is_cancelled() {

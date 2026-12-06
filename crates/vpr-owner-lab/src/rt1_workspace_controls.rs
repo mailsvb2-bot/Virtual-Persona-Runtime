@@ -451,6 +451,10 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
 }
 
 impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
+    fn operation_id(&self) -> Option<&str> {
+        Some(&self.operation_id)
+    }
+
     fn authorize_continuation(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
         self.check_continuation()
             .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)

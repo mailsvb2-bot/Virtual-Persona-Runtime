@@ -66,6 +66,12 @@ pub struct UsageEvidence {
 
 pub trait CancellationProbe: Send + Sync {
     fn is_cancelled(&self) -> bool;
+
+    /// Server-generated financial correlation, if this dispatch is accounted.
+    /// Adapters may forward it only through a supported provider metadata field.
+    fn accounting_operation_id(&self) -> Option<&str> {
+        None
+    }
 }
 
 mod llm;

@@ -6,6 +6,12 @@ use vpr_integration::{ProviderDescriptor, UsageEvidence};
 /// A durable reservation for exactly one provider operation. Dropping it must
 /// NOT release funds: the provider outcome may be unknown.
 pub trait ProviderReservation: Debug + Send + Sync {
+    /// Correlation identity for the exact durable financial reservation.
+    /// This is not a provider receipt or an authorization credential.
+    fn operation_id(&self) -> Option<&str> {
+        None
+    }
+
     /// Record only authenticated final charges, never estimated usage.
     ///
     /// # Errors
