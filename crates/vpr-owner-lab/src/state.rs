@@ -368,20 +368,16 @@ impl OwnerLabEngine {
             }
         };
         let mut client_control = handle.client_control().map(LabClientControl::from);
-        if let Some(control) = client_control
+        let preparation = if let Some(control) = client_control
             .as_mut()
             .filter(|control| control.interrupt && !control.interrupt_requires_playback_id)
         {
-            control.prepared_interrupt = Some(
-                turn.prepare_realtime_avatar_client_interrupt(
-                    self.provider.as_ref(),
-                    &handle,
-                    None,
-                )
-                .map_err(map_provider_execution)?
-                .into(),
-            );
-        }
+            turn.prepare_realtime_avatar_client_interrupt(self.provider.as_ref(), &handle, None)
+                .map(|prepared| control.prepared_interrupt = Some(prepared.into()))
+                .map_err(map_provider_execution)
+        } else {
+            Ok(())
+        };
         let bundle = signal_bundle(
             self.provider.as_ref(),
             &handle,
@@ -392,7 +388,7 @@ impl OwnerLabEngine {
         self.avatar = Some(handle);
         self.session_mode = SessionMode::Avatar;
         self.session_audience = Some(audience);
-        Ok(bundle)
+        preparation.map(|()| bundle)
     }
 
     /// Revokes canonical authority first, then best-effort closes the remote avatar resource.

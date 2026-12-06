@@ -88,6 +88,9 @@ impl AnthropicLlm {
             return Err(cancelled());
         }
         let body = MessageRequest {
+            metadata: cancellation
+                .accounting_operation_id()
+                .map(|user_id| MessageMetadata { user_id }),
             model: &self.config.model,
             max_tokens: self.config.max_tokens,
             system: request.instructions.as_deref(),
@@ -225,12 +228,19 @@ impl LlmTextStream for AnthropicTextStream {
 
 #[derive(Serialize)]
 struct MessageRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata: Option<MessageMetadata<'a>>,
     model: &'a str,
     max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     system: Option<&'a str>,
     messages: [MessageInput<'a>; 1],
     stream: bool,
+}
+
+#[derive(Serialize)]
+struct MessageMetadata<'a> {
+    user_id: &'a str,
 }
 
 #[derive(Serialize)]
