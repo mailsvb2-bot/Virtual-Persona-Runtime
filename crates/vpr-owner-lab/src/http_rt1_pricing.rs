@@ -79,6 +79,25 @@ fn operation_name(operation: ProviderOperation) -> &'static str {
 }
 
 impl VerifiedProviderPricing for ServerPricing {
+    fn contract_evidence_ref(
+        &self,
+        operation: ProviderOperation,
+        provider: &ProviderDescriptor,
+    ) -> Option<&str> {
+        let kind = operation_name(operation);
+        let mut matching = self.contracts.iter().filter(|contract| {
+            contract.operation == kind
+                && contract.provider == provider.provider
+                && contract.model == provider.model
+                && contract.representation == provider.representation
+        });
+        let contract = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        Some(&contract.evidence_ref)
+    }
+
     fn quote(
         &self,
         operation: ProviderOperation,

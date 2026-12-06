@@ -8,6 +8,22 @@ use std::collections::BTreeMap;
 struct Reservation {
     maximum: u64,
     confirmed: Option<u64>,
+    #[serde(default)]
+    context: Option<ReservationContext>,
+}
+
+/// Immutable correlation facts retained with the original reservation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReservationContext {
+    pub operation_kind: String,
+    pub provider: String,
+    pub model: String,
+    pub representation: Option<String>,
+    pub persona_id: String,
+    pub persona_version: u64,
+    pub currency: crate::tariffs::Currency,
+    pub contract_evidence_ref: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,9 +154,61 @@ impl SessionBudget {
             Reservation {
                 maximum,
                 confirmed: None,
+                context: None,
             },
         );
         Ok(())
+    }
+
+    /// Attach immutable correlation facts before committing provider admission.
+    ///
+    /// # Errors
+    /// Denies missing reservations, invalid context or conflicting metadata.
+    pub fn bind_context(
+        &mut self,
+        operation: &str,
+        context: ReservationContext,
+    ) -> Result<(), BudgetDenial> {
+        self.require_currency(context.currency)?;
+        self.require_outstanding(operation)?;
+        if context.provider.trim().is_empty()
+            || context.model.trim().is_empty()
+            || context.persona_id.trim().is_empty()
+            || context.persona_version == 0
+            || context.contract_evidence_ref.trim().is_empty()
+            || !matches!(
+                context.operation_kind.as_str(),
+                "llm" | "stt" | "tts" | "avatar"
+            )
+        {
+            return Err(BudgetDenial::InvalidOperation);
+        }
+        let entry = self
+            .operations
+            .get_mut(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if let Some(previous) = &entry.context {
+            if previous != &context {
+                return Err(BudgetDenial::ConflictingReceipt);
+            }
+        } else {
+            entry.context = Some(context);
+        }
+        Ok(())
+    }
+
+    /// Enumerate recoverable reservations without releasing any held funds.
+    pub fn pending_contexts(&self) -> impl Iterator<Item = (&str, u64, &ReservationContext)> {
+        self.operations.iter().filter_map(|(id, entry)| {
+            if entry.confirmed.is_none() {
+                entry
+                    .context
+                    .as_ref()
+                    .map(|context| (id.as_str(), entry.maximum, context))
+            } else {
+                None
+            }
+        })
     }
 
     /// Verify that the exact operation still has an outstanding reservation.

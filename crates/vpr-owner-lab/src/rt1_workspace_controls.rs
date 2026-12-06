@@ -46,6 +46,17 @@ impl Rt1WorkspaceService {
         scope: Option<&VerifiedProviderScope<'_>>,
         register: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
+        self.admit_provider_with_context(bearer_token, permit, scope, None, register)
+    }
+
+    fn admit_provider_with_context<T>(
+        &self,
+        bearer_token: &str,
+        permit: &VisitorPermit,
+        scope: Option<&VerifiedProviderScope<'_>>,
+        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str)>,
+        register: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
         crate::persona_store_lease::require_live_runtime_owner()?;
         let _transaction = persona_transaction::begin_workspace(self.transaction)?;
         let mut record = required_persona()?;
@@ -72,6 +83,27 @@ impl Rt1WorkspaceService {
                 .workspace
         };
         require_verified_provider_scope(workspace, &persona_id, now, scope)?;
+        if let Some((kind, provider, contract)) = context {
+            let scope = scope.ok_or("RT1_PROVIDER_CONTEXT_REQUIRED")?;
+            workspace
+                .session_budget
+                .as_mut()
+                .ok_or("RT1_BUDGET_REQUIRED")?
+                .bind_context(
+                    scope.operation,
+                    vpr_policy::session_budget::ReservationContext {
+                        operation_kind: kind.to_owned(),
+                        provider: provider.provider.clone(),
+                        model: provider.model.clone(),
+                        representation: provider.representation.clone(),
+                        persona_id,
+                        persona_version: version,
+                        currency: scope.currency,
+                        contract_evidence_ref: contract.to_owned(),
+                    },
+                )
+                .map_err(|_| "RT1_BUDGET_CONTEXT_DENIED")?;
+        }
         // Local registration is reversible through Drop; no network I/O here.
         let lease = register()?;
         commit_current_record(&record)?;
@@ -334,6 +366,15 @@ pub struct VerifiedProviderQuote {
 
 /// Provider-specific pricing and receipt verification, without owning balances.
 pub trait VerifiedProviderPricing: std::fmt::Debug + Send + Sync {
+    /// Stable evidence reference of the verified tariff used for recovery.
+    fn contract_evidence_ref(
+        &self,
+        _operation: vpr_runtime::ProviderOperation,
+        _provider: &vpr_integration::ProviderDescriptor,
+    ) -> Option<&str> {
+        None
+    }
+
     /// Return a verified upper bound for the complete operation.
     ///
     /// # Errors
@@ -433,8 +474,24 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
             commercial: quote.commercial,
             territory: quote.territory.as_deref(),
         };
+        let kind = match operation {
+            vpr_runtime::ProviderOperation::Llm => "llm",
+            vpr_runtime::ProviderOperation::Stt => "stt",
+            vpr_runtime::ProviderOperation::Tts => "tts",
+            vpr_runtime::ProviderOperation::Avatar => "avatar",
+        };
+        let context = self
+            .pricing
+            .contract_evidence_ref(operation, provider)
+            .map(|reference| (kind, provider, reference));
         self.workspace
-            .admit_scoped_provider_egress(&self.bearer_token, &self.permit, Some(&scope), || Ok(()))
+            .admit_provider_with_context(
+                &self.bearer_token,
+                &self.permit,
+                Some(&scope),
+                context,
+                || Ok(()),
+            )
             .map_err(|_| RuntimeDenyReason::EgressDenied)?;
         Ok(Box::new(OwnerProviderReservation {
             workspace: std::sync::Arc::clone(&self.workspace),
