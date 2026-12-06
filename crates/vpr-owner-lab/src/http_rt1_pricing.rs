@@ -1,6 +1,9 @@
 //! Operator-attested bounded quotes, never public reference prices.
-//! No receipt is accepted until an authenticated billing adapter is installed.
+//! Final charges require an operator-reconciled, exact-operation receipt.
 use serde::Deserialize;
+
+#[path = "http_rt1_pricing_receipts.rs"]
+mod receipts;
 use vpr_integration::{ProviderDescriptor, UsageEvidence};
 use vpr_owner_lab::{VerifiedProviderPricing, VerifiedProviderQuote, VisitorOwnerBinding};
 use vpr_policy::{representation_rights::RepresentationKind, tariffs::Currency};
@@ -28,6 +31,9 @@ struct Contract {
 #[derive(Debug)]
 pub(super) struct ServerPricing {
     contracts: Vec<Contract>,
+    owner_id: String,
+    persona_id: String,
+    persona_version: u64,
 }
 
 fn now() -> Result<u64, RuntimeDenyReason> {
@@ -54,7 +60,12 @@ impl ServerPricing {
         if contracts.is_empty() {
             return Err(RuntimeDenyReason::EgressDenied);
         }
-        Ok(Self { contracts })
+        Ok(Self {
+            contracts,
+            owner_id: owner.owner_id.clone(),
+            persona_id: owner.persona_id.clone(),
+            persona_version: owner.persona_version,
+        })
     }
 }
 
@@ -96,12 +107,10 @@ impl VerifiedProviderPricing for ServerPricing {
 
     fn confirmed_charge(
         &self,
-        _operation_id: &str,
-        _provider: &ProviderDescriptor,
-        _evidence: &UsageEvidence,
+        operation_id: &str,
+        provider: &ProviderDescriptor,
+        evidence: &UsageEvidence,
     ) -> Result<u64, RuntimeDenyReason> {
-        // Current UsageEvidence has no authenticated receipt identity or currency.
-        // Retain the reservation rather than treating an estimate as a receipt.
-        Err(RuntimeDenyReason::EgressDenied)
+        receipts::confirmed_charge(self, operation_id, provider, evidence)
     }
 }
