@@ -123,8 +123,9 @@ impl Rt1VisitorConversation {
         let fast_revoke = Arc::clone(&interrupt);
         let on_revoke = Arc::clone(&interrupt);
         let remote_stop = remote.clone();
-        let id = manager.open_with_fast_revoke(
+        let id = manager.open_with_accounting(
             visitor_token,
+            engine.has_provider_accounting(),
             move || fast_revoke.revoke_authority_only(),
             move || {
                 if let Some(remote) = &remote_stop {

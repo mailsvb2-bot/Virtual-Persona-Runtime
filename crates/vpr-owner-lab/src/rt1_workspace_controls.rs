@@ -69,6 +69,25 @@ impl Rt1WorkspaceService {
         Ok(lease)
     }
 
+    // A local visitor lease does not authorize external provider I/O.
+    // Only the canonical engine with accounting attached may use this path.
+    pub(crate) fn admit_accounted_local_egress<T>(
+        &self,
+        bearer_token: &str,
+        permit: &VisitorPermit,
+        register: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let record = required_persona()?;
+        let (workspace, persona_id, version) = published_visitor_workspace(&record, permit)?;
+        workspace.authorize_visitor(bearer_token, permit, persona_id, version, server_now_millis()?)?;
+        if workspace.session_budget.is_none() || workspace.representation_rights.is_empty() {
+            return Err("RT1_ACCOUNTING_CONTROLS_REQUIRED".into());
+        }
+        register()
+    }
+
     /// Persist an owner-selected ceiling in the canonical Persona transaction.
     /// Existing reservations cannot be discarded by changing the ceiling.
     ///

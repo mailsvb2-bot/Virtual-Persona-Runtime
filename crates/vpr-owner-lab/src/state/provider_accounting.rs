@@ -27,6 +27,10 @@ impl OwnerLabEngine {
         Ok(())
     }
 
+    pub(crate) fn has_provider_accounting(&self) -> bool {
+        self.provider_accounting.is_some()
+    }
+
     pub(super) fn bind_session_accounting(
         &self,
         session: &mut ActiveSession,
