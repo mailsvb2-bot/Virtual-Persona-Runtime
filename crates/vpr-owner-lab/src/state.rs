@@ -254,26 +254,6 @@ impl OwnerLabEngine {
         self.voice_playback.clone()
     }
 
-    /// Install the canonical accounting capability before session startup.
-    ///
-    /// # Errors
-    /// Rejects replacement or mutation of a live session.
-    pub fn bind_provider_accounting(
-        &mut self,
-        accounting: Arc<dyn vpr_runtime::ProviderAccounting>,
-    ) -> Result<(), LabError> {
-        if self.provider_accounting.is_some()
-            || self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.state() != RealtimeSessionState::Closed)
-        {
-            return Err(LabError::InvalidState);
-        }
-        self.provider_accounting = Some(accounting);
-        Ok(())
-    }
-
     /// Starts one owner-lab runtime session and opens the provider realtime-avatar session.
     /// # Errors
     /// Fails closed without both process-level egress enablement and explicit user consent.
@@ -353,11 +333,7 @@ impl OwnerLabEngine {
             self.persona_identity().id().clone(),
             SessionSecurityConfig::new(authority, None, true, ConsentState::Granted, false),
         );
-        if let Some(accounting) = &self.provider_accounting {
-            session
-                .bind_provider_accounting(Arc::clone(accounting))
-                .map_err(LabError::Runtime)?;
-        }
+        self.bind_session_accounting(&mut session)?;
         session.activate().map_err(LabError::Runtime)?;
         if mode != SessionMode::Avatar {
             self.session = Some(session);
@@ -595,6 +571,7 @@ const fn map_owner_context_error(error: OwnerContextError) -> LabError {
 pub mod browser_audio;
 mod client_control;
 mod persistence;
+mod provider_accounting;
 mod readiness;
 mod session_revocation;
 mod signaling;
