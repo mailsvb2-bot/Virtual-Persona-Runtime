@@ -116,17 +116,16 @@ impl LabVoicePlaybackRegistry {
     ///
     /// # Errors
     /// Rejects unknown or non-browser output.
-    pub fn acknowledge_browser_playback(
-        &self,
-        turn: u64,
-        output: u64,
-    ) -> Result<(), LabError> {
+    pub fn acknowledge_browser_playback(&self, turn: u64, output: u64) -> Result<(), LabError> {
         let pending = self.inner.lock();
         let entry = pending.get(&turn).ok_or(LabError::InvalidState)?;
         if !entry.browser_audio {
             return Err(LabError::InvalidState);
         }
-        let delivery = entry.deliveries.get(&output).ok_or(LabError::InvalidState)?;
+        let delivery = entry
+            .deliveries
+            .get(&output)
+            .ok_or(LabError::InvalidState)?;
         entry
             .turn
             .acknowledge_output_played(delivery)
