@@ -17,6 +17,28 @@
 - The normative `docs/CANON.md` and versioned ReleaseSpecs remain binding.
   Nothing in this file bypasses RT1's formal public-release gate.
 
+## Accepted owner voice fallback — PR #484 (2026-12-06)
+
+- CLOSED functional regression work: merged into main at `7046da50ea73b7b1ac41dcefd8daaa249bf467fd`.
+  Do not reimplement or reopen this work without a concrete regression on current main.
+- Real Windows acceptance at `c93b31556bb4ab35c00919be3587fa3c7dbb7d80`:
+  microphone -> Deepgram -> YandexGPT -> Piper -> browser PCM, owner confirmed audible
+  response; subsequent sanitized session evidence confirmed canonical playback, completed
+  request, no failure (STT 304 ms, LLM 569 ms, backend 1330 ms, playback complete 5357 ms).
+  D-ID was unavailable; independent owner voice mode worked. No A/V sync or commercial
+  qualification is asserted.
+- Deepgram HTTP 401 reproduced independently using `probe-stt`; a newly created active
+  key restored the handshake. Do not treat this historical credential failure as a new
+  microphone regression. Diagnose current credentials and code separately.
+- Preserve the canonical `SttPort` -> LLM -> TTS -> output delivery registry path, explicit
+  owner consent, strict evidence/visitor gates and actual per-segment playback receipts.
+  Regression lock: `browser_audio_uses_canonical_turn_without_avatar_creation`.
+  Run it before altering this path. Never mark staged or interrupted PCM as played.
+- Remaining distinct work: automatic speech endpointing, alternate STT, better TTS timing,
+  investigation of the non-reproduced Expressive teardown failure, and real A/V evidence.
+  Check current main and open PRs first; do not ask the owner to repeat the accepted
+  demonstration unless a changed candidate or concrete regression requires it.
+
 ## RT1 current priority: actual P0/P1 gaps only
 
 - The owner->visitor->conversation->STOP/owner-revoke LOCAL journey has
