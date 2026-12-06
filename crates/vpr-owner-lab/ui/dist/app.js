@@ -1390,6 +1390,11 @@ const dispatchBrowserAudio = async (audio) => {
             browserPlaybackSource = null;
             source.disconnect();
             voiceCommandScheduler.playbackDone();
+            const voice = activeVoiceEvidence;
+            if (voice && !voice.interrupted) {
+                voice.providerPlaybackDoneCount += 1;
+                await maybeFinalizeProviderPlayback(voice);
+            }
             updateControls();
         })().catch(async (error) => {
             if (generation !== voiceDeliveryGeneration)
@@ -1417,6 +1422,11 @@ const maybeFinalizeProviderPlayback = async (voice) => {
         || voice.providerPlaybackExpectedCount === 0
         || voice.providerPlaybackDoneCount !== voice.providerPlaybackExpectedCount
         || voiceCommandScheduler.hasPendingPlayback) {
+        return;
+    }
+    if (localVoiceSession) {
+        voice.providerPlaybackDone = true;
+        await postMediaEvidence("playback_completed", performance.now() - voice.startedAt, voice.requestSequence);
         return;
     }
     voice.providerPlaybackDone = true;
@@ -2278,6 +2288,9 @@ const finishMicrophoneTurn = async () => {
             if (deliveryGeneration !== voiceDeliveryGeneration)
                 return;
             if (segment.browser_audio) {
+                if (activeVoiceEvidence?.requestSequence === requestSequence) {
+                    activeVoiceEvidence.providerPlaybackExpectedCount += 1;
+                }
                 if (!localVoiceSession || segment.client_command)
                     throw new Error("INVALID_BROWSER_AUDIO_SCOPE");
                 const task = voiceCommandScheduler.dispatch({

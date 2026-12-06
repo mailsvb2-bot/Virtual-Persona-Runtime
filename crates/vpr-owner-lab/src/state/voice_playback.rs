@@ -9,6 +9,7 @@ use super::LabError;
 struct PendingVoicePlayback {
     turn: Arc<ActiveTurn>,
     deliveries: BTreeMap<u64, OutputDeliveryHandle>,
+    browser_audio: bool,
 }
 
 #[derive(Clone, Default)]
@@ -27,6 +28,16 @@ impl LabVoicePlaybackRegistry {
         turn: &Arc<ActiveTurn>,
         delivery: OutputDeliveryHandle,
     ) -> Result<u64, LabError> {
+        self.register_scoped_delivery(evidence_turn_sequence, turn, delivery, false)
+    }
+
+    pub(super) fn register_scoped_delivery(
+        &self,
+        evidence_turn_sequence: u64,
+        turn: &Arc<ActiveTurn>,
+        delivery: OutputDeliveryHandle,
+        browser_audio: bool,
+    ) -> Result<u64, LabError> {
         let sequence = delivery.sequence();
         let mut pending = self.inner.lock();
         // Validate before mutating. BTreeMap::insert replaces the old handle
@@ -34,6 +45,7 @@ impl LabVoicePlaybackRegistry {
         // canonical sent/played lifecycle after rejecting the registration.
         if let Some(entry) = pending.get_mut(&evidence_turn_sequence) {
             if entry.turn.snapshot().turn_id() != turn.snapshot().turn_id()
+                || entry.browser_audio != browser_audio
                 || entry.deliveries.contains_key(&sequence)
             {
                 return Err(LabError::InvalidState);
@@ -47,6 +59,7 @@ impl LabVoicePlaybackRegistry {
                 PendingVoicePlayback {
                     turn: Arc::clone(turn),
                     deliveries,
+                    browser_audio,
                 },
             );
         }
@@ -99,6 +112,27 @@ impl LabVoicePlaybackRegistry {
             .map_err(LabError::Runtime)
     }
 
+    /// Reconciles an ended event only for a browser-owned PCM segment.
+    ///
+    /// # Errors
+    /// Rejects unknown or non-browser output.
+    pub fn acknowledge_browser_playback(
+        &self,
+        turn: u64,
+        output: u64,
+    ) -> Result<(), LabError> {
+        let pending = self.inner.lock();
+        let entry = pending.get(&turn).ok_or(LabError::InvalidState)?;
+        if !entry.browser_audio {
+            return Err(LabError::InvalidState);
+        }
+        let delivery = entry.deliveries.get(&output).ok_or(LabError::InvalidState)?;
+        entry
+            .turn
+            .acknowledge_output_played(delivery)
+            .map_err(LabError::Runtime)
+    }
+
     /// Reconciles provider-confirmed completion of the whole browser-controlled playback queue.
     ///
     /// The first output sequence remains the immutable request binding used by sanitized evidence,
@@ -120,6 +154,20 @@ impl LabVoicePlaybackRegistry {
             .ok_or(LabError::InvalidState)?;
         if !entry.deliveries.contains_key(&first_output_sequence) || entry.deliveries.is_empty() {
             return Err(LabError::InvalidState);
+        }
+        if entry.browser_audio {
+            let segments = entry.turn.output_segments();
+            if entry.turn.state() != vpr_domain::TurnState::Completed
+                || !entry.deliveries.keys().all(|sequence| {
+                    segments.iter().any(|segment| {
+                        segment.id().get() == *sequence
+                            && segment.state() == vpr_domain::OutputDeliveryState::Played
+                    })
+                })
+            {
+                return Err(LabError::InvalidState);
+            }
+            return Ok(());
         }
         for delivery in entry.deliveries.values() {
             entry

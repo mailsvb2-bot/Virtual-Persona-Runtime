@@ -475,10 +475,11 @@ impl OwnerLabEngine {
                         }
                         avatar_millis =
                             avatar_millis.saturating_add(elapsed_millis(avatar_started));
-                        let output_sequence = self.voice_playback.register_delivery(
+                        let output_sequence = self.voice_playback.register_scoped_delivery(
                             evidence_turn_sequence,
                             turn,
                             delivery,
+                            browser_audio.is_some(),
                         )?;
                         emit_segment(LabVoiceSegment {
                             evidence_turn_sequence,

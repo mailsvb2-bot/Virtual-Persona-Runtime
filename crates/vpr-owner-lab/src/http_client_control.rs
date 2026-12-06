@@ -39,13 +39,16 @@ fn browser_playback_response(
     state: &AppState,
 ) -> Result<HttpResponse, HttpResponse> {
     let body = parse_json::<BrowserPlaybackBody>(request)?;
-    reject_if_session_ending(state)?;
-    if body.session == 0 || state.active_session_sequence.load(Ordering::Acquire) != body.session {
-        return Err(super::error_response(409, "INVALID_STATE_TRANSITION"));
-    }
+    let _session = begin_voice_terminal_replay(
+        &state.replay_source,
+        &state.active_session_sequence,
+        &state.session_end_requested,
+        body.session,
+    )
+    .ok_or_else(|| super::error_response(409, "INVALID_STATE_TRANSITION"))?;
     state
         .voice_playback
-        .acknowledge_voice_playback(body.turn, body.output)
+        .acknowledge_browser_playback(body.turn, body.output)
         .map(|()| super::json_response(200, &serde_json::json!({"ok": true})))
         .map_err(|error| super::lab_error_response(&error))
 }
