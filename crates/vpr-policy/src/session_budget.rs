@@ -1,0 +1,219 @@
+//! Integer-denominated budget reservations for the canonical session owner.
+//! Persist the ledger atomically before provider egress. Never infer charges.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reservation {
+    maximum: u64,
+    confirmed: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionBudget {
+    limit: u64,
+    #[serde(default)]
+    currency: Option<crate::tariffs::Currency>,
+    operations: BTreeMap<String, Reservation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetDenial {
+    InvalidOperation,
+    DuplicateOperation,
+    Exhausted,
+    UnknownReservation,
+    ConflictingReceipt,
+    AboveReservation,
+    InvalidLedger,
+    CurrencyMismatch,
+}
+
+impl SessionBudget {
+    #[must_use]
+    pub fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            currency: None,
+            operations: BTreeMap::new(),
+        }
+    }
+
+    /// Create an explicitly denominated ledger in millionths of a currency unit.
+    #[must_use]
+    pub fn new_denominated(limit: u64, currency: crate::tariffs::Currency) -> Self {
+        Self {
+            currency: Some(currency),
+            ..Self::new(limit)
+        }
+    }
+
+    #[must_use]
+    pub const fn currency(&self) -> Option<crate::tariffs::Currency> {
+        self.currency
+    }
+
+    /// Reject ambiguous legacy balances and mismatched currency.
+    /// # Errors
+    /// Denies a ledger without an explicit denomination or with another currency.
+    pub fn require_currency(&self, currency: crate::tariffs::Currency) -> Result<(), BudgetDenial> {
+        if self.currency == Some(currency) {
+            Ok(())
+        } else {
+            Err(BudgetDenial::CurrencyMismatch)
+        }
+    }
+
+    /// Change the spending ceiling without discarding reservations or receipts.
+    ///
+    /// # Errors
+    /// Denies a ceiling below existing confirmed or reserved usage.
+    pub fn set_limit(&mut self, limit: u64) -> Result<(), BudgetDenial> {
+        let used = self.limit - self.remaining()?;
+        if limit < used {
+            return Err(BudgetDenial::Exhausted);
+        }
+        self.limit = limit;
+        Ok(())
+    }
+
+    /// Unknown provider outcomes remain reserved at their full upper bound.
+    ///
+    /// # Errors
+    /// Denies corrupt or overflowing persisted accounting.
+    pub fn remaining(&self) -> Result<u64, BudgetDenial> {
+        let used = self.operations.values().try_fold(0_u64, |sum, entry| {
+            if entry.maximum == 0 || entry.confirmed.is_some_and(|v| v > entry.maximum) {
+                return Err(BudgetDenial::InvalidLedger);
+            }
+            sum.checked_add(entry.confirmed.unwrap_or(entry.maximum))
+                .ok_or(BudgetDenial::InvalidLedger)
+        })?;
+        self.limit
+            .checked_sub(used)
+            .ok_or(BudgetDenial::InvalidLedger)
+    }
+
+    /// Separate confirmed charges from still outstanding reservations.
+    ///
+    /// # Errors
+    /// Denies invalid persisted accounting.
+    pub fn usage(&self) -> Result<(u64, u64), BudgetDenial> {
+        self.remaining()?;
+        let mut spent = 0_u64;
+        let mut held = 0_u64;
+        for entry in self.operations.values() {
+            if let Some(amount) = entry.confirmed {
+                spent = spent
+                    .checked_add(amount)
+                    .ok_or(BudgetDenial::InvalidLedger)?;
+            } else {
+                held = held
+                    .checked_add(entry.maximum)
+                    .ok_or(BudgetDenial::InvalidLedger)?;
+            }
+        }
+        Ok((spent, held))
+    }
+
+    /// Reserve once; a repeated key never authorizes another external effect.
+    /// Caller must serialize and durably commit before dispatch.
+    ///
+    /// # Errors
+    /// Denies invalid identifiers, duplicates and insufficient funds.
+    pub fn reserve(&mut self, operation: &str, maximum: u64) -> Result<(), BudgetDenial> {
+        if operation.trim().is_empty() || maximum == 0 {
+            return Err(BudgetDenial::InvalidOperation);
+        }
+        if self.operations.contains_key(operation) {
+            return Err(BudgetDenial::DuplicateOperation);
+        }
+        if maximum > self.remaining()? {
+            return Err(BudgetDenial::Exhausted);
+        }
+        self.operations.insert(
+            operation.to_owned(),
+            Reservation {
+                maximum,
+                confirmed: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Verify that the exact operation still has an outstanding reservation.
+    ///
+    /// # Errors
+    /// Denies invalid ledgers, unknown operations and settled reservations.
+    pub fn require_outstanding(&self, operation: &str) -> Result<(), BudgetDenial> {
+        self.remaining()?;
+        let entry = self
+            .operations
+            .get(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if entry.confirmed.is_some() {
+            return Err(BudgetDenial::ConflictingReceipt);
+        }
+        Ok(())
+    }
+
+    /// Record an authenticated, final provider charge. Replaying the same
+    /// receipt is harmless. An unknown outcome must not call this method.
+    ///
+    /// # Errors
+    /// Denies missing reservations, conflicting or above-bound receipts.
+    pub fn settle(&mut self, operation: &str, amount: u64) -> Result<(), BudgetDenial> {
+        let entry = self
+            .operations
+            .get_mut(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if let Some(previous) = entry.confirmed {
+            return if previous == amount {
+                Ok(())
+            } else {
+                Err(BudgetDenial::ConflictingReceipt)
+            };
+        }
+        if amount > entry.maximum {
+            return Err(BudgetDenial::AboveReservation);
+        }
+        entry.confirmed = Some(amount);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unknown_outcomes_retain_funds_and_retries_never_dispatch_twice() {
+        let mut budget = SessionBudget::new(100);
+        assert_eq!(budget.reserve("a", 70), Ok(()));
+        assert_eq!(
+            budget.reserve("a", 70),
+            Err(BudgetDenial::DuplicateOperation)
+        );
+        assert_eq!(budget.reserve("b", 31), Err(BudgetDenial::Exhausted));
+        let raw = serde_json::to_string(&budget).unwrap();
+        let mut budget: SessionBudget = serde_json::from_str(&raw).unwrap();
+        assert_eq!(budget.remaining(), Ok(30));
+        assert_eq!(budget.usage(), Ok((0, 70)));
+        assert_eq!(budget.settle("a", 71), Err(BudgetDenial::AboveReservation));
+        assert_eq!(budget.require_outstanding("a"), Ok(()));
+        assert_eq!(budget.settle("a", 20), Ok(()));
+        assert_eq!(
+            budget.require_outstanding("a"),
+            Err(BudgetDenial::ConflictingReceipt)
+        );
+        assert_eq!(budget.settle("a", 20), Ok(()));
+        assert_eq!(
+            budget.settle("a", 21),
+            Err(BudgetDenial::ConflictingReceipt)
+        );
+        assert_eq!(budget.reserve("b", 80), Ok(()));
+        assert_eq!(budget.remaining(), Ok(0));
+        assert_eq!(budget.usage(), Ok((20, 80)));
+    }
+}

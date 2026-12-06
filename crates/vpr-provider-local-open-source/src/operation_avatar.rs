@@ -26,6 +26,7 @@ fn denied() -> ProviderError {
 /// `OwnerLabEngine`. CREATE is non-retryable; only the worker ledger owns STOP.
 type CreatedSessionObserver = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 type RemoteStopObserver = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+type RemoteAnswerObserver = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 pub struct OperationWorkerAvatar {
     client: RemoteOperationClient,
@@ -35,6 +36,7 @@ pub struct OperationWorkerAvatar {
     created_session: Mutex<Option<String>>,
     created_session_observer: Option<CreatedSessionObserver>,
     remote_stop_observer: Option<RemoteStopObserver>,
+    remote_answer_observer: Option<RemoteAnswerObserver>,
 }
 
 impl OperationWorkerAvatar {
@@ -94,7 +96,18 @@ impl OperationWorkerAvatar {
             created_session: Mutex::new(None),
             created_session_observer,
             remote_stop_observer,
+            remote_answer_observer: None,
         })
+    }
+
+    /// Route canonical signaling through the already registered STOP owner.
+    #[must_use]
+    pub fn with_remote_answer(
+        mut self,
+        answer: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.remote_answer_observer = Some(Arc::new(answer));
+        self
     }
 
     fn validate_session(&self, session: &RealtimeAvatarSession) -> Result<(), ProviderError> {
@@ -228,7 +241,11 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         if cancellation.is_cancelled() || answer.kind != "answer" {
             return Err(denied());
         }
-        self.client.answer(&self.operation_id, &answer.sdp)?;
+        if let Some(observer) = &self.remote_answer_observer {
+            observer(&answer.sdp).map_err(|_| denied())?;
+        } else {
+            self.client.answer(&self.operation_id, &answer.sdp)?;
+        }
         if cancellation.is_cancelled() {
             return Err(denied()); // owner revocation drives confirmed STOP
         }

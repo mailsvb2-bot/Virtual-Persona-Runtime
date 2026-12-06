@@ -1,5 +1,8 @@
 pub mod publication_access;
 pub mod publication_lifecycle;
+pub mod representation_rights;
+pub mod session_budget;
+pub mod tariffs;
 
 use std::collections::BTreeSet;
 use vpr_domain::{AuthorizationEpoch, AuthorizationEpochExhausted};

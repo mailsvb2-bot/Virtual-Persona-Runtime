@@ -44,6 +44,24 @@ impl Rt1OwnerController {
         }
     }
 
+    /// Bind trusted pricing to the existing owner workspace before visitor startup.
+    ///
+    /// # Errors
+    /// Denies invalid visitor authority or an engine that already started.
+    pub fn bind_visitor_accounting(
+        &self,
+        engine: &mut crate::OwnerLabEngine,
+        visitor_token: &str,
+        pricing: Arc<dyn crate::VerifiedProviderPricing>,
+    ) -> Result<(), String> {
+        let accounting = self
+            .workspace
+            .provider_accounting(visitor_token.to_owned(), pricing)?;
+        engine
+            .bind_provider_accounting(accounting)
+            .map_err(|error| error.code().to_owned())
+    }
+
     /// Read the reviewed Persona identity from the SAME durable workspace
     /// used to admit and revoke visitor sessions.
     ///
@@ -182,6 +200,41 @@ impl Rt1OwnerController {
     /// Denies invalid owner credentials or missing workspace.
     pub fn status(&self, owner_token: &str) -> Result<WorkspaceStatus, String> {
         self.workspace.owner_status(owner_token)
+    }
+
+    /// Persist the authenticated owner's spending ceiling.
+    ///
+    /// # Errors
+    /// Denies stale Persona, invalid owner or insufficient ceiling.
+    pub fn set_budget_limit(
+        &self,
+        owner_token: &str,
+        expected_persona_version: u64,
+        limit: u64,
+        currency: vpr_policy::tariffs::Currency,
+    ) -> Result<(), String> {
+        self.workspace
+            .set_budget_limit(owner_token, expected_persona_version, limit, currency)
+    }
+
+    /// Withdraw representation rights and stop affected visitor transports.
+    ///
+    /// # Errors
+    /// Denies stale Persona, invalid owner or unknown representation.
+    pub fn revoke_representation(
+        &self,
+        owner_token: &str,
+        expected_persona_version: u64,
+        representation_id: &str,
+    ) -> Result<(), String> {
+        let pending = self.workspace.revoke_representation(
+            owner_token,
+            expected_persona_version,
+            representation_id,
+            &self.visitors,
+        )?;
+        pending.revoke();
+        Ok(())
     }
 
     /// The caller supplies a server-owned readiness verifier. No browser boolean

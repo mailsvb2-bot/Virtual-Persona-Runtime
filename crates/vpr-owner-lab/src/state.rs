@@ -169,6 +169,7 @@ pub struct OwnerLabEngine {
     tts_fallback: Option<Box<dyn TtsPort>>,
     tts_fallback_name: Option<String>,
     session: Option<ActiveSession>,
+    provider_accounting: Option<Arc<dyn vpr_runtime::ProviderAccounting>>,
     avatar: Option<RealtimeAvatarHandle>,
     session_audience: Option<LabSessionAudience>,
     session_counter: u64,
@@ -202,6 +203,7 @@ impl OwnerLabEngine {
             tts_fallback: None,
             tts_fallback_name: None,
             session: None,
+            provider_accounting: None,
             avatar: None,
             session_audience: None,
             session_counter: 0,
@@ -250,6 +252,26 @@ impl OwnerLabEngine {
     #[must_use]
     pub fn voice_playback_registry(&self) -> LabVoicePlaybackRegistry {
         self.voice_playback.clone()
+    }
+
+    /// Install the canonical accounting capability before session startup.
+    ///
+    /// # Errors
+    /// Rejects replacement or mutation of a live session.
+    pub fn bind_provider_accounting(
+        &mut self,
+        accounting: Arc<dyn vpr_runtime::ProviderAccounting>,
+    ) -> Result<(), LabError> {
+        if self.provider_accounting.is_some()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.state() != RealtimeSessionState::Closed)
+        {
+            return Err(LabError::InvalidState);
+        }
+        self.provider_accounting = Some(accounting);
+        Ok(())
     }
 
     /// Starts one owner-lab runtime session and opens the provider realtime-avatar session.
@@ -331,6 +353,11 @@ impl OwnerLabEngine {
             self.persona_identity().id().clone(),
             SessionSecurityConfig::new(authority, None, true, ConsentState::Granted, false),
         );
+        if let Some(accounting) = &self.provider_accounting {
+            session
+                .bind_provider_accounting(Arc::clone(accounting))
+                .map_err(LabError::Runtime)?;
+        }
         session.activate().map_err(LabError::Runtime)?;
         if mode != SessionMode::Avatar {
             self.session = Some(session);
@@ -406,6 +433,14 @@ impl OwnerLabEngine {
     /// # Errors
     /// Returns a stable reason and never marks provider cleanup complete unless confirmed.
     pub fn close(&mut self) -> Result<(), LabError> {
+        // Withdraw local authority before attempting fallible remote cleanup.
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.state() == RealtimeSessionState::Active)
+        {
+            self.revoke_authority()?;
+        }
         self.cancel_avatar_preparation();
         self.close_avatar_resource()?;
         let session = self.session.as_mut().ok_or(LabError::InvalidState)?;

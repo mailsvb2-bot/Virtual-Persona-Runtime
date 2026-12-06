@@ -385,6 +385,28 @@ pub trait RealtimeAvatarPort: Send + Sync {
     /// # Errors
     /// Returns a typed provider failure when close cannot be confirmed.
     fn close_session(&self, session: &RealtimeAvatarSession) -> Result<(), ProviderError>;
+
+    /// Whether this adapter enforces a finite, prequoted total session cost
+    /// and can return authenticated final usage after confirmed remote close.
+    /// Legacy adapters are deliberately not eligible for accounted sessions.
+    fn supports_accounted_session(&self) -> bool {
+        false
+    }
+
+    /// Retrieve final billing evidence for this exact closed provider session.
+    /// Must be safe to retry and must not create another remote resource.
+    ///
+    /// # Errors
+    /// Returns unavailable until authenticated final usage is available.
+    fn closed_session_usage(
+        &self,
+        _session: &RealtimeAvatarSession,
+    ) -> Result<crate::UsageEvidence, ProviderError> {
+        Err(ProviderError {
+            kind: ProviderErrorKind::Unavailable,
+            retryable: false,
+        })
+    }
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ name: RT1 local sender lifecycle and real RTP
 on:
   pull_request:
     paths:
+      - 'scripts/rt1-rtp-ci-requirements.txt'
       - 'scripts/rt1_aiortc_backend.py'
       - 'scripts/rt1_musetalk_renderer.py'
       - 'scripts/rt1_musetalk_offline_preflight.py'
@@ -43,7 +44,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install actual WebRTC transport
-        run: python -m pip install 'aiortc>=1.10,<2' 'numpy>=1.26,<3'
+        run: python -m pip install -r scripts/rt1-rtp-ci-requirements.txt
       - name: Hardware acceptance runner is syntactically valid and fails closed without GPU setup
         shell: bash
         run: |

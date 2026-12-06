@@ -205,9 +205,22 @@ class Rt1TextEgressFenceTests(unittest.TestCase):
         self.assertIn("fs2::FileExt::try_lock_exclusive(&file)", fence)
         self.assertIn("let local = mutex.lock();", fence)
         self.assertIn("pub(crate) fn admit_visitor_provider_egress", workspace)
-        admission = workspace.split("pub(crate) fn admit_visitor_provider_egress", 1)[1].split(
+        entry = workspace.split("pub(crate) fn admit_visitor_provider_egress", 1)[1].split(
             "/// Invalidate all pre-crash", 1
         )[0]
+        self.assertIn("self.admit_scoped_provider_egress(bearer_token, permit, None, register)", entry)
+        controls = (OWNER / "rt1_workspace_controls.rs").read_text(encoding="utf-8")
+        admission = controls.split("pub(crate) fn admit_scoped_provider_egress", 1)[1].split(
+            "/// Persist an owner-selected ceiling", 1
+        )[0]
+        self.assertLess(admission.index("workspace.authorize_visitor("),
+                        admission.index("require_verified_provider_scope("))
+        self.assertLess(admission.index("require_verified_provider_scope("),
+                        admission.index("let lease = register()?;"))
+        self.assertLess(admission.index("let lease = register()?;"),
+                        admission.index("commit_current_record(&record)?;"))
+        self.assertLess(admission.index("commit_current_record(&record)?;"),
+                        admission.index("Ok(lease)"))
         self.assertIn("let _transaction = persona_transaction::begin_workspace(self.transaction)?;", admission)
         self.assertIn("workspace.authorize_visitor(", admission)
         self.assertIn("register()", admission)

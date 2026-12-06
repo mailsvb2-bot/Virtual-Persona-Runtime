@@ -131,6 +131,23 @@ def provision_voice(data_dir: Path, voice: str = DEFAULT_VOICE) -> Path:
     return model
 
 
+def install_pinned_package(python: Path, package: str) -> None:
+    """Retry a failed wheel transfer, without bypassing installation verification."""
+    command = [
+        str(python), "-m", "pip", "install", "--disable-pip-version-check",
+        "--only-binary=:all:", "--timeout", "60", "--retries", "5", package,
+    ]
+    for attempt in range(3):
+        try:
+            subprocess.run(command, check=True, timeout=600)
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if attempt == 2:
+                raise
+            print(f"Pinned package installation retry {attempt + 1}/2: {package}",
+                  file=sys.stderr)
+
+
 def provision_runtime(data_dir: Path) -> Path:
     """Keep the optional GPL engine isolated from the existing Echo worker."""
     venv = data_dir / "venv"
@@ -143,10 +160,7 @@ def provision_runtime(data_dir: Path) -> Path:
         check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     ).returncode == 0
     if not installed:
-        subprocess.run([
-            str(python), "-m", "pip", "install", "--disable-pip-version-check",
-            "--only-binary=:all:", "piper-tts==" + PIPER_VERSION,
-        ], check=True)
+        install_pinned_package(python, "piper-tts==" + PIPER_VERSION)
         subprocess.run([
             str(python), "-c",
             "import importlib.metadata as m; import piper; "
@@ -165,10 +179,7 @@ def provision_runtime(data_dir: Path) -> Path:
         check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     ).returncode == 0
     if not echo_ready:
-        subprocess.run([
-            str(python), "-m", "pip", "install", "--disable-pip-version-check",
-            "--only-binary=:all:", "livekit==" + ECHO_LIVEKIT_VERSION,
-        ], check=True)
+        install_pinned_package(python, "livekit==" + ECHO_LIVEKIT_VERSION)
         subprocess.run([str(python), "-c", echo_probe], check=True)
     return python
 
@@ -192,6 +203,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         print(f"Piper preparation failed: {error}", file=sys.stderr)
         raise SystemExit(1)

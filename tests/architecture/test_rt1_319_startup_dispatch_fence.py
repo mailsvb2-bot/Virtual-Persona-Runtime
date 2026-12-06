@@ -71,6 +71,10 @@ class Rt1StartupDispatchFenceTests(unittest.TestCase):
                         diagnostic.index("register_cleanup(Arc::clone(&remote))"))
         self.assertLess(diagnostic.index("register_cleanup(Arc::clone(&remote))"),
                         diagnostic.index(".create(&operation_id, 1)"))
+        self.assertLess(diagnostic.index("register_cleanup(Arc::clone(&remote))"),
+                        diagnostic.index("manager.begin_provider_egress(&id)?"))
+        self.assertLess(diagnostic.index("manager.begin_provider_egress(&id)?"),
+                        diagnostic.index(".create(&operation_id, 1)"))
         self.assertLess(diagnostic.index(".create(&operation_id, 1)"),
                         diagnostic.index("remote.record_created_session(&session_id)?"))
         self.assertLess(diagnostic.index("remote.record_created_session(&session_id)?"),
