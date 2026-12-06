@@ -380,6 +380,7 @@ fn owner_a_pause_never_revokes_owner_b_session_even_during_republish() {
         let session = Arc::new(ManagedVisitor {
             owner_id: authority.owner_id().to_owned(),
             authority,
+            accounted_engine: false,
             revoked: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             fast_revoke: Arc::new(|| {}),
@@ -412,6 +413,7 @@ fn owner_a_pause_never_revokes_owner_b_session_even_during_republish() {
         Arc::new(ManagedVisitor {
             owner_id: authority.owner_id().to_owned(),
             authority,
+            accounted_engine: false,
             revoked: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             fast_revoke: Arc::new(|| {}),
