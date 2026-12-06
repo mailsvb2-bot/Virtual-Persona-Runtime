@@ -226,7 +226,18 @@ class Rt1TextEgressFenceTests(unittest.TestCase):
         self.assertIn("register()", admission)
         self.assertNotIn(".text_turn(", admission)
         self.assertNotIn(".voice_turn(", admission)
-        self.assertIn(".admit_provider_egress(|| session.egress.admit(&session.revoked))", manager)
+        self.assertIn("let register = || session.egress.admit(&session.revoked);", manager)
+        self.assertIn("if session.accounted_engine {", manager)
+        self.assertIn("session.authority.admit_accounted_local_egress(register)", manager)
+        self.assertIn("session.authority.admit_provider_egress(register)", manager)
+        local = controls.split("pub(crate) fn admit_accounted_local_egress", 1)[1].split(
+            "/// Persist an owner-selected ceiling", 1
+        )[0]
+        self.assertIn("persona_transaction::begin_workspace(self.transaction)?", local)
+        self.assertLess(local.index("workspace.authorize_visitor("), local.index("register()"))
+        self.assertLess(local.index("workspace.session_budget.is_none()"), local.index("register()"))
+        self.assertLess(local.index("workspace.representation_rights.is_empty()"), local.index("register()"))
+        self.assertRegex(session, r"self\.workspace\s*\.admit_accounted_local_egress\(")
         self.assertRegex(session, r"self\.workspace\s*\.admit_visitor_provider_egress\(")
 
     def test_lease_tracks_inflight_until_completion_not_remote_stop(self):
