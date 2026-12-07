@@ -40,9 +40,19 @@ impl Rt1HttpState {
             .filter(|(_, remote)| remote.is_revoked())
             .map(|(id, remote)| (id.clone(), Arc::clone(remote)))
             .collect();
+        // Fence every expired visitor before any potentially slow remote STOP.
+        // Reuse the canonical undelivered-response revoke path: it cancels
+        // local provider permits and TCP delivery without claiming STOP.
+        for (id, _) in &pending {
+            let conversation = self.conversations.lock().get(id).cloned();
+            if let Some(conversation) = conversation {
+                conversation.revoke_undelivered_start();
+            }
+        }
         for (id, remote) in pending {
             if remote.is_stop_confirmed() || remote.revoke_confirmed().is_ok() {
-                // Expiry must also close local authority and accounting.
+                // Confirmed STOP permits local accounting cleanup; unknown
+                // outcomes keep the existing retry handle and budget reserve.
                 let conversation = self.conversations.lock().get(&id).cloned();
                 if let Some(conversation) = conversation {
                     let stop = conversation.close();
