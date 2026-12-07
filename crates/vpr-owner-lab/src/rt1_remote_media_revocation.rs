@@ -251,6 +251,16 @@ impl Rt1RemoteMediaRevocation {
         self.revoked.load(Ordering::Acquire)
     }
 
+    /// Exact dual-track STOP evidence from the existing revocation owner.
+    #[must_use]
+    pub fn confirms_stopped_session(&self, session_id: &str) -> bool {
+        let _identity = self.identity_gate.lock();
+        self.confirmed.load(Ordering::Acquire)
+            && !self.identity_conflict.load(Ordering::Acquire)
+            && self.confirmed_session_id.lock().as_deref() == Some(session_id)
+            && self.created_session_id.lock().as_deref() == Some(session_id)
+    }
+
     #[must_use]
     pub fn is_stop_confirmed(&self) -> bool {
         self.confirmed.load(Ordering::Acquire)
