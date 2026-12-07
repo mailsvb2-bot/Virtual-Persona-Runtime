@@ -212,6 +212,20 @@ fn bind_required_accounting(
     Ok(())
 }
 
+// Financial correlation is independent of the browser bearer identity.
+fn worker_operation_identity(token: &str, session_id: &str) -> Result<String, HttpResponse> {
+    let accounted = Rt1OwnerController::new()
+        .visitor_requires_accounting(token)
+        .map_err(|_| error_response(409, "RT1_VISITOR_ACCESS_DENIED"))?;
+    if !accounted {
+        return Ok(session_id.to_owned());
+    }
+    let mut nonce = [0_u8; 16];
+    getrandom::fill(&mut nonce)
+        .map_err(|_| error_response(503, "RT1_SESSION_ENTROPY_UNAVAILABLE"))?;
+    Ok(format!("{:032x}", u128::from_be_bytes(nonce)))
+}
+
 pub(super) fn visitor_start(
     request: &mut tiny_http::Request,
     state: &AppState,
@@ -222,18 +236,7 @@ pub(super) fn visitor_start(
     }
     let (manager, owner, scoped) = admitted_visitor_manager(&body.visitor_token)?;
     let (session_id, _reservation) = reserve_session_identity(state)?;
-    let accounted = Rt1OwnerController::new()
-        .visitor_requires_accounting(&body.visitor_token)
-        .map_err(|_| error_response(409, "RT1_VISITOR_ACCESS_DENIED"))?;
-    // Separate financial correlation from the browser's bearer session id.
-    let worker_operation_id = if accounted {
-        let mut nonce = [0_u8; 16];
-        getrandom::fill(&mut nonce)
-            .map_err(|_| error_response(503, "RT1_SESSION_ENTROPY_UNAVAILABLE"))?;
-        format!("{:032x}", u128::from_be_bytes(nonce))
-    } else {
-        session_id.clone()
-    };
+    let worker_operation_id = worker_operation_identity(&body.visitor_token, &session_id)?;
     let (providers, worker) =
         selected_provider_bundle(&worker_operation_id, &owner, scoped.as_ref())?;
     let mut engine = super::super::engine_bootstrap::assemble(providers, true)

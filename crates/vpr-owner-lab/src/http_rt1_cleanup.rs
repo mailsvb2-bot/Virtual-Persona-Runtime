@@ -44,17 +44,24 @@ impl Rt1HttpState {
             if remote.is_stop_confirmed() || remote.revoke_confirmed().is_ok() {
                 // Expiry must also close local authority and accounting.
                 let conversation = self.conversations.lock().get(&id).cloned();
-                if let Some(conversation) = conversation
-                    && super::finalize_registered_stop(
+                if let Some(conversation) = conversation {
+                    let stop = conversation.close();
+                    if stop.is_ok() && conversation.remote_media_stop_confirmed() {
+                        // Publish the terminal receipt BEFORE removing the live
+                        // registration so a racing browser status/close can retry.
+                        self.remember_completed_stop(&id);
+                    }
+                    if super::finalize_registered_stop(
                         &self.conversations,
                         &id,
                         &conversation,
-                        conversation.close(),
+                        stop,
                         conversation.has_remote_video_stop_receipt_path(),
                     )
                     .is_err()
-                {
-                    continue;
+                    {
+                        continue;
+                    }
                 }
                 let mut registry = self.remote_cleanup.lock();
                 if registry
