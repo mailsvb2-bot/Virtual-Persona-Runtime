@@ -1,11 +1,11 @@
-//! Private ComfyUI H3 adapter. Only operator-approved API graphs are accepted.
+//! Private `ComfyUI` H3 adapter. Only operator-approved API graphs are accepted.
 use std::time::{Duration, Instant};
 
 use reqwest::{Url, blocking::Client};
 use serde_json::{Value, json};
 use vpr_integration::{
     CancellationProbe, MAX_NATIVE_CLIP_BYTES, NativeClip, NativeClipPort, ProviderDescriptor,
-    ProviderError, ProviderErrorKind, UsageEvidence, read_bounded_provider_body,
+    ProviderError, ProviderErrorKind, UsageEvidence, build_direct_provider_http_client, read_bounded_provider_body,
 };
 
 const MAX_JSON: usize = 2 * 1024 * 1024;
@@ -54,11 +54,7 @@ impl H3Clip {
         {
             return Err(invalid());
         }
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(2))
-            .build()
+        let client = build_direct_provider_http_client(Duration::from_secs(2))
             .map_err(|_| unavailable())?;
         Ok(Self {
             client,
@@ -76,7 +72,6 @@ impl H3Clip {
     }
 
     fn request_json(
-        &self,
         request: reqwest::blocking::RequestBuilder,
         cancellation: &dyn CancellationProbe,
     ) -> Result<Value, ProviderError> {
@@ -99,7 +94,7 @@ impl H3Clip {
         let prefix = format!("vpr-h3-{}", self.job_id);
         graph[&self.prompt_node]["inputs"]["value"] = json!(prompt);
         graph[&self.output_node]["inputs"]["filename_prefix"] = json!(prefix);
-        let accepted = self.request_json(
+        let accepted = Self::request_json(
             self.client.post(self.url("prompt")?).json(&json!({
                 "prompt": graph,
                 "prompt_id": self.job_id,
@@ -118,7 +113,7 @@ impl H3Clip {
                     retryable: false,
                 });
             }
-            let history = self.request_json(
+            let history = Self::request_json(
                 self.client.get(self.url(&format!("history/{}", self.job_id))?),
                 cancellation,
             )?;
@@ -151,7 +146,9 @@ impl H3Clip {
         let file = &files[0];
         let filename = file["filename"].as_str().ok_or_else(invalid)?;
         if !filename.starts_with(prefix)
-            || !filename.ends_with(".mp4")
+            || !std::path::Path::new(filename)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
             || !filename.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
             })

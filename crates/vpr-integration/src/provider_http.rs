@@ -21,10 +21,20 @@ pub const MAX_PROVIDER_STREAM_LINE_BYTES: usize = 256 * 1024;
 /// # Errors
 /// Returns reqwest's client-construction error.
 pub fn build_provider_http_client(timeout: Duration) -> Result<Client, reqwest::Error> {
+    provider_http_builder(timeout).build()
+}
+
+/// Construct a direct local provider transport without inherited proxy settings.
+/// # Errors
+/// Returns the canonical client-construction error.
+pub fn build_direct_provider_http_client(timeout: Duration) -> Result<Client, reqwest::Error> {
+    provider_http_builder(timeout).no_proxy().build()
+}
+
+fn provider_http_builder(timeout: Duration) -> reqwest::blocking::ClientBuilder {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
-        .build()
 }
 
 /// The async counterpart uses exactly the same endpoint/redirect/timeout policy.

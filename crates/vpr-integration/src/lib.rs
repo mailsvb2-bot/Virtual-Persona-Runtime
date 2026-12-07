@@ -7,7 +7,8 @@ mod transport;
 
 pub use provider_http::{
     BoundedProviderLineReader, MAX_PROVIDER_BINARY_BODY_BYTES, MAX_PROVIDER_JSON_BODY_BYTES,
-    MAX_PROVIDER_STREAM_LINE_BYTES, build_provider_async_http_client, build_provider_http_client,
+    MAX_PROVIDER_STREAM_LINE_BYTES, build_direct_provider_http_client,
+    build_provider_async_http_client, build_provider_http_client,
     read_bounded_provider_body, read_bounded_provider_stream,
 };
 
