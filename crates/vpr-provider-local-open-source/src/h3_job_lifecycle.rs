@@ -63,10 +63,7 @@ impl H3Clip {
                     return Err(unavailable());
                 }
                 let id = std::str::from_utf8(&raw).map_err(|_| unavailable())?;
-                if !valid_job_id(id)
-                    || !self.job_is_terminal(id)
-                    || !self.queue_excludes_job(id)
-                {
+                if !valid_job_id(id) || !self.job_is_terminal(id) || !self.queue_excludes_job(id) {
                     return Err(unavailable());
                 }
                 // Do not recover merely from an empty queue: submission could
