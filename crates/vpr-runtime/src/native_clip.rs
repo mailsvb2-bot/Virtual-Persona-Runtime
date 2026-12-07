@@ -10,16 +10,31 @@ impl ActiveTurn {
         &self,
         provider: &dyn NativeClipPort,
         prompt: &str,
+        accounting: &dyn crate::ProviderAccounting,
     ) -> Result<NativeClip, ProviderExecutionError> {
         if prompt.trim().is_empty() || prompt.chars().count() > 2_000 {
             return Err(RuntimeDenyReason::EgressDenied.into());
         }
-        let permit =
-            self.issue_provider_operation(ProviderOperation::Avatar, &provider.descriptor())?;
-        let clip = permit.dispatch_accounted(
-            |cancellation| provider.generate(prompt, cancellation),
-            |clip| &clip.usage,
+        let permit = self.issue_provider_operation_with_accounting(
+            ProviderOperation::Avatar,
+            &provider.descriptor(),
+            Some(accounting),
         )?;
+        let clip = permit.dispatch(|cancellation| {
+            let clip = provider.generate(prompt, cancellation)?;
+            // Native generation returns success only after exact worker
+            // quiescence. Persist closure before independent receipt lookup.
+            let reservation = permit.reservation.as_ref().ok_or(vpr_integration::ProviderError {
+                kind: vpr_integration::ProviderErrorKind::PolicyDenied,
+                retryable: false,
+            })?;
+            reservation.confirm_avatar_stop().map_err(|_| vpr_integration::ProviderError {
+                kind: vpr_integration::ProviderErrorKind::PolicyDenied,
+                retryable: false,
+            })?;
+            Ok(clip)
+        })?;
+        permit.settle(&clip.usage)?;
         if !has_native_av_tracks(&clip.mp4) {
             return Err(RuntimeDenyReason::EgressDenied.into());
         }

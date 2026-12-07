@@ -12,6 +12,7 @@ impl OwnerLabEngine {
         persona_id: &str,
         persona_version: u64,
         prompt: &str,
+        accounting: &dyn vpr_runtime::ProviderAccounting,
         register_interrupt: impl FnOnce(TurnInterruptHandle),
     ) -> Result<NativeClip, LabError> {
         if self.session_audience != Some(LabSessionAudience::Owner)
@@ -23,7 +24,7 @@ impl OwnerLabEngine {
         let turn = self.new_turn()?;
         register_interrupt(turn.interrupt_handle());
         let clip = turn
-            .execute_native_clip(provider, prompt)
+            .execute_native_clip(provider, prompt, accounting)
             .map_err(map_provider_execution)?;
         turn.begin_output().map_err(LabError::Runtime)?;
         turn.complete().map_err(LabError::Runtime)?;

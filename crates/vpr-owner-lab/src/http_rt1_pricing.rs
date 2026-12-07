@@ -56,7 +56,7 @@ struct AvatarTariff {
 }
 
 #[derive(Debug)]
-pub(super) struct ServerPricing {
+pub(crate) struct ServerPricing {
     contracts: Vec<Contract>,
     owner_id: String,
     persona_id: String,
@@ -72,7 +72,7 @@ fn now() -> Result<u64, RuntimeDenyReason> {
 }
 
 impl ServerPricing {
-    pub(super) fn load(
+    pub(crate) fn load(
         owner: &VisitorOwnerBinding,
         worker_operation_id: &str,
     ) -> Result<Self, RuntimeDenyReason> {

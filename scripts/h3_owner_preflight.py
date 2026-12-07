@@ -90,6 +90,7 @@ def qualify(args):
             "workflow_path": str(pathlib.Path(args.workflow).resolve()),
             "workflow_sha256": hashlib.sha256(raw).hexdigest(),
             "job_journal_path": str(pathlib.Path(args.job_journal).resolve()),
+            "output_directory": str(pathlib.Path(args.output_directory).resolve()),
         },
     }
 
@@ -99,6 +100,7 @@ def main():
     parser.add_argument("--endpoint", default="http://127.0.0.1:8188/")
     parser.add_argument("--workflow", required=True)
     parser.add_argument("--job-journal", required=True)
+    parser.add_argument("--output-directory", required=True)
     parser.add_argument("--persona-id", required=True)
     parser.add_argument("--persona-version", required=True, type=int)
     parser.add_argument("--representation", required=True)

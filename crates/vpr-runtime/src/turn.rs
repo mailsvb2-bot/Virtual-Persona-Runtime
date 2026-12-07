@@ -290,12 +290,28 @@ impl ActiveTurn {
         operation: ProviderOperation,
         provider: &vpr_integration::ProviderDescriptor,
     ) -> Result<ProviderExecutionPermit, RuntimeDenyReason> {
+        self.issue_provider_operation_with_accounting(operation, provider, None)
+    }
+
+    pub(crate) fn issue_provider_operation_with_accounting(
+        &self,
+        operation: ProviderOperation,
+        provider: &vpr_integration::ProviderDescriptor,
+        scoped: Option<&dyn crate::ProviderAccounting>,
+    ) -> Result<ProviderExecutionPermit, RuntimeDenyReason> {
+        if scoped.is_some() && self.gate.has_accounting() {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
         let required_scope = operation.required_scope();
         let mut permit = self.issue_provider_permit(&required_scope, operation.data_class())?;
         if permit.cancellation.is_cancelled() {
             return Err(RuntimeDenyReason::TurnCancelled);
         }
-        permit.reservation = self.gate.reserve_provider(operation, provider)?;
+        permit.reservation = if let Some(accounting) = scoped {
+            Some(accounting.reserve(operation, provider)?)
+        } else {
+            self.gate.reserve_provider(operation, provider)?
+        };
         permit.cancellation.bind_accounting_operation(
             permit
                 .reservation

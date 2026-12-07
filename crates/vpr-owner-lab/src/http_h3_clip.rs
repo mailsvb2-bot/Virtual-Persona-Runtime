@@ -19,6 +19,7 @@ struct Binding {
     workflow_path: String,
     workflow_sha256: String,
     job_journal_path: std::path::PathBuf,
+    output_directory: std::path::PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +61,7 @@ fn new_job_id() -> Result<String, HttpResponse> {
     ))
 }
 
-fn provider(config: &Binding) -> Result<H3Clip, HttpResponse> {
+fn provider(config: &Binding, job_id: String) -> Result<H3Clip, HttpResponse> {
     let unavailable = || error_response(503, "H3_WORKFLOW_UNAVAILABLE");
     let file = std::fs::File::open(&config.workflow_path).map_err(|_| unavailable())?;
     let mut bytes = Vec::new();
@@ -83,8 +84,9 @@ fn provider(config: &Binding) -> Result<H3Clip, HttpResponse> {
         &config.endpoint,
         graph,
         config.representation.clone(),
-        new_job_id()?,
+        job_id,
         config.job_journal_path.clone(),
+        config.output_directory.clone(),
     )
     .map_err(|_| unavailable())
 }
@@ -114,12 +116,28 @@ pub(super) fn preview(
     http_evidence::require_voice_session_sequence(state, sequence)?;
     let config =
         binding(&engine).ok_or_else(|| error_response(403, "H3_OWNER_BINDING_REQUIRED"))?;
-    let provider = provider(&config)?;
+    let job_id = new_job_id()?;
+    let operation = job_id.replace('-', "");
+    // Operator-only scoped credential; never accepted from the browser.
+    let bearer = std::env::var("VPR_H3_ACCOUNTING_VISITOR_TOKEN")
+        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
+    let workspace = std::sync::Arc::new(vpr_owner_lab::Rt1WorkspaceService::new());
+    let owner = workspace.owner_binding_for_visitor(&bearer)
+        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
+    if owner.persona_id != config.persona_id || owner.persona_version != config.persona_version {
+        return Err(error_response(403, "H3_ACCOUNTING_IDENTITY_MISMATCH"));
+    }
+    let pricing = super::http_rt1::start::pricing::ServerPricing::load(&owner, &operation)
+        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
+    let accounting = workspace.provider_accounting(bearer, std::sync::Arc::new(pricing))
+        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
+    let provider = provider(&config, job_id)?;
     let generated = engine.native_clip_preview(
         &provider,
         &config.persona_id,
         config.persona_version,
         &body.prompt,
+        accounting.as_ref(),
         |handle| {
             *state.active_voice_interrupt.lock() = Some(handle.clone());
             if state.voice_cancel_requested.load(Ordering::Acquire) {

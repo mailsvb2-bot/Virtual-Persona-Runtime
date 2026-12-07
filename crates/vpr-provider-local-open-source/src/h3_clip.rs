@@ -25,6 +25,7 @@ pub struct H3Clip {
     representation: String,
     job_id: String,
     journal: PathBuf,
+    output_directory: PathBuf,
 }
 
 impl H3Clip {
@@ -37,6 +38,7 @@ impl H3Clip {
         representation: String,
         job_id: String,
         journal: PathBuf,
+        output_directory: PathBuf,
     ) -> Result<Self, ProviderError> {
         let endpoint = Url::parse(endpoint).map_err(|_| invalid())?;
         if endpoint.scheme() != "http"
@@ -50,6 +52,8 @@ impl H3Clip {
             || representation.trim().is_empty()
             || !valid_job_id(&job_id)
             || !journal.is_absolute()
+            || !output_directory.is_absolute()
+            || !std::fs::symlink_metadata(&output_directory).is_ok_and(|meta| meta.is_dir())
         {
             return Err(invalid());
         }
@@ -85,7 +89,17 @@ impl H3Clip {
             representation,
             job_id,
             journal,
+            output_directory,
         })
+    }
+
+    fn financial_duration(&self, cancellation: &dyn CancellationProbe) -> Result<Duration, ProviderError> {
+        match cancellation.financial_dispatch_limit() {
+            Some(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(ms)) if ms > 0 => {
+                Ok(Duration::from_millis(ms))
+            }
+            _ => Err(ProviderError { kind: ProviderErrorKind::PolicyDenied, retryable: false }),
+        }
     }
 
     fn url(&self, path: &str) -> Result<Url, ProviderError> {
@@ -125,7 +139,7 @@ impl H3Clip {
         if accepted["prompt_id"] != self.job_id {
             return Err(invalid());
         }
-        let deadline = Instant::now() + MAX_WAIT;
+        let deadline = Instant::now() + MAX_WAIT.min(self.financial_duration(cancellation)?);
         loop {
             check(cancellation)?;
             if Instant::now() >= deadline {
@@ -212,6 +226,10 @@ impl NativeClipPort for H3Clip {
         cancellation: &dyn CancellationProbe,
     ) -> Result<NativeClip, ProviderError> {
         check(cancellation)?;
+        self.financial_duration(cancellation)?;
+        if cancellation.accounting_operation_id() != Some(self.job_id.replace('-', "").as_str()) {
+            return Err(invalid());
+        }
         let job = self.acquire_job()?;
         if let Err(error) = check(cancellation) {
             job.release()?;
@@ -225,8 +243,10 @@ impl NativeClipPort for H3Clip {
             if !self.completed_job_is_quiescent() {
                 return Err(unavailable());
             }
+            self.remove_job_outputs(&self.job_id)?;
             job.release()?;
         } else if self.cancel_and_confirm() {
+            self.remove_job_outputs(&self.job_id)?;
             job.release()?;
         }
         result

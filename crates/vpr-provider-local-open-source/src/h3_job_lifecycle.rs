@@ -66,6 +66,7 @@ impl H3Clip {
                 if !valid_job_id(id) || !self.job_is_terminal(id) || !self.queue_excludes_job(id) {
                     return Err(unavailable());
                 }
+                self.remove_job_outputs(id)?;
                 // Do not recover merely from an empty queue: submission could
                 // have been lost. The exact terminal history is mandatory.
                 JobHold {
@@ -77,6 +78,26 @@ impl H3Clip {
             _ => return Err(unavailable()),
         }
         JobHold::acquire(&self.journal, &self.job_id)
+    }
+
+    // Only the dedicated, operator-configured output directory is scanned.
+    // Never delete arbitrary paths supplied by worker history.
+    pub(super) fn remove_job_outputs(&self, id: &str) -> Result<(), ProviderError> {
+        if !valid_job_id(id) {
+            return Err(unavailable());
+        }
+        let prefix = format!("vpr-h3-{id}_");
+        for entry in std::fs::read_dir(&self.output_directory).map_err(|_| unavailable())? {
+            let entry = entry.map_err(|_| unavailable())?;
+            if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+                continue;
+            }
+            if !entry.file_type().map_err(|_| unavailable())?.is_file() {
+                return Err(unavailable());
+            }
+            std::fs::remove_file(entry.path()).map_err(|_| unavailable())?;
+        }
+        Ok(())
     }
 
     fn worker_json(&self, path: &str) -> Option<Value> {
