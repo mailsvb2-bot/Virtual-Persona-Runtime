@@ -56,7 +56,7 @@ pub(super) fn confirmed_charge(
         currency,
         contract_evidence_ref: contract.evidence_ref.clone(),
     };
-    let amount = recover_charge(
+    let amount = inbox_charge(
         &pricing.owner_id,
         operation_id,
         contract.maximum_charge,
@@ -79,15 +79,21 @@ pub(crate) fn recover_charge(
     maximum: u64,
     context: &vpr_policy::session_budget::ReservationContext,
 ) -> Option<u64> {
+    inbox_charge(owner, operation, maximum, context)
+        .or_else(|| deepgram_billing::confirmed_charge(owner, operation, maximum, context))
+}
+
+// Synchronous generation must never wait for the Management API.
+fn inbox_charge(
+    owner: &str,
+    operation: &str,
+    maximum: u64,
+    context: &vpr_policy::session_budget::ReservationContext,
+) -> Option<u64> {
     if operation.len() != 32 || !operation.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let Some(receipt) = read_receipt(operation)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Receipt>(&raw).ok())
-    else {
-        return deepgram_billing::confirmed_charge(owner, operation, maximum, context);
-    };
+    let receipt: Receipt = serde_json::from_slice(&read_receipt(operation).ok()?).ok()?;
     if receipt.operation_id != operation
         || receipt.owner_id != owner
         || receipt.persona_id != context.persona_id

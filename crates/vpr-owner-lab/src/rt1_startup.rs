@@ -47,6 +47,23 @@ pub(crate) fn reconcile_budget() -> Result<(), String> {
     Ok(())
 }
 
+/// Read-only billing polling must never hold up the media STOP coordinator.
+pub(super) fn spawn_budget_reconciler(
+    state: std::sync::Weak<crate::AppState>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("vpr-rt1-budget-reconciler".into())
+        .spawn(move || {
+            while state.strong_count() != 0 {
+                if reconcile_budget().is_err() {
+                    eprintln!("RT1 budget reconciliation failed; reserves retained");
+                }
+                std::thread::sleep(Duration::from_secs(30));
+            }
+        })?;
+    Ok(())
+}
+
 /// Reconcile the worker's durable operation inventory after Owner Lab loses
 /// its in-memory visitor registry. The worker remains the canonical STOP owner.
 fn recover_worker_before_listener() -> Result<(), String> {

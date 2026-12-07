@@ -59,10 +59,10 @@ impl Rt1HttpState {
 pub(crate) fn spawn_cleanup_reconciler(state: &Arc<AppState>) -> std::io::Result<()> {
     let wake = Arc::clone(&state.rt1.cleanup_notify);
     let state = Arc::downgrade(state);
+    let budget_state = state.clone();
     std::thread::Builder::new()
         .name("vpr-rt1-stop-reconciler".into())
         .spawn(move || {
-            let mut last_budget_check = None;
             loop {
                 // Capture the generation before reconciling so a concurrent revoke
                 // cannot be lost between the STOP attempt and the bounded wait.
@@ -72,16 +72,6 @@ pub(crate) fn spawn_cleanup_reconciler(state: &Arc<AppState>) -> std::io::Result
                     break;
                 };
                 state.rt1.reconcile_remote_stops();
-                // Reuse the existing cleanup worker. A missing receipt never
-                // releases a reservation or causes a provider redispatch.
-                if last_budget_check.is_none_or(|last: std::time::Instant| {
-                    last.elapsed() >= std::time::Duration::from_secs(30)
-                }) {
-                    if crate::rt1_startup::reconcile_budget().is_err() {
-                        eprintln!("RT1 budget reconciliation failed; reserves retained");
-                    }
-                    last_budget_check = Some(std::time::Instant::now());
-                }
                 drop(state);
                 let mut observed = sequence.lock();
                 if *observed == before {
@@ -89,6 +79,8 @@ pub(crate) fn spawn_cleanup_reconciler(state: &Arc<AppState>) -> std::io::Result
                 }
             }
         })?;
+    // Management API reads are independent of STOP and must not delay it.
+    super::super::rt1_startup::spawn_budget_reconciler(budget_state)?;
     // No HTTP listener may serve RT1 if its only STOP retry worker failed
     // to start. The caller propagates this error during startup.
     Ok(())
