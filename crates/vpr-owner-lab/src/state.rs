@@ -568,6 +568,7 @@ pub mod browser_audio;
 mod client_control;
 mod persistence;
 mod provider_accounting;
+mod native_clip;
 mod readiness;
 mod session_revocation;
 mod signaling;

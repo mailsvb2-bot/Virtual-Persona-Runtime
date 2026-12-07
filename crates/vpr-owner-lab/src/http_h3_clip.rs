@@ -1,0 +1,103 @@
+//! Owner-only experimental H3 preview, not a visitor publishing route.
+use std::{io::Read, sync::atomic::Ordering};
+use serde::Deserialize;
+use vpr_owner_lab::OwnerLabEngine;
+use vpr_provider_local_open_source::h3_clip::H3Clip;
+
+use super::{AppState, HttpResponse, error_response, http_evidence, lab_error_response, parse_json};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    persona_id: String,
+    persona_version: u64,
+    representation: String,
+    endpoint: String,
+    workflow_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preview {
+    prompt: String,
+    consent: bool,
+}
+
+fn binding(engine: &OwnerLabEngine) -> Option<Binding> {
+    let config: Binding = serde_json::from_str(&std::env::var("VPR_H3_OWNER_PREVIEW").ok()?).ok()?;
+    (engine.reviewed_persona_binding() == Some((&config.persona_id, config.persona_version)))
+        .then_some(config)
+}
+
+pub(super) fn status(engine: &OwnerLabEngine) -> serde_json::Value {
+    serde_json::json!({
+        "configured": binding(engine).is_some(),
+        "mode": "owner_preview",
+        "realtime": false,
+        "provider_ready_verified": false,
+    })
+}
+
+fn new_job_id() -> Result<String, HttpResponse> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| error_response(500, "H3_ENTROPY_UNAVAILABLE"))?;
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+    Ok(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
+}
+
+fn provider(config: &Binding) -> Result<H3Clip, HttpResponse> {
+    let unavailable = || error_response(503, "H3_WORKFLOW_UNAVAILABLE");
+    let file = std::fs::File::open(&config.workflow_path).map_err(|_| unavailable())?;
+    let mut bytes = Vec::new();
+    file.take(1_048_577).read_to_end(&mut bytes).map_err(|_| unavailable())?;
+    if bytes.len() > 1_048_576 {
+        return Err(unavailable());
+    }
+    let graph = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    H3Clip::new(&config.endpoint, graph, config.representation.clone(), new_job_id()?)
+        .map_err(|_| unavailable())
+}
+
+pub(super) fn preview(
+    request: &mut tiny_http::Request,
+    state: &AppState,
+) -> Result<HttpResponse, HttpResponse> {
+    let sequence = http_evidence::require_active_voice_session(request, state)?;
+    let body: Preview = parse_json(request)?;
+    if !body.consent || body.prompt.trim().is_empty() || body.prompt.chars().count() > 2_000 {
+        return Err(error_response(400, "H3_PREVIEW_INPUT_DENIED"));
+    }
+    if state.voice_busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return Err(error_response(409, "INVALID_STATE_TRANSITION"));
+    }
+    let mut busy = http_evidence::VoiceBusyGuard::new(&state.voice_busy, &state.voice_cancel_requested);
+    let mut engine = state.engine.lock().map_err(|_| error_response(500, "INTERNAL_ERROR"))?;
+    http_evidence::require_voice_session_sequence(state, sequence)?;
+    let config = binding(&engine).ok_or_else(|| error_response(403, "H3_OWNER_BINDING_REQUIRED"))?;
+    let provider = provider(&config)?;
+    let generated = engine.native_clip_preview(
+        &provider,
+        &config.persona_id,
+        config.persona_version,
+        &body.prompt,
+        |handle| {
+            *state.active_voice_interrupt.lock() = Some(handle.clone());
+            if state.voice_cancel_requested.load(Ordering::Acquire) {
+                let _ = handle.interrupt();
+            }
+        },
+    );
+    *state.active_voice_interrupt.lock() = None;
+    let _revocation = state.session_revocation.lock();
+    let current = http_evidence::require_voice_session_sequence(state, sequence);
+    let cancelled = state.voice_cancel_requested.load(Ordering::Acquire);
+    busy.release();
+    current?;
+    if cancelled {
+        return Err(error_response(409, "TURN_CANCELLED"));
+    }
+    let clip = generated.map_err(|error| lab_error_response(&error))?;
+    Ok(super::response(200, clip.mp4, "video/mp4"))
+}

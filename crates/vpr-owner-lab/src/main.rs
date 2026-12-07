@@ -5,6 +5,7 @@ mod http_client_control;
 mod http_evidence;
 mod http_interrupt;
 mod http_json;
+mod http_h3_clip;
 mod http_owner_capture;
 mod http_proxy;
 mod http_references;
@@ -177,6 +178,7 @@ fn static_get_response(path: &str) -> Option<HttpResponse> {
         "/vendor/livekit-client.umd.js.sha256" => {
             static_response(LIVEKIT_CLIENT_SHA256, "text/plain; charset=utf-8")
         }
+        "/h3-clip.js" => static_response(include_str!("../ui/h3-clip.js"), JS_MIME),
         "/reference-capture.js" => static_response(REFERENCE_CAPTURE_JS, JS_MIME),
         "/styles.css" => static_response(STYLES_CSS, "text/css; charset=utf-8"),
         "/mic-worklet.js" => static_response(MIC_WORKLET_JS, JS_MIME),
@@ -205,6 +207,8 @@ fn route_request(
             if let Some(profile) = state.voice_profile.as_ref() {
                 status["voice_profile"] = http_tts::voice_profile_public(profile);
             }
+            status["h3_clip"] = http_h3_clip::status(engine);
+            status["session_sequence"] = serde_json::json!(state.active_session_sequence.load(Ordering::Acquire));
             json_response(200, &status)
         }),
         (&Method::Get, "/api/persona/capture") => http_owner_capture::snapshot(state),
@@ -331,6 +335,9 @@ fn start_owner_lab_session(
 }
 
 fn route_post(path: &str, request: &mut Request, state: &Arc<AppState>) -> HttpResponse {
+    if path == "/api/h3/preview" {
+        return http_h3_clip::preview(request, state).unwrap_or_else(|response| response);
+    }
     if let Some(result) = http_owner_capture::route_post(path, request, state) {
         return result.unwrap_or_else(|response| response);
     }

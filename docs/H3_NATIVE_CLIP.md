@@ -1,0 +1,42 @@
+# MiniMax H3 — native audio/video owner preview
+
+Status: experimental adapter, not realtime or public RT1 publication. Existing
+Persona identity, turn, provider policy and optional accounting gate remain owners.
+H3 generates speech and video together; it is not routed through TTS or WebRTC.
+
+## Operator setup
+
+Install a dedicated, current ComfyUI on 127.0.0.1, with H3 weights, audio/video VAE
+and reviewed RefMods nodes. Deny worker network egress and protect its files.
+Use only owner-authorized reference packs. Pin all model/node revisions and review
+licenses. The source MP4's private references and prompt are not shipped.
+
+Export an approved H3 API-format workflow (not the canvas JSON). Include
+MiniMaxH3ImageToVideo, MiniMaxH3RefModsLoader, MiniMaxH3RefModApply, VAEDecodeAudio,
+CreateVideo and SaveVideo. Set exactly one PrimitiveStringMultiline.value to
+__VPR_SCRIPT__ and one SaveVideo.filename_prefix to __VPR_OUTPUT_PREFIX__.
+Set SaveVideo to MP4/H264, with stereo audio wired into CreateVideo. Remove latent
+savers and any cloud/API nodes. Fix dimensions, frames, sampler and reference
+files in this trusted graph. The browser cannot supply nodes, paths or model IDs.
+
+Set VPR_H3_OWNER_PREVIEW to JSON with persona_id, persona_version,
+representation, endpoint (http://127.0.0.1:8188/), workflow_path.
+This is operator-attested configuration for one reviewed identity, not a new
+identity registry. Enable existing provider egress and open an owner session.
+The existing Owner Lab page exposes the H3 panel when that identity matches.
+
+## Acceptance and limits
+
+- Submit one short Russian utterance, verify actual audiovisual tracks, likeness,
+  pronunciation, lip sync, latency and resource usage.
+- Interrupt and revoke; no late result should display. Targeted ComfyUI job
+  cancellation is best effort, not a proven GPU STOP. Worker output/history
+  retention and deletion still require operator isolation and a cleanup policy.
+- Unknown cost is not zero. If canonical accounting is bound, the existing
+  reservation and settlement rules apply; no separate balance is introduced.
+- No visitor routes, public edge publication or realtime performance claim.
+- The adapter needs actual GPU/model and node-version acceptance before promotion.
+
+References: https://docs.comfy.org/tutorials/video/minimax/minimax-h3
+https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod
+https://github.com/Comfy-Org/ComfyUI/blob/master/openapi.yaml

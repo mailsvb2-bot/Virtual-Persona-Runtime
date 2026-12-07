@@ -1,4 +1,5 @@
 mod operation_avatar;
+pub mod h3_clip;
 pub mod operation_client;
 pub use operation_avatar::OperationWorkerAvatar;
 

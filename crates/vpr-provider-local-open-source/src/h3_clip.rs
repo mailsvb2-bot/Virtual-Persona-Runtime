@@ -1,0 +1,260 @@
+//! Private ComfyUI H3 adapter. Only operator-approved API graphs are accepted.
+use std::time::{Duration, Instant};
+
+use reqwest::{Url, blocking::Client};
+use serde_json::{Value, json};
+use vpr_integration::{
+    CancellationProbe, MAX_NATIVE_CLIP_BYTES, NativeClip, NativeClipPort, ProviderDescriptor,
+    ProviderError, ProviderErrorKind, UsageEvidence, read_bounded_provider_body,
+};
+
+const MAX_JSON: usize = 2 * 1024 * 1024;
+const MAX_WAIT: Duration = Duration::from_secs(300);
+
+pub struct H3Clip {
+    client: Client,
+    endpoint: Url,
+    graph: Value,
+    prompt_node: String,
+    output_node: String,
+    representation: String,
+    job_id: String,
+}
+
+impl H3Clip {
+    /// Configure an isolated local worker and a reviewed, fixed H3 API workflow.
+    /// # Errors
+    /// Rejects network endpoints, missing references and invalid workflow slots.
+    pub fn new(
+        endpoint: &str,
+        graph: Value,
+        representation: String,
+        job_id: String,
+    ) -> Result<Self, ProviderError> {
+        let endpoint = Url::parse(endpoint).map_err(|_| invalid())?;
+        if endpoint.scheme() != "http"
+            || endpoint.host_str() != Some("127.0.0.1")
+            || endpoint.port().is_none()
+            || endpoint.path() != "/"
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || representation.trim().is_empty()
+            || !valid_job_id(&job_id)
+        {
+            return Err(invalid());
+        }
+        let nodes = graph.as_object().ok_or_else(invalid)?;
+        let prompt_node = unique_node(nodes, "PrimitiveStringMultiline", "value", "__VPR_SCRIPT__")?;
+        let output_node = unique_node(nodes, "SaveVideo", "filename_prefix", "__VPR_OUTPUT_PREFIX__")?;
+        if !["MiniMaxH3ImageToVideo", "MiniMaxH3RefModsLoader", "MiniMaxH3RefModApply", "VAEDecodeAudio", "CreateVideo"]
+            .iter()
+            .all(|kind| nodes.values().any(|node| node["class_type"] == *kind))
+        {
+            return Err(invalid());
+        }
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2))
+            .build()
+            .map_err(|_| unavailable())?;
+        Ok(Self {
+            client,
+            endpoint,
+            graph,
+            prompt_node,
+            output_node,
+            representation,
+            job_id,
+        })
+    }
+
+    fn url(&self, path: &str) -> Result<Url, ProviderError> {
+        self.endpoint.join(path).map_err(|_| invalid())
+    }
+
+    fn request_json(
+        &self,
+        request: reqwest::blocking::RequestBuilder,
+        cancellation: &dyn CancellationProbe,
+    ) -> Result<Value, ProviderError> {
+        check(cancellation)?;
+        let response = request
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|_| unavailable())?;
+        let body = read_bounded_provider_body(response, MAX_JSON, Some(cancellation))?;
+        serde_json::from_slice(&body).map_err(|_| invalid())
+    }
+
+    fn run(
+        &self,
+        prompt: &str,
+        cancellation: &dyn CancellationProbe,
+    ) -> Result<NativeClip, ProviderError> {
+        check(cancellation)?;
+        let mut graph = self.graph.clone();
+        let prefix = format!("vpr-h3-{}", self.job_id);
+        graph[&self.prompt_node]["inputs"]["value"] = json!(prompt);
+        graph[&self.output_node]["inputs"]["filename_prefix"] = json!(prefix);
+        let accepted = self.request_json(
+            self.client.post(self.url("prompt")?).json(&json!({
+                "prompt": graph,
+                "prompt_id": self.job_id,
+            })),
+            cancellation,
+        )?;
+        if accepted["prompt_id"] != self.job_id {
+            return Err(invalid());
+        }
+        let deadline = Instant::now() + MAX_WAIT;
+        loop {
+            check(cancellation)?;
+            if Instant::now() >= deadline {
+                return Err(ProviderError {
+                    kind: ProviderErrorKind::Timeout,
+                    retryable: false,
+                });
+            }
+            let history = self.request_json(
+                self.client.get(self.url(&format!("history/{}", self.job_id))?),
+                cancellation,
+            )?;
+            if let Some(record) = history.get(&self.job_id) {
+                return self.download(record, &prefix, cancellation);
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    fn download(
+        &self,
+        record: &Value,
+        prefix: &str,
+        cancellation: &dyn CancellationProbe,
+    ) -> Result<NativeClip, ProviderError> {
+        if record["status"]["completed"] != true
+            || record["status"]["status_str"] != "success"
+        {
+            return Err(invalid());
+        }
+        let output = &record["outputs"][&self.output_node];
+        let files = output["images"]
+            .as_array()
+            .or_else(|| output["videos"].as_array())
+            .ok_or_else(invalid)?;
+        if files.len() != 1 {
+            return Err(invalid());
+        }
+        let file = &files[0];
+        let filename = file["filename"].as_str().ok_or_else(invalid)?;
+        if !filename.starts_with(prefix)
+            || !filename.ends_with(".mp4")
+            || !filename.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+            })
+            || file["subfolder"] != ""
+            || file["type"] != "output"
+        {
+            return Err(invalid());
+        }
+        check(cancellation)?;
+        let response = self.client.get(self.url("view")?)
+            .query(&[("filename", filename), ("type", "output")])
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|_| unavailable())?;
+        let mp4 = read_bounded_provider_body(response, MAX_NATIVE_CLIP_BYTES, Some(cancellation))?;
+        check(cancellation)?;
+        if mp4.get(4..8) != Some(b"ftyp") {
+            return Err(invalid());
+        }
+        Ok(NativeClip {
+            mp4,
+            usage: UsageEvidence::default(),
+        })
+    }
+
+    fn cancel(&self) {
+        // Never globally interrupt a GPU worker. This is a cancellation request,
+        // NOT proof that the job stopped or its output was erased.
+        if let Ok(url) = self.url(&format!("api/jobs/{}/cancel", self.job_id)) {
+            let _ = self.client.post(url).send();
+        }
+    }
+}
+
+impl NativeClipPort for H3Clip {
+    fn descriptor(&self) -> ProviderDescriptor {
+        ProviderDescriptor {
+            provider: "minimax-h3-comfyui".to_owned(),
+            model: "h3-ref2va".to_owned(),
+            representation: Some(self.representation.clone()),
+        }
+    }
+
+    fn generate(
+        &self,
+        prompt: &str,
+        cancellation: &dyn CancellationProbe,
+    ) -> Result<NativeClip, ProviderError> {
+        let result = self.run(prompt, cancellation);
+        if result.is_err() {
+            self.cancel();
+        }
+        result
+    }
+}
+
+fn unique_node(
+    nodes: &serde_json::Map<String, Value>,
+    kind: &str,
+    input: &str,
+    marker: &str,
+) -> Result<String, ProviderError> {
+    let mut matching = nodes.iter().filter(|(_, node)| {
+        node["class_type"] == kind && node["inputs"][input] == marker
+    });
+    let (id, _) = matching.next().ok_or_else(invalid)?;
+    if matching.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(id.clone())
+}
+
+fn valid_job_id(id: &str) -> bool {
+    id.len() == 36 && id.bytes().enumerate().all(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()
+        }
+    })
+}
+
+fn check(cancellation: &dyn CancellationProbe) -> Result<(), ProviderError> {
+    if cancellation.is_cancelled() {
+        Err(ProviderError {
+            kind: ProviderErrorKind::Cancelled,
+            retryable: false,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+fn invalid() -> ProviderError {
+    ProviderError {
+        kind: ProviderErrorKind::InvalidResponse,
+        retryable: false,
+    }
+}
+
+fn unavailable() -> ProviderError {
+    ProviderError {
+        kind: ProviderErrorKind::Unavailable,
+        retryable: false,
+    }
+}
