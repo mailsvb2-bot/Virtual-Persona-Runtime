@@ -387,7 +387,13 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         if let Some(stop) = &self.remote_stop_observer {
             // RT1 uses one canonical Rt1RemoteMediaRevocation owner. Do not
             // race an independent adapter DELETE against the owner reconciler.
-            stop().map_err(|_| denied())
+            stop().map_err(|_| denied())?;
+            if let Some(confirmed) = &self.confirmed_stop_observer {
+                if !confirmed(&session.provider_session_id) {
+                    return Err(denied());
+                }
+            }
+            Ok(())
         } else {
             let confirmed_id = self
                 .client

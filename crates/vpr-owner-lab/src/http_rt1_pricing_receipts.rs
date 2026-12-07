@@ -103,8 +103,15 @@ pub(crate) fn recover_charge(
     maximum: u64,
     context: &vpr_policy::session_budget::ReservationContext,
 ) -> Option<u64> {
-    inbox_charge(owner, operation, maximum, context)
-        .or_else(|| deepgram_billing::confirmed_charge(owner, operation, maximum, context))
+    if let Some(amount) = inbox_charge(owner, operation, maximum, context) {
+        return Some(amount);
+    }
+    // A conflicting operator receipt must remain quarantined, not be
+    // silently replaced by a different billing source during recovery.
+    if !receipt_absent(operation) {
+        return None;
+    }
+    deepgram_billing::confirmed_charge(owner, operation, maximum, context)
 }
 
 // Synchronous generation must never wait for the Management API.

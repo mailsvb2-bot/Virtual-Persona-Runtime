@@ -342,6 +342,10 @@ class MediaLifecycle:
                 raise
         try:
             remaining = deadline - time.monotonic()
+            if financial_deadline_ms is not None:
+                remaining = min(
+                    remaining, (financial_deadline_ms - time.time_ns() // 1_000_000) / 1000
+                )
             if remaining <= 0 or cancellation.is_set():
                 raise TimeoutError("provider CREATE deadline/cancellation reached before dispatch")
             session_id = allocate_bounded(
