@@ -71,6 +71,8 @@ pub enum FinancialDispatchLimit {
     LlmTokens {
         maximum_input_tokens: u64,
         maximum_output_tokens: u32,
+        tokens_per_input_byte_upper_bound: u32,
+        framing_tokens_upper_bound: u64,
     },
     Unverified,
 }

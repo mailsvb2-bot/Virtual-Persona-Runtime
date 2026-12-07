@@ -183,7 +183,11 @@ impl OpenAiCompatibleLlm {
             role: "user",
             content: &request.user_input,
         });
-        let max_tokens = match cancellation.financial_dispatch_limit() {
+        let financial_limit = cancellation.financial_dispatch_limit();
+        if financial_limit.is_some_and(|limit| !request.fits_financial_input_limit(limit)) {
+            return Err(invalid_response());
+        }
+        let max_tokens = match financial_limit {
             None => self.config.max_tokens,
             Some(vpr_integration::FinancialDispatchLimit::LlmTokens {
                 maximum_output_tokens,

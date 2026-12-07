@@ -18,6 +18,9 @@ pub(super) struct TokenTariff {
     final_usage_is_complete: bool,
     maximum_input_tokens: u64,
     maximum_output_tokens: u64,
+    // Independently verified upper bounds for the exact model and wire framing.
+    tokens_per_input_byte_upper_bound: u32,
+    framing_tokens_upper_bound: u64,
 }
 
 pub(super) fn validate_quote(contract: &Contract) -> Result<(), RuntimeDenyReason> {
@@ -26,6 +29,13 @@ pub(super) fn validate_quote(contract: &Contract) -> Result<(), RuntimeDenyReaso
     };
     if contract.operation != "llm"
         || !tariff.final_usage_is_complete
+        || !matches!(
+            contract.provider.as_str(),
+            "anthropic" | "openai-compatible"
+        )
+        || tariff.tokens_per_input_byte_upper_bound == 0
+        || tariff.framing_tokens_upper_bound == 0
+        || tariff.framing_tokens_upper_bound > tariff.maximum_input_tokens
         || tariff.maximum_input_tokens == 0
         || tariff.maximum_output_tokens == 0
         || u32::try_from(tariff.maximum_output_tokens).is_err()
@@ -47,6 +57,8 @@ pub(super) fn dispatch_limit(tariff: &TokenTariff) -> vpr_integration::Financial
     vpr_integration::FinancialDispatchLimit::LlmTokens {
         maximum_input_tokens: tariff.maximum_input_tokens,
         maximum_output_tokens: u32::try_from(tariff.maximum_output_tokens).unwrap_or(0),
+        tokens_per_input_byte_upper_bound: tariff.tokens_per_input_byte_upper_bound,
+        framing_tokens_upper_bound: tariff.framing_tokens_upper_bound,
     }
 }
 
@@ -71,6 +83,7 @@ pub(super) fn confirmed_charge(
     let Some(tariff) = &contract.final_token_tariff else {
         return Ok(None);
     };
+    validate_quote(contract)?;
     if !tariff.final_usage_is_complete
         || tariff.maximum_input_tokens == 0
         || tariff.maximum_output_tokens == 0
