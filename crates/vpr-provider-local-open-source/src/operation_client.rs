@@ -249,7 +249,10 @@ impl RemoteOperationClient {
         }
         let maximum_session_ms = match cancellation.financial_dispatch_limit() {
             Some(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(value))
-                if (1..=86_400_000).contains(&value) => Some(value),
+                if (1..=86_400_000).contains(&value) =>
+            {
+                Some(value)
+            }
             None => None,
             _ => return Err(denied()),
         };

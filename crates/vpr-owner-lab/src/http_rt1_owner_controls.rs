@@ -98,4 +98,3 @@ pub(super) fn owner_revoke(request: &mut tiny_http::Request, unpublish: bool) ->
         }),
     ))
 }
-

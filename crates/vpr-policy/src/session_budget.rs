@@ -340,25 +340,34 @@ mod tests {
         let mut budget = SessionBudget::new_denominated(100, currency);
         budget.reserve("video", 80).unwrap();
         budget
-            .bind_context("video", ReservationContext {
-                operation_kind: "avatar".into(),
-                provider: "rt1-operation-worker".into(),
-                model: "durable-aiortc-pcm".into(),
-                representation: None,
-                persona_id: "persona".into(),
-                persona_version: 1,
-                currency,
-                contract_evidence_ref: "verified-contract".into(),
-            })
+            .bind_context(
+                "video",
+                ReservationContext {
+                    operation_kind: "avatar".into(),
+                    provider: "rt1-operation-worker".into(),
+                    model: "durable-aiortc-pcm".into(),
+                    representation: None,
+                    persona_id: "persona".into(),
+                    persona_version: 1,
+                    currency,
+                    contract_evidence_ref: "verified-contract".into(),
+                },
+            )
             .unwrap();
         assert_eq!(budget.settlement_ready("video"), Ok(false));
-        assert_eq!(budget.settle("video", 20), Err(BudgetDenial::ConflictingReceipt));
+        assert_eq!(
+            budget.settle("video", 20),
+            Err(BudgetDenial::ConflictingReceipt)
+        );
         assert_eq!(budget.usage(), Ok((0, 80)));
         budget.confirm_avatar_stop("video").unwrap();
         let raw = serde_json::to_string(&budget).unwrap();
         let mut restored: SessionBudget = serde_json::from_str(&raw).unwrap();
         assert_eq!(restored.settlement_ready("video"), Ok(true));
-        assert_eq!(restored.settle("video", 81), Err(BudgetDenial::AboveReservation));
+        assert_eq!(
+            restored.settle("video", 81),
+            Err(BudgetDenial::AboveReservation)
+        );
         restored.settle("video", 20).unwrap();
         restored.settle("video", 20).unwrap();
         assert_eq!(restored.usage(), Ok((20, 0)));

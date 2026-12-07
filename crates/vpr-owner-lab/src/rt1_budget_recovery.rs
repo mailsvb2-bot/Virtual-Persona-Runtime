@@ -129,11 +129,9 @@ impl Rt1WorkspaceService {
             }
             Err(_) => return Ok(false),
         };
-        let Ok(worker) = RemoteOperationClient::new(
-            &credentials.0,
-            &credentials.1,
-            Duration::from_secs(3),
-        ) else {
+        let Ok(worker) =
+            RemoteOperationClient::new(&credentials.0, &credentials.1, Duration::from_secs(3))
+        else {
             return Ok(false);
         };
         let Ok(status) = worker.status(operation) else {

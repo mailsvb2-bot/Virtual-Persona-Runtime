@@ -412,12 +412,18 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
         use vpr_runtime::RuntimeDenyReason;
         let quote = self.pricing.quote(operation, provider)?;
         if operation == vpr_runtime::ProviderOperation::Avatar
-            && self.pricing.contract_evidence_ref(operation, provider).is_none()
+            && self
+                .pricing
+                .contract_evidence_ref(operation, provider)
+                .is_none()
         {
             return Err(RuntimeDenyReason::EgressDenied);
         }
         let operation_id = if operation == vpr_runtime::ProviderOperation::Avatar {
-            let id = self.pricing.avatar_operation_id().ok_or(RuntimeDenyReason::EgressDenied)?;
+            let id = self
+                .pricing
+                .avatar_operation_id()
+                .ok_or(RuntimeDenyReason::EgressDenied)?;
             if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err(RuntimeDenyReason::EgressDenied);
             }

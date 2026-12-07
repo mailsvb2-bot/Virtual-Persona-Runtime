@@ -77,7 +77,9 @@ impl ServerPricing {
         worker_operation_id: &str,
     ) -> Result<Self, RuntimeDenyReason> {
         if worker_operation_id.len() != 32
-            || !worker_operation_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !worker_operation_id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
         {
             return Err(RuntimeDenyReason::EgressDenied);
         }

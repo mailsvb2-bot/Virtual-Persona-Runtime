@@ -224,7 +224,10 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
             if !(1..=86_400_000).contains(&value) {
                 return Err(denied());
             }
-            let observer = self.financial_deadline_observer.as_ref().ok_or_else(denied)?;
+            let observer = self
+                .financial_deadline_observer
+                .as_ref()
+                .ok_or_else(denied)?;
             observer(value).map_err(|_| denied())?;
         }
         if cancellation.is_cancelled() || self.create_attempted.swap(true, Ordering::AcqRel) {
