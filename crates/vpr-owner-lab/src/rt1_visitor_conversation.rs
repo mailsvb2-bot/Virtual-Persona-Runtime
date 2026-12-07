@@ -165,8 +165,13 @@ impl Rt1VisitorConversation {
         if let Some(worker) = &remote
             && worker.synchronize_created_session().is_err()
         {
-            let _ = manager.close(&id);
-            return Err("RT1_REMOTE_MEDIA_STOP_UNCONFIRMED".into());
+            return Err(helpers::cleanup_failed_start(
+                &manager,
+                &id,
+                &mut engine,
+                remote.as_deref(),
+                "RT1_REMOTE_MEDIA_STOP_UNCONFIRMED".into(),
+            ));
         }
         *interrupt.session.lock() = engine.session_revocation_handle();
         *interrupt.backend_stop.lock() = engine.visitor_avatar_stop_handle();

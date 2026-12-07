@@ -32,41 +32,41 @@ pub(super) fn confirmed_charge(
     evidence: &UsageEvidence,
 ) -> Result<u64, RuntimeDenyReason> {
     let deny = RuntimeDenyReason::EgressDenied;
-    if operation_id.len() != 32 || !operation_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let mut matching = pricing.contracts.iter().filter(|contract| {
+        contract.operation == operation
+            && contract.provider == provider.provider
+            && contract.model == provider.model
+            && contract.representation == provider.representation
+            && contract.currency == currency
+    });
+    let contract = matching.next().ok_or(deny)?;
+    if matching.next().is_some() {
         return Err(deny);
     }
-    let raw = read_receipt(operation_id)?;
-    let receipt: Receipt = serde_json::from_slice(&raw).map_err(|_| deny)?;
-    if receipt.operation_id != operation_id
-        || receipt.operation != operation
-        || receipt.currency != currency
-        || receipt.owner_id != pricing.owner_id
-        || receipt.persona_id != pricing.persona_id
-        || receipt.persona_version != pricing.persona_version
-        || receipt.provider != provider.provider
-        || receipt.model != provider.model
-        || receipt.representation != provider.representation
-        || receipt.provider_receipt_ref.trim().is_empty()
-        || !receipt.final_charge
-        || evidence
-            .provider_charge_microunits
-            .is_some_and(|charge| charge != receipt.charge_microunits)
+    let context = vpr_policy::session_budget::ReservationContext {
+        operation_kind: operation.to_owned(),
+        provider: provider.provider.clone(),
+        model: provider.model.clone(),
+        representation: provider.representation.clone(),
+        persona_id: pricing.persona_id.clone(),
+        persona_version: pricing.persona_version,
+        currency,
+        contract_evidence_ref: contract.evidence_ref.clone(),
+    };
+    let amount = recover_charge(
+        &pricing.owner_id,
+        operation_id,
+        contract.maximum_charge,
+        &context,
+    )
+    .ok_or(deny)?;
+    if evidence
+        .provider_charge_microunits
+        .is_some_and(|charge| charge != amount)
     {
         return Err(deny);
     }
-    let mut matching = pricing.contracts.iter().filter(|contract| {
-        contract.operation == receipt.operation
-            && contract.provider == receipt.provider
-            && contract.model == receipt.model
-            && contract.representation == receipt.representation
-            && contract.currency == receipt.currency
-            && contract.evidence_ref == receipt.contract_evidence_ref
-    });
-    let contract = matching.next().ok_or(deny)?;
-    if matching.next().is_some() || receipt.charge_microunits > contract.maximum_charge {
-        return Err(deny);
-    }
-    Ok(receipt.charge_microunits)
+    Ok(amount)
 }
 
 /// Validate a final receipt against the original durable tariff, not today's quote.
