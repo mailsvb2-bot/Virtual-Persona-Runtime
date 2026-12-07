@@ -512,6 +512,12 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
         Some(&self.operation_id)
     }
 
+    fn confirmed_charge(&self) -> Result<Option<u64>, vpr_runtime::RuntimeDenyReason> {
+        self.workspace
+            .confirmed_budget_charge(&self.owner_id, &self.operation_id)
+            .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
+    }
+
     fn authorize_continuation(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
         self.check_continuation()
             .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
@@ -522,6 +528,15 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
         evidence: &vpr_integration::UsageEvidence,
     ) -> Result<(), vpr_runtime::RuntimeDenyReason> {
         use vpr_runtime::RuntimeDenyReason;
+        if let Some(amount) = self.confirmed_charge()? {
+            if evidence
+                .provider_charge_microunits
+                .is_some_and(|charge| charge != amount)
+            {
+                return Err(RuntimeDenyReason::EgressDenied);
+            }
+            return Ok(());
+        }
         let amount = self.pricing.confirmed_reserved_charge(
             &self.operation_id,
             self.operation,

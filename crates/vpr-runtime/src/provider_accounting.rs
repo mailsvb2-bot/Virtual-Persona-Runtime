@@ -12,6 +12,13 @@ pub trait ProviderReservation: Debug + Send + Sync {
         None
     }
 
+    /// Check whether the original durable reservation was already settled.
+    /// # Errors
+    /// Reports an unavailable or inconsistent canonical ledger.
+    fn confirmed_charge(&self) -> Result<Option<u64>, RuntimeDenyReason> {
+        Ok(None)
+    }
+
     /// Record only authenticated final charges, never estimated usage.
     ///
     /// # Errors

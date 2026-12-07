@@ -9,6 +9,33 @@ pub struct BudgetRecoveryReport {
 }
 
 impl Rt1WorkspaceService {
+    pub(super) fn confirmed_budget_charge(
+        &self,
+        owner: &str,
+        operation: &str,
+    ) -> Result<Option<u64>, String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let record = super::required_persona()?;
+        let workspace = record
+            .workspace
+            .iter()
+            .chain(
+                record
+                    .additional_owner_personas
+                    .values()
+                    .map(|entry| &entry.workspace),
+            )
+            .find(|workspace| workspace.owner_id == owner)
+            .ok_or("provider owner not found")?;
+        workspace
+            .session_budget
+            .as_ref()
+            .ok_or("RT1_BUDGET_REQUIRED")?
+            .confirmed_charge(operation)
+            .map_err(|_| "RT1_BUDGET_SETTLEMENT_DENIED".into())
+    }
+
     /// Recover exact reservations using a trusted final-receipt verifier.
     /// No provider calls occur while the canonical transaction is held.
     ///

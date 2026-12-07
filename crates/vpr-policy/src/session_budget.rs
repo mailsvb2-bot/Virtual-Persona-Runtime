@@ -236,6 +236,19 @@ impl SessionBudget {
         Ok(())
     }
 
+    /// Read a previously confirmed charge for settlement-only retry.
+    /// No outstanding reservation is released by this query.
+    ///
+    /// # Errors
+    /// Denies an unknown operation or invalid ledger.
+    pub fn confirmed_charge(&self, operation: &str) -> Result<Option<u64>, BudgetDenial> {
+        self.remaining()?;
+        self.operations
+            .get(operation)
+            .map(|entry| entry.confirmed)
+            .ok_or(BudgetDenial::UnknownReservation)
+    }
+
     /// Record an authenticated, final provider charge. Replaying the same
     /// receipt is harmless. An unknown outcome must not call this method.
     ///
