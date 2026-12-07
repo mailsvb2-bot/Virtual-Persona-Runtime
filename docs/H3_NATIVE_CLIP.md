@@ -20,7 +20,8 @@ savers and any cloud/API nodes. Fix dimensions, frames, sampler and reference
 files in this trusted graph. The browser cannot supply nodes, paths or model IDs.
 
 Set VPR_H3_OWNER_PREVIEW to JSON with persona_id, persona_version,
-representation, endpoint (http://127.0.0.1:8188/), workflow_path, workflow_sha256 (lowercase SHA-256 of exact reviewed API JSON bytes).
+representation, endpoint (http://127.0.0.1:8188/), workflow_path, workflow_sha256 (lowercase SHA-256 of exact reviewed API JSON bytes), and
+job_journal_path (absolute path in a private persistent directory, one per worker).
 A changed workflow is denied until the operator explicitly reviews and repins it.
 This is operator-attested configuration for one reviewed identity, not a new
 identity registry. Enable existing provider egress and open an owner session.
@@ -39,6 +40,14 @@ The command verifies worker reachability, installed workflow classes, literal
 dropdown assets, CUDA visibility and exact workflow digest. It does not submit
 a GPU job or modify the Persona. Copy the reviewed output's owner_binding JSON
 into VPR_H3_OWNER_PREVIEW. GPU presence is not a memory sufficiency guarantee.
+
+A persistent exclusive job hold is created before submission. An uncertain
+submission or cancellation retains the hold across runtime restarts. The worker
+must be dedicated to this runtime. To recover an unresolved hold, inspect the
+exact job ID in the journal and confirm the worker is stopped or that the job
+is no longer queued or running; only then may the operator remove the hold.
+No global interrupt or automatic deletion of uncertain holds is permitted.
+Pass --job-journal /private/h3/job.hold to the preflight command.
 
 ## Acceptance and limits
 

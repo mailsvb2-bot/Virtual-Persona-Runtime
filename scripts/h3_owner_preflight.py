@@ -32,6 +32,9 @@ def qualify(args):
         raw = stream.read(1_048_577)
     if len(raw) > 1_048_576:
         raise ValueError("workflow exceeds limit")
+    journal = pathlib.Path(args.job_journal).resolve()
+    if journal.exists() or not journal.parent.is_dir():
+        raise ValueError("unresolved H3 job or missing private journal directory")
     graph = json.loads(raw)
     if not isinstance(graph, dict) or not graph:
         raise ValueError("API workflow required")
@@ -84,6 +87,7 @@ def qualify(args):
             "endpoint": args.endpoint,
             "workflow_path": str(pathlib.Path(args.workflow).resolve()),
             "workflow_sha256": hashlib.sha256(raw).hexdigest(),
+            "job_journal_path": str(pathlib.Path(args.job_journal).resolve()),
         },
     }
 
@@ -92,6 +96,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", default="http://127.0.0.1:8188/")
     parser.add_argument("--workflow", required=True)
+    parser.add_argument("--job-journal", required=True)
     parser.add_argument("--persona-id", required=True)
     parser.add_argument("--persona-version", required=True, type=int)
     parser.add_argument("--representation", required=True)

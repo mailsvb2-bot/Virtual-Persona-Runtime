@@ -1,5 +1,9 @@
 //! Private `ComfyUI` H3 adapter. Only operator-approved API graphs are accepted.
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+#[path = "h3_job_lifecycle.rs"]
+mod lifecycle;
 
 use reqwest::{Url, blocking::Client};
 use serde_json::{Value, json};
@@ -20,6 +24,7 @@ pub struct H3Clip {
     output_node: String,
     representation: String,
     job_id: String,
+    journal: PathBuf,
 }
 
 impl H3Clip {
@@ -31,6 +36,7 @@ impl H3Clip {
         graph: Value,
         representation: String,
         job_id: String,
+        journal: PathBuf,
     ) -> Result<Self, ProviderError> {
         let endpoint = Url::parse(endpoint).map_err(|_| invalid())?;
         if endpoint.scheme() != "http"
@@ -43,6 +49,7 @@ impl H3Clip {
             || endpoint.password().is_some()
             || representation.trim().is_empty()
             || !valid_job_id(&job_id)
+            || !journal.is_absolute()
         {
             return Err(invalid());
         }
@@ -77,6 +84,7 @@ impl H3Clip {
             output_node,
             representation,
             job_id,
+            journal,
         })
     }
 
@@ -188,13 +196,7 @@ impl H3Clip {
         })
     }
 
-    fn cancel(&self) {
-        // Never globally interrupt a GPU worker. This is a cancellation request,
-        // NOT proof that the job stopped or its output was erased.
-        if let Ok(url) = self.url(&format!("api/jobs/{}/cancel", self.job_id)) {
-            let _ = self.client.post(url).send();
-        }
-    }
+
 }
 
 impl NativeClipPort for H3Clip {
@@ -211,9 +213,15 @@ impl NativeClipPort for H3Clip {
         prompt: &str,
         cancellation: &dyn CancellationProbe,
     ) -> Result<NativeClip, ProviderError> {
+        check(cancellation)?;
+        let job = lifecycle::JobHold::acquire(&self.journal, &self.job_id)?;
+        if let Err(error) = check(cancellation) {
+            job.release()?;
+            return Err(error);
+        }
         let result = self.run(prompt, cancellation);
-        if result.is_err() {
-            self.cancel();
+        if result.is_ok() || self.cancel_and_confirm() {
+            job.release()?;
         }
         result
     }

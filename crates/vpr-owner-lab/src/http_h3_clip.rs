@@ -18,6 +18,7 @@ struct Binding {
     endpoint: String,
     workflow_path: String,
     workflow_sha256: String,
+    job_journal_path: std::path::PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +84,7 @@ fn provider(config: &Binding) -> Result<H3Clip, HttpResponse> {
         graph,
         config.representation.clone(),
         new_job_id()?,
+        config.job_journal_path.clone(),
     )
     .map_err(|_| unavailable())
 }
