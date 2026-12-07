@@ -47,7 +47,12 @@ impl Rt1WorkspaceService {
         let workspace = record
             .workspace
             .iter()
-            .chain(record.additional_owner_personas.values().map(|entry| &entry.workspace))
+            .chain(
+                record
+                    .additional_owner_personas
+                    .values()
+                    .map(|entry| &entry.workspace),
+            )
             .find(|workspace| workspace.owner_id == owner)
             .ok_or("provider owner not found")?;
         workspace

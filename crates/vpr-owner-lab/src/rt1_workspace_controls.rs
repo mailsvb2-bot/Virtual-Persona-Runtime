@@ -496,12 +496,13 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
             &self.provider,
             self.quote.currency,
             evidence,
-        )? else {
+        )?
+        else {
             // The original durable upper bound stays fully reserved.
-            return self.workspace.require_recoverable_budget_hold(
-                &self.owner_id,
-                &self.operation_id,
-            ).map_err(|_| RuntimeDenyReason::EgressDenied);
+            return self
+                .workspace
+                .require_recoverable_budget_hold(&self.owner_id, &self.operation_id)
+                .map_err(|_| RuntimeDenyReason::EgressDenied);
         };
         if amount > self.quote.maximum_charge {
             return Err(RuntimeDenyReason::EgressDenied);

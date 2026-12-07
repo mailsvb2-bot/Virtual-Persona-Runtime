@@ -30,10 +30,7 @@ pub(super) fn confirmed_charge(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
-    let url = format!(
-        "https://api.deepgram.com/v1/projects/{}/requests",
-        project_id
-    );
+    let url = format!("https://api.deepgram.com/v1/projects/{project_id}/requests");
     let response = client
         .get(url)
         .header("Authorization", format!("Token {key}"))
@@ -144,5 +141,9 @@ fn billing_binding(owner: &str, context: &ReservationContext) -> Option<(String,
     {
         return None;
     }
-    Some((binding.project_id.clone(), binding.api_key_id.clone(), std::env::var(&binding.management_key_env).ok()?))
+    Some((
+        binding.project_id.clone(),
+        binding.api_key_id.clone(),
+        std::env::var(&binding.management_key_env).ok()?,
+    ))
 }

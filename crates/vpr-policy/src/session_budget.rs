@@ -241,7 +241,10 @@ impl SessionBudget {
     /// Denies missing reservations, invalid ledgers or absent correlation.
     pub fn require_recoverable_hold(&self, operation: &str) -> Result<(), BudgetDenial> {
         self.remaining()?;
-        let entry = self.operations.get(operation).ok_or(BudgetDenial::UnknownReservation)?;
+        let entry = self
+            .operations
+            .get(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
         if entry.confirmed.is_some() || entry.context.is_some() {
             Ok(())
         } else {

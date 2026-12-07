@@ -66,4 +66,3 @@ pub trait VerifiedProviderPricing: std::fmt::Debug + Send + Sync {
         self.confirmed_charge(operation_id, provider, evidence)
     }
 }
-
