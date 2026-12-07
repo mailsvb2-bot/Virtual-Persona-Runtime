@@ -79,8 +79,7 @@ fn boxes(mut bytes: &[u8]) -> Option<Vec<Mp4Box<'_>>> {
         let (size, header) = match size {
             0 => (bytes.len(), 8),
             1 => (
-                usize::try_from(u64::from_be_bytes(bytes.get(8..16)?.try_into().ok()?))
-                    .ok()?,
+                usize::try_from(u64::from_be_bytes(bytes.get(8..16)?.try_into().ok()?)).ok()?,
                 16,
             ),
             value => (usize::try_from(value).ok()?, 8),
