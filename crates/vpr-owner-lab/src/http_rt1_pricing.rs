@@ -42,6 +42,16 @@ struct Contract {
     final_speech_tariff: Option<speech_tariff::SpeechTariff>,
     #[serde(default)]
     stt_tariff: Option<stt_tariff::SttTariff>,
+    #[serde(default)]
+    avatar_tariff: Option<AvatarTariff>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AvatarTariff {
+    maximum_session_millis: u64,
+    maximum_total_charge: u64,
+    includes_create_stop_and_billing_tail: bool,
 }
 
 #[derive(Debug)]
@@ -106,6 +116,13 @@ impl VerifiedProviderPricing for ServerPricing {
                 && contract.model == provider.model
                 && contract.representation == provider.representation
         })?;
+        if operation == ProviderOperation::Avatar {
+            return contract.avatar_tariff.as_ref().map(|tariff| {
+                vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(
+                    tariff.maximum_session_millis,
+                )
+            });
+        }
         if let Some(tariff) = &contract.stt_tariff {
             return Some(tariff.dispatch_limit());
         }
@@ -156,6 +173,18 @@ impl VerifiedProviderPricing for ServerPricing {
             || contract.representations.is_empty()
             || contract.maximum_charge == 0
         {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
+        if operation == "avatar" {
+            let tariff = contract.avatar_tariff.as_ref().ok_or(RuntimeDenyReason::EgressDenied)?;
+            if !(1..=86_400_000).contains(&tariff.maximum_session_millis)
+                || tariff.maximum_total_charge == 0
+                || tariff.maximum_total_charge > contract.maximum_charge
+                || !tariff.includes_create_stop_and_billing_tail
+            {
+                return Err(RuntimeDenyReason::EgressDenied);
+            }
+        } else if contract.avatar_tariff.is_some() {
             return Err(RuntimeDenyReason::EgressDenied);
         }
         speech_tariff::validate_quote(contract)?;

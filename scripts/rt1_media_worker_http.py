@@ -443,6 +443,11 @@ def handler_for(
                 if type(generation) is not int or generation < 1:
                     raise ValueError("invalid generation")
                 if method == "PUT":
+                    duration = payload.get("maximum_session_ms")
+                    if duration is not None and (
+                        type(duration) is not int or not 1 <= duration <= 86_400_000
+                    ):
+                        raise ValueError("invalid financial session duration")
                     identity = lifecycle.persona_identity()
                     if identity is not None:
                         # The bearer token alone is insufficient to choose
@@ -458,7 +463,8 @@ def handler_for(
             try:
                 if method == "PUT":
                     session_id = lifecycle.create_bounded(
-                        operation_id, generation, create_timeout_seconds
+                        operation_id, generation, create_timeout_seconds,
+                        maximum_session_ms=payload.get("maximum_session_ms"),
                     )
                     try:
                         # CREATE itself can race with DELETE. Publishing its

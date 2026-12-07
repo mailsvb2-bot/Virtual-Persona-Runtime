@@ -69,6 +69,7 @@ pub struct UsageEvidence {
 pub enum FinancialDispatchLimit {
     TextCharacters(u64),
     SttAudioMillis(u64),
+    AvatarSessionMillis(u64),
     LlmTokens {
         maximum_input_tokens: u64,
         maximum_output_tokens: u32,
