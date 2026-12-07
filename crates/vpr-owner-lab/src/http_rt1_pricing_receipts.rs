@@ -70,7 +70,7 @@ pub(super) fn confirmed_charge(
 }
 
 /// Validate a final receipt against the original durable tariff, not today's quote.
-pub(super) fn recover_charge(
+pub(crate) fn recover_charge(
     owner: &str,
     operation: &str,
     maximum: u64,
