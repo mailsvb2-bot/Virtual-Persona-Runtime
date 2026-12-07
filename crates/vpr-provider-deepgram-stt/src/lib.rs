@@ -103,6 +103,20 @@ impl SttPort for DeepgramStt {
             .audio
             .duration_millis()
             .ok_or_else(invalid_response)?;
+        if let Some(limit) = cancellation.financial_dispatch_limit() {
+            if !matches!(
+                limit,
+                vpr_integration::FinancialDispatchLimit::SttAudioMillis(maximum)
+                    if fits_audio_limit(
+                        request.audio.pcm.len() as u64,
+                        request.audio.sample_rate_hz,
+                        request.audio.channels,
+                        maximum,
+                    )
+            ) {
+                return Err(invalid_response());
+            }
+        }
         let mut url = reqwest::Url::parse(&self.config.endpoint).map_err(|_| invalid_response())?;
         {
             let mut query = url.query_pairs_mut();
@@ -198,6 +212,15 @@ struct DeepgramAlternative {
     transcript: String,
     #[serde(default)]
     languages: Vec<String>,
+}
+
+// Compare exact PCM duration without rounding down, and restrict to mono
+// because multichannel pricing may exceed the attested duration ceiling.
+fn fits_audio_limit(bytes: u64, rate: u32, channels: u16, maximum: u64) -> bool {
+    channels == 1
+        && rate > 0
+        && maximum > 0
+        && u128::from(bytes) * 1_000 <= u128::from(rate) * 2 * u128::from(maximum)
 }
 
 fn normalize_deepgram_language(locale: &str) -> &str {

@@ -32,6 +32,15 @@ pub(crate) fn open(
         return Err(invalid_response());
     }
 
+    let maximum_audio_millis = match cancellation.financial_dispatch_limit() {
+        None => None,
+        Some(vpr_integration::FinancialDispatchLimit::SttAudioMillis(maximum))
+            if crate::fits_audio_limit(0, request.sample_rate_hz, request.channels, maximum) =>
+        {
+            Some(maximum)
+        }
+        Some(_) => return Err(invalid_response()),
+    };
     let mut url = streaming_url(config, request)?;
     if let Some(operation_id) = cancellation.accounting_operation_id() {
         url.query_pairs_mut().append_pair("tag", operation_id);
@@ -64,6 +73,7 @@ pub(crate) fn open(
         request: request.clone(),
         response_timeout: config.timeout,
         input_bytes: 0,
+        maximum_audio_millis,
         input_finished: false,
         completed: false,
     }))
@@ -184,6 +194,7 @@ struct DeepgramLiveStream {
     request: SttStreamRequest,
     response_timeout: Duration,
     input_bytes: u64,
+    maximum_audio_millis: Option<u64>,
     input_finished: bool,
     completed: bool,
 }
@@ -198,14 +209,27 @@ impl SttAudioStream for DeepgramLiveStream {
         if self.input_finished || !self.request.is_well_formed_chunk(pcm) {
             return Err(invalid_response());
         }
+        let prospective = self
+            .input_bytes
+            .checked_add(u64::try_from(pcm.len()).map_err(|_| invalid_response())?)
+            .ok_or_else(invalid_response)?;
+        if self.maximum_audio_millis.is_some_and(|maximum| {
+            !crate::fits_audio_limit(
+                prospective,
+                self.request.sample_rate_hz,
+                self.request.channels,
+                maximum,
+            )
+        }) {
+            return Err(invalid_response());
+        }
+        // Count attempted bytes before sending: an ambiguous write must
+        // never allow the same reserved capacity to be reused.
+        self.input_bytes = prospective;
         self.socket
             .send(Message::Binary(pcm.to_vec().into()))
             .map_err(map_websocket_error)?;
         self.ensure_active(cancellation)?;
-        self.input_bytes = self
-            .input_bytes
-            .checked_add(u64::try_from(pcm.len()).map_err(|_| invalid_response())?)
-            .ok_or_else(invalid_response)?;
         Ok(())
     }
 

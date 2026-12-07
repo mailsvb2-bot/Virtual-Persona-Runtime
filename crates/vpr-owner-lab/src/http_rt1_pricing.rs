@@ -6,6 +6,8 @@ use serde::Deserialize;
 mod receipts;
 #[path = "http_rt1_speech_tariff.rs"]
 mod speech_tariff;
+#[path = "http_rt1_stt_tariff.rs"]
+mod stt_tariff;
 #[path = "http_rt1_token_tariff.rs"]
 mod token_tariff;
 pub(crate) use receipts::recover_charge;
@@ -38,6 +40,8 @@ struct Contract {
     final_token_tariff: Option<token_tariff::TokenTariff>,
     #[serde(default)]
     final_speech_tariff: Option<speech_tariff::SpeechTariff>,
+    #[serde(default)]
+    stt_tariff: Option<stt_tariff::SttTariff>,
 }
 
 #[derive(Debug)]
@@ -102,6 +106,9 @@ impl VerifiedProviderPricing for ServerPricing {
                 && contract.model == provider.model
                 && contract.representation == provider.representation
         })?;
+        if let Some(tariff) = &contract.stt_tariff {
+            return Some(tariff.dispatch_limit());
+        }
         if let Some(tariff) = &contract.final_token_tariff {
             return Some(token_tariff::dispatch_limit(tariff));
         }
@@ -153,6 +160,7 @@ impl VerifiedProviderPricing for ServerPricing {
         }
         speech_tariff::validate_quote(contract)?;
         token_tariff::validate_quote(contract)?;
+        stt_tariff::validate_quote(contract)?;
         Ok(VerifiedProviderQuote {
             maximum_charge: contract.maximum_charge,
             currency: contract.currency,
