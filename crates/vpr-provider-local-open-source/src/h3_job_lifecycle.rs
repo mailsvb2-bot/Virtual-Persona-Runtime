@@ -1,7 +1,7 @@
 //! Durable single-flight hold for a dedicated local H3 worker.
-use std::fs::OpenOptions;
 #[cfg(unix)]
 use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ impl JobHold {
         // Never erase a partially written hold on failure: admission is uncertain.
         file.write_all(id.as_bytes()).map_err(|_| unavailable())?;
         file.sync_all().map_err(|_| unavailable())?;
+        #[cfg(unix)]
         sync_parent(path)?;
         Ok(Self {
             path: path.to_owned(),
@@ -33,7 +34,9 @@ impl JobHold {
 
     pub(super) fn release(self) -> Result<(), ProviderError> {
         std::fs::remove_file(&self.path).map_err(|_| unavailable())?;
-        sync_parent(&self.path)
+        #[cfg(unix)]
+        sync_parent(&self.path)?;
+        Ok(())
     }
 }
 
@@ -42,11 +45,6 @@ fn sync_parent(path: &Path) -> Result<(), ProviderError> {
     File::open(path.parent().ok_or_else(unavailable)?)
         .and_then(|directory| directory.sync_all())
         .map_err(|_| unavailable())
-}
-
-#[cfg(not(unix))]
-fn sync_parent(_path: &Path) -> Result<(), ProviderError> {
-    Ok(())
 }
 
 impl H3Clip {

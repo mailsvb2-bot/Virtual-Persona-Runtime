@@ -195,8 +195,6 @@ impl H3Clip {
             usage: UsageEvidence::default(),
         })
     }
-
-
 }
 
 impl NativeClipPort for H3Clip {
