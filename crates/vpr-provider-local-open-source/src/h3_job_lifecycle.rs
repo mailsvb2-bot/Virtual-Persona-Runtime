@@ -122,9 +122,13 @@ impl H3Clip {
             .and_then(reqwest::blocking::Response::error_for_status)
             .map_err(|_| unavailable())?;
         if !self.worker_is_idle()
-            || !self.worker_json(&format!("history/{id}")).is_some_and(|history| {
-                history.as_object().is_some_and(|entries| entries.is_empty())
-            })
+            || !self
+                .worker_json(&format!("history/{id}"))
+                .is_some_and(|history| {
+                    history
+                        .as_object()
+                        .is_some_and(serde_json::Map::is_empty)
+                })
         {
             return Err(unavailable());
         }
@@ -133,9 +137,9 @@ impl H3Clip {
 
     fn worker_is_idle(&self) -> bool {
         self.worker_json("queue").is_some_and(|queue| {
-            ["queue_running", "queue_pending"].iter().all(|key| {
-                queue[*key].as_array().is_some_and(Vec::is_empty)
-            })
+            ["queue_running", "queue_pending"]
+                .iter()
+                .all(|key| queue[*key].as_array().is_some_and(Vec::is_empty))
         })
     }
 
