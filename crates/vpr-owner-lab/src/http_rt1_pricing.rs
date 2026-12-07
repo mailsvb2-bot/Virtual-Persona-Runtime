@@ -4,6 +4,8 @@ use serde::Deserialize;
 
 #[path = "http_rt1_pricing_receipts.rs"]
 mod receipts;
+#[path = "http_rt1_speech_tariff.rs"]
+mod speech_tariff;
 #[path = "http_rt1_token_tariff.rs"]
 mod token_tariff;
 pub(crate) use receipts::recover_charge;
@@ -34,6 +36,8 @@ struct Contract {
     local_no_provider_fee: bool,
     #[serde(default)]
     final_token_tariff: Option<token_tariff::TokenTariff>,
+    #[serde(default)]
+    final_speech_tariff: Option<speech_tariff::SpeechTariff>,
 }
 
 #[derive(Debug)]
@@ -127,6 +131,7 @@ impl VerifiedProviderPricing for ServerPricing {
         {
             return Err(RuntimeDenyReason::EgressDenied);
         }
+        speech_tariff::validate_quote(contract)?;
         Ok(VerifiedProviderQuote {
             maximum_charge: contract.maximum_charge,
             currency: contract.currency,
@@ -162,6 +167,11 @@ impl VerifiedProviderPricing for ServerPricing {
             return Ok(amount);
         }
         if operation == ProviderOperation::Tts {
+            if let Some(amount) =
+                speech_tariff::confirmed_charge(self, provider, currency, evidence)?
+            {
+                return Ok(amount);
+            }
             let mut matching = self.contracts.iter().filter(|contract| {
                 contract.operation == "tts"
                     && contract.provider == provider.provider
