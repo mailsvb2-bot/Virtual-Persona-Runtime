@@ -273,9 +273,15 @@ impl SessionBudget {
     /// # Errors
     /// Denies unknown reservations and non-avatar operations.
     pub fn confirm_avatar_stop(&mut self, operation: &str) -> Result<(), BudgetDenial> {
-        let entry = self.operations.get_mut(operation)
+        let entry = self
+            .operations
+            .get_mut(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
-        if !entry.context.as_ref().is_some_and(|context| context.operation_kind == "avatar") {
+        if entry
+            .context
+            .as_ref()
+            .is_none_or(|context| context.operation_kind != "avatar")
+        {
             return Err(BudgetDenial::InvalidOperation);
         }
         entry.avatar_stop_confirmed = true;
@@ -286,10 +292,15 @@ impl SessionBudget {
     /// # Errors
     /// Denies unknown reservations.
     pub fn settlement_ready(&self, operation: &str) -> Result<bool, BudgetDenial> {
-        let entry = self.operations.get(operation)
+        let entry = self
+            .operations
+            .get(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
-        Ok(entry.avatar_stop_confirmed || !entry.context.as_ref()
-            .is_some_and(|context| context.operation_kind == "avatar"))
+        Ok(entry.avatar_stop_confirmed
+            || entry
+                .context
+                .as_ref()
+                .is_none_or(|context| context.operation_kind != "avatar"))
     }
 
     /// Record an authenticated, final provider charge. Replaying the same

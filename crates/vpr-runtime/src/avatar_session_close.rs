@@ -48,3 +48,25 @@ impl ActiveSession {
         Ok(())
     }
 }
+
+/// Compensate a late CREATE without inventing a final charge or releasing an
+/// unresolved hold. The original owner remains responsible for recovery.
+pub(super) fn compensate_cancelled_create(
+    port: &dyn RealtimeAvatarPort,
+    session: &vpr_integration::RealtimeAvatarSession,
+    permit: &crate::provider::ProviderExecutionPermit,
+) {
+    if port.close_session(session).is_err() {
+        return;
+    }
+    if let Some(reservation) = &permit.reservation {
+        let _settlement = reservation
+            .confirm_avatar_stop()
+            .map_err(ProviderExecutionError::from)
+            .and_then(|()| {
+                port.closed_session_usage(session)
+                    .map_err(ProviderExecutionError::from)
+            })
+            .and_then(|evidence| permit.settle(&evidence));
+    }
+}
