@@ -27,6 +27,7 @@ fn denied() -> ProviderError {
 type CreatedSessionObserver = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 type RemoteStopObserver = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 type RemoteAnswerObserver = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+type ConfirmedStopObserver = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub struct OperationWorkerAvatar {
     client: RemoteOperationClient,
@@ -37,6 +38,7 @@ pub struct OperationWorkerAvatar {
     created_session_observer: Option<CreatedSessionObserver>,
     remote_stop_observer: Option<RemoteStopObserver>,
     remote_answer_observer: Option<RemoteAnswerObserver>,
+    confirmed_stop_observer: Option<ConfirmedStopObserver>,
 }
 
 impl OperationWorkerAvatar {
@@ -97,6 +99,7 @@ impl OperationWorkerAvatar {
             created_session_observer,
             remote_stop_observer,
             remote_answer_observer: None,
+            confirmed_stop_observer: None,
         })
     }
 
@@ -107,6 +110,16 @@ impl OperationWorkerAvatar {
         answer: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
         self.remote_answer_observer = Some(Arc::new(answer));
+        self
+    }
+
+    /// Attach the existing owner's exact dual-track STOP receipt lookup.
+    #[must_use]
+    pub fn with_confirmed_stop(
+        mut self,
+        confirmed: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.confirmed_stop_observer = Some(Arc::new(confirmed));
         self
     }
 
@@ -317,6 +330,23 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         _cancellation: &dyn CancellationProbe,
     ) -> Result<(), ProviderError> {
         Err(denied())
+    }
+
+    fn closed_session_usage(
+        &self,
+        session: &RealtimeAvatarSession,
+    ) -> Result<vpr_integration::UsageEvidence, ProviderError> {
+        self.validate_session(session)?;
+        if !self
+            .confirmed_stop_observer
+            .as_ref()
+            .is_some_and(|confirmed| confirmed(&session.provider_session_id))
+        {
+            return Err(denied());
+        }
+        // STOP proves media closure, not monetary cost. The canonical
+        // settlement layer must independently verify a final billing receipt.
+        Ok(vpr_integration::UsageEvidence::default())
     }
 
     fn close_session(&self, session: &RealtimeAvatarSession) -> Result<(), ProviderError> {
