@@ -223,6 +223,40 @@ impl Rt1WorkspaceService {
         Ok(visitors.take_for_revocation_for_owner(&owner_id))
     }
 
+    /// Record verified avatar STOP in the same canonical owner transaction.
+    pub(super) fn confirm_avatar_budget_stop(
+        &self,
+        owner_id: &str,
+        operation: &str,
+    ) -> Result<(), String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let mut record = required_persona()?;
+        let workspace = if record
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.owner_id == owner_id)
+        {
+            record
+                .workspace
+                .as_mut()
+                .ok_or("provider owner not found")?
+        } else {
+            &mut record
+                .additional_owner_personas
+                .get_mut(owner_id)
+                .ok_or("provider owner not found")?
+                .workspace
+        };
+        workspace
+            .session_budget
+            .as_mut()
+            .ok_or("RT1_BUDGET_REQUIRED")?
+            .confirm_avatar_stop(operation)
+            .map_err(|_| "RT1_AVATAR_STOP_RECORD_DENIED".to_owned())?;
+        commit_current_record(&record)
+    }
+
     /// Settle an existing reservation from a trusted provider receipt, even
     /// after visitor revocation. Never use a browser-supplied amount.
     /// The caller must authenticate the receipt and bind it to the operation.
@@ -411,6 +445,11 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
     ) -> Result<Box<dyn vpr_runtime::ProviderReservation>, vpr_runtime::RuntimeDenyReason> {
         use vpr_runtime::RuntimeDenyReason;
         let quote = self.pricing.quote(operation, provider)?;
+        if operation == vpr_runtime::ProviderOperation::Avatar
+            && self.pricing.contract_evidence_ref(operation, provider).is_none()
+        {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
         let mut nonce = [0_u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| RuntimeDenyReason::InternalError)?;
         let operation_id = format!("{:032x}", u128::from_be_bytes(nonce));
@@ -477,6 +516,15 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
 
     fn authorize_continuation(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
         self.check_continuation()
+            .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
+    }
+
+    fn confirm_avatar_stop(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
+        if self.operation != vpr_runtime::ProviderOperation::Avatar {
+            return Err(vpr_runtime::RuntimeDenyReason::EgressDenied);
+        }
+        self.workspace
+            .confirm_avatar_budget_stop(&self.owner_id, &self.operation_id)
             .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
     }
 

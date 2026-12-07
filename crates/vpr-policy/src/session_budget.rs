@@ -10,6 +10,8 @@ struct Reservation {
     confirmed: Option<u64>,
     #[serde(default)]
     context: Option<ReservationContext>,
+    #[serde(default)]
+    avatar_stop_confirmed: bool,
 }
 
 /// Immutable correlation facts retained with the original reservation.
@@ -155,6 +157,7 @@ impl SessionBudget {
                 maximum,
                 confirmed: None,
                 context: None,
+                avatar_stop_confirmed: false,
             },
         );
         Ok(())
@@ -265,12 +268,39 @@ impl SessionBudget {
             .ok_or(BudgetDenial::UnknownReservation)
     }
 
+    /// Persist the exact avatar reservation's verified remote STOP before billing.
+    /// No amount is inferred from media termination.
+    /// # Errors
+    /// Denies unknown reservations and non-avatar operations.
+    pub fn confirm_avatar_stop(&mut self, operation: &str) -> Result<(), BudgetDenial> {
+        let entry = self.operations.get_mut(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if !entry.context.as_ref().is_some_and(|context| context.operation_kind == "avatar") {
+            return Err(BudgetDenial::InvalidOperation);
+        }
+        entry.avatar_stop_confirmed = true;
+        Ok(())
+    }
+
+    /// Whether a pending charge may enter receipt reconciliation.
+    /// # Errors
+    /// Denies unknown reservations.
+    pub fn settlement_ready(&self, operation: &str) -> Result<bool, BudgetDenial> {
+        let entry = self.operations.get(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        Ok(entry.avatar_stop_confirmed || !entry.context.as_ref()
+            .is_some_and(|context| context.operation_kind == "avatar"))
+    }
+
     /// Record an authenticated, final provider charge. Replaying the same
     /// receipt is harmless. An unknown outcome must not call this method.
     ///
     /// # Errors
     /// Denies missing reservations, conflicting or above-bound receipts.
     pub fn settle(&mut self, operation: &str, amount: u64) -> Result<(), BudgetDenial> {
+        if !self.settlement_ready(operation)? {
+            return Err(BudgetDenial::ConflictingReceipt);
+        }
         let entry = self
             .operations
             .get_mut(operation)

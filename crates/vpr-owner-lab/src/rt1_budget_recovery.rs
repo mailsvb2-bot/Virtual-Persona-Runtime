@@ -90,6 +90,7 @@ impl Rt1WorkspaceService {
                     unbound = unbound.saturating_add(budget.unbound_pending_count());
                     pending.extend(budget.pending_contexts().map(|(id, maximum, context)| {
                         (
+                            budget.settlement_ready(id).unwrap_or(false),
                             workspace.owner_id.clone(),
                             id.to_owned(),
                             maximum,
@@ -104,8 +105,9 @@ impl Rt1WorkspaceService {
             settled: 0,
             unresolved: unbound,
         };
-        for (owner, operation, maximum, context) in pending {
-            if let Some(amount) = verify(&owner, &operation, maximum, &context)
+        for (ready, owner, operation, maximum, context) in pending {
+            if ready
+                && let Some(amount) = verify(&owner, &operation, maximum, &context)
                 && amount <= maximum
             {
                 self.settle_provider_charge(&owner, &operation, amount)?;

@@ -23,6 +23,13 @@ pub trait ProviderReservation: Debug + Send + Sync {
         Ok(None)
     }
 
+    /// Persist provider-confirmed remote media closure before final avatar billing.
+    /// # Errors
+    /// Denies unsupported or unavailable durable recording.
+    fn confirm_avatar_stop(&self) -> Result<(), RuntimeDenyReason> {
+        Err(RuntimeDenyReason::EgressDenied)
+    }
+
     /// Record only authenticated final charges, never estimated usage.
     ///
     /// # Errors

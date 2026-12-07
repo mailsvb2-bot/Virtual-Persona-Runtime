@@ -32,11 +32,15 @@ impl ActiveSession {
         if let Some(reservation) = &handle.reservation {
             // Transport closure alone cannot settle billing. On receipt or
             // ledger failure retain the handle for a settlement-only retry.
+            reservation.confirm_avatar_stop()?;
             if reservation.confirmed_charge()?.is_none() {
                 let evidence = port
                     .closed_session_usage(&handle.provider_session)
                     .map_err(ProviderExecutionError::from)?;
                 reservation.settle(&evidence)?;
+                if reservation.confirmed_charge()?.is_none() {
+                    return Err(RuntimeDenyReason::EgressDenied.into());
+                }
             }
             handle.reservation = None;
         }

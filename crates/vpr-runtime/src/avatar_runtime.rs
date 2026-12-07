@@ -137,7 +137,12 @@ impl ActiveTurn {
                 let _settlement = port
                     .closed_session_usage(&provider_session)
                     .map_err(ProviderExecutionError::from)
-                    .and_then(|evidence| permit.settle(&evidence));
+                    .and_then(|evidence| {
+                        if let Some(reservation) = &permit.reservation {
+                            reservation.confirm_avatar_stop()?;
+                        }
+                        permit.settle(&evidence)
+                    });
             }
             return Err(ProviderExecutionError::Denied(
                 RuntimeDenyReason::TurnCancelled,
