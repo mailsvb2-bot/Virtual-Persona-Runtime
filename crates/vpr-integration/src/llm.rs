@@ -40,9 +40,7 @@ impl LlmRequest {
             .checked_add(self.user_input.len())
             .and_then(|length| u64::try_from(length).ok());
         bytes
-            .and_then(|length| {
-                length.checked_mul(u64::from(tokens_per_input_byte_upper_bound))
-            })
+            .and_then(|length| length.checked_mul(u64::from(tokens_per_input_byte_upper_bound)))
             .and_then(|tokens| tokens.checked_add(framing_tokens_upper_bound))
             .is_some_and(|tokens| tokens <= maximum_input_tokens)
     }
