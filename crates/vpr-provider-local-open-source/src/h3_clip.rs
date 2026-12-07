@@ -93,12 +93,18 @@ impl H3Clip {
         })
     }
 
-    fn financial_duration(&self, cancellation: &dyn CancellationProbe) -> Result<Duration, ProviderError> {
+    fn financial_duration(
+        &self,
+        cancellation: &dyn CancellationProbe,
+    ) -> Result<Duration, ProviderError> {
         match cancellation.financial_dispatch_limit() {
             Some(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(ms)) if ms > 0 => {
                 Ok(Duration::from_millis(ms))
             }
-            _ => Err(ProviderError { kind: ProviderErrorKind::PolicyDenied, retryable: false }),
+            _ => Err(ProviderError {
+                kind: ProviderErrorKind::PolicyDenied,
+                retryable: false,
+            }),
         }
     }
 

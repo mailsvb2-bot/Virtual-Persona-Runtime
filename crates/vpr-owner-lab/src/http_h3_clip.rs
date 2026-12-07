@@ -122,14 +122,16 @@ pub(super) fn preview(
     let bearer = std::env::var("VPR_H3_ACCOUNTING_VISITOR_TOKEN")
         .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
     let workspace = std::sync::Arc::new(vpr_owner_lab::Rt1WorkspaceService::new());
-    let owner = workspace.owner_binding_for_visitor(&bearer)
+    let owner = workspace
+        .owner_binding_for_visitor(&bearer)
         .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
     if owner.persona_id != config.persona_id || owner.persona_version != config.persona_version {
         return Err(error_response(403, "H3_ACCOUNTING_IDENTITY_MISMATCH"));
     }
     let pricing = super::http_rt1::start::pricing::ServerPricing::load(&owner, &operation)
         .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
-    let accounting = workspace.provider_accounting(bearer, std::sync::Arc::new(pricing))
+    let accounting = workspace
+        .provider_accounting(bearer, std::sync::Arc::new(pricing))
         .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
     let provider = provider(&config, job_id)?;
     let generated = engine.native_clip_preview(

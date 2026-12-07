@@ -24,14 +24,20 @@ impl ActiveTurn {
             let clip = provider.generate(prompt, cancellation)?;
             // Native generation returns success only after exact worker
             // quiescence. Persist closure before independent receipt lookup.
-            let reservation = permit.reservation.as_ref().ok_or(vpr_integration::ProviderError {
-                kind: vpr_integration::ProviderErrorKind::PolicyDenied,
-                retryable: false,
-            })?;
-            reservation.confirm_avatar_stop().map_err(|_| vpr_integration::ProviderError {
-                kind: vpr_integration::ProviderErrorKind::PolicyDenied,
-                retryable: false,
-            })?;
+            let reservation =
+                permit
+                    .reservation
+                    .as_ref()
+                    .ok_or(vpr_integration::ProviderError {
+                        kind: vpr_integration::ProviderErrorKind::PolicyDenied,
+                        retryable: false,
+                    })?;
+            reservation
+                .confirm_avatar_stop()
+                .map_err(|_| vpr_integration::ProviderError {
+                    kind: vpr_integration::ProviderErrorKind::PolicyDenied,
+                    retryable: false,
+                })?;
             Ok(clip)
         })?;
         permit.settle(&clip.usage)?;
