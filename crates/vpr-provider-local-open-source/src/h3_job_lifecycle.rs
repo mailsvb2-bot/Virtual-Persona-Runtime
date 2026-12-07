@@ -124,11 +124,7 @@ impl H3Clip {
         if !self.worker_is_idle()
             || !self
                 .worker_json(&format!("history/{id}"))
-                .is_some_and(|history| {
-                    history
-                        .as_object()
-                        .is_some_and(serde_json::Map::is_empty)
-                })
+                .is_some_and(|history| history.as_object().is_some_and(serde_json::Map::is_empty))
         {
             return Err(unavailable());
         }
