@@ -302,6 +302,12 @@ impl ActiveTurn {
                 .as_ref()
                 .and_then(|reservation| reservation.operation_id()),
         );
+        permit.cancellation.bind_financial_limit(
+            permit
+                .reservation
+                .as_ref()
+                .and_then(|reservation| reservation.dispatch_limit()),
+        );
         // Durable reservation can overlap revocation. Do not dispatch a
         // cancelled permit even when the owner transaction succeeded.
         if permit.cancellation.is_cancelled() {

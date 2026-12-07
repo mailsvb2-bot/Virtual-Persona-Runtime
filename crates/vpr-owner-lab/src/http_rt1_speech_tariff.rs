@@ -17,6 +17,10 @@ pub(super) struct SpeechTariff {
 }
 
 impl SpeechTariff {
+    pub(super) fn dispatch_limit(&self) -> vpr_integration::FinancialDispatchLimit {
+        vpr_integration::FinancialDispatchLimit::TextCharacters(self.maximum_characters)
+    }
+
     fn charge(&self, characters: u64) -> Option<u64> {
         let numerator = u128::from(characters)
             .checked_mul(u128::from(self.microunits_per_million_characters))?;

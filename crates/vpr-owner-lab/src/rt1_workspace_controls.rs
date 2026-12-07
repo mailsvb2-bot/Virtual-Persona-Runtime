@@ -411,9 +411,28 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
     ) -> Result<Box<dyn vpr_runtime::ProviderReservation>, vpr_runtime::RuntimeDenyReason> {
         use vpr_runtime::RuntimeDenyReason;
         let quote = self.pricing.quote(operation, provider)?;
-        let mut nonce = [0_u8; 16];
-        getrandom::fill(&mut nonce).map_err(|_| RuntimeDenyReason::InternalError)?;
-        let operation_id = format!("{:032x}", u128::from_be_bytes(nonce));
+        if operation == vpr_runtime::ProviderOperation::Avatar
+            && self
+                .pricing
+                .contract_evidence_ref(operation, provider)
+                .is_none()
+        {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
+        let operation_id = if operation == vpr_runtime::ProviderOperation::Avatar {
+            let id = self
+                .pricing
+                .avatar_operation_id()
+                .ok_or(RuntimeDenyReason::EgressDenied)?;
+            if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(RuntimeDenyReason::EgressDenied);
+            }
+            id.to_owned()
+        } else {
+            let mut nonce = [0_u8; 16];
+            getrandom::fill(&mut nonce).map_err(|_| RuntimeDenyReason::InternalError)?;
+            format!("{:032x}", u128::from_be_bytes(nonce))
+        };
         let representations = quote
             .representations
             .iter()
@@ -461,6 +480,10 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
 }
 
 impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
+    fn dispatch_limit(&self) -> Option<vpr_integration::FinancialDispatchLimit> {
+        self.pricing.dispatch_limit(self.operation, &self.provider)
+    }
+
     fn operation_id(&self) -> Option<&str> {
         Some(&self.operation_id)
     }
@@ -473,6 +496,15 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
 
     fn authorize_continuation(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
         self.check_continuation()
+            .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
+    }
+
+    fn confirm_avatar_stop(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
+        if self.operation != vpr_runtime::ProviderOperation::Avatar {
+            return Err(vpr_runtime::RuntimeDenyReason::EgressDenied);
+        }
+        self.workspace
+            .confirm_avatar_budget_stop(&self.owner_id, &self.operation_id)
             .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
     }
 

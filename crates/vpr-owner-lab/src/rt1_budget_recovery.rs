@@ -9,6 +9,40 @@ pub struct BudgetRecoveryReport {
 }
 
 impl Rt1WorkspaceService {
+    /// Record verified avatar STOP in the same canonical owner transaction.
+    pub(super) fn confirm_avatar_budget_stop(
+        &self,
+        owner_id: &str,
+        operation: &str,
+    ) -> Result<(), String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let mut record = super::required_persona()?;
+        let workspace = if record
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.owner_id == owner_id)
+        {
+            record
+                .workspace
+                .as_mut()
+                .ok_or("provider owner not found")?
+        } else {
+            &mut record
+                .additional_owner_personas
+                .get_mut(owner_id)
+                .ok_or("provider owner not found")?
+                .workspace
+        };
+        workspace
+            .session_budget
+            .as_mut()
+            .ok_or("RT1_BUDGET_REQUIRED")?
+            .confirm_avatar_stop(operation)
+            .map_err(|_| "RT1_AVATAR_STOP_RECORD_DENIED".to_owned())?;
+        super::commit_current_record(&record)
+    }
+
     pub(super) fn confirmed_budget_charge(
         &self,
         owner: &str,
@@ -63,6 +97,74 @@ impl Rt1WorkspaceService {
             .map_err(|_| "RT1_BUDGET_RECOVERY_DENIED".into())
     }
 
+    // Only the canonical owner's authenticated worker can supply durable
+    // dual-track STOP evidence. Active or unknown sessions keep the reserve.
+    fn recover_verified_worker_stop(
+        &self,
+        owner: &str,
+        operation: &str,
+        after_restart: bool,
+    ) -> Result<bool, String> {
+        use std::time::Duration;
+        use vpr_provider_local_open_source::operation_client::RemoteOperationClient;
+
+        if operation.len() != 32 || !operation.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Ok(false);
+        }
+        let credentials = match crate::rt1_owner_provider_profile::profile_for_owner(owner) {
+            Ok(Some(profile)) => (profile.worker_endpoint, profile.worker_token),
+            Ok(None) => {
+                let primary = {
+                    let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+                    super::required_persona()?
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|workspace| workspace.owner_id == owner)
+                };
+                if !primary {
+                    return Ok(false);
+                }
+                let (Ok(endpoint), Ok(token)) = (
+                    std::env::var("RT1_WORKER_ENDPOINT"),
+                    std::env::var("RT1_WORKER_TOKEN"),
+                ) else {
+                    return Ok(false);
+                };
+                (endpoint, token)
+            }
+            Err(_) => return Ok(false),
+        };
+        let Ok(worker) =
+            RemoteOperationClient::new(&credentials.0, &credentials.1, Duration::from_secs(3))
+        else {
+            return Ok(false);
+        };
+        let Ok(status) = worker.status(operation) else {
+            return Ok(false);
+        };
+        if status.generation != 1 {
+            return Ok(false);
+        }
+        // Only startup, after all old visitor leases were invalidated, may
+        // cancel a still-active scoped worker operation. Periodic billing
+        // reconciliation must never interrupt a live paid conversation.
+        if !after_restart && (status.phase != "stopped" || !status.stop_confirmed) {
+            return Ok(false);
+        }
+        let Ok(receipt_id) = worker.cancel_confirmed(operation, 1) else {
+            return Ok(false);
+        };
+        if status
+            .session_id
+            .as_deref()
+            .is_none_or(|session_id| session_id != receipt_id)
+        {
+            return Ok(false);
+        }
+        self.confirm_avatar_budget_stop(owner, operation)?;
+        Ok(true)
+    }
+
     /// Recover exact reservations using a trusted final-receipt verifier.
     /// No provider calls occur while the canonical transaction is held.
     ///
@@ -71,6 +173,26 @@ impl Rt1WorkspaceService {
     pub fn reconcile_pending_budget(
         &self,
         verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<u64>,
+    ) -> Result<BudgetRecoveryReport, String> {
+        self.reconcile_budget_inner(verify, false)
+    }
+
+    /// Recover scoped workers after old visitor leases have been invalidated.
+    /// Call exclusively during startup, before accepting new visitor sessions.
+    ///
+    /// # Errors
+    /// Returns storage or settlement conflicts without releasing unknown funds.
+    pub fn reconcile_pending_budget_after_restart(
+        &self,
+        verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<u64>,
+    ) -> Result<BudgetRecoveryReport, String> {
+        self.reconcile_budget_inner(verify, true)
+    }
+
+    fn reconcile_budget_inner(
+        &self,
+        verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<u64>,
+        after_restart: bool,
     ) -> Result<BudgetRecoveryReport, String> {
         crate::persona_store_lease::require_live_runtime_owner()?;
         let (pending, unbound) = {
@@ -90,6 +212,7 @@ impl Rt1WorkspaceService {
                     unbound = unbound.saturating_add(budget.unbound_pending_count());
                     pending.extend(budget.pending_contexts().map(|(id, maximum, context)| {
                         (
+                            budget.settlement_ready(id).unwrap_or(false),
                             workspace.owner_id.clone(),
                             id.to_owned(),
                             maximum,
@@ -104,8 +227,13 @@ impl Rt1WorkspaceService {
             settled: 0,
             unresolved: unbound,
         };
-        for (owner, operation, maximum, context) in pending {
-            if let Some(amount) = verify(&owner, &operation, maximum, &context)
+        for (ready, owner, operation, maximum, context) in pending {
+            let ready = ready
+                || (context.operation_kind == "avatar"
+                    && context.provider == "rt1-operation-worker"
+                    && self.recover_verified_worker_stop(&owner, &operation, after_restart)?);
+            if ready
+                && let Some(amount) = verify(&owner, &operation, maximum, &context)
                 && amount <= maximum
             {
                 self.settle_provider_charge(&owner, &operation, amount)?;

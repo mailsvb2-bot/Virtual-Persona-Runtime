@@ -39,6 +39,7 @@ pub(crate) struct ProviderCancellation {
     clock: Arc<dyn RuntimeClock>,
     expires_at_millis: Option<u64>,
     accounting_operation_id: Option<String>,
+    financial_limit: Option<vpr_integration::FinancialDispatchLimit>,
 }
 
 impl ProviderCancellation {
@@ -53,17 +54,29 @@ impl ProviderCancellation {
             clock,
             expires_at_millis,
             accounting_operation_id: None,
+            financial_limit: None,
         }
     }
 }
 
 impl ProviderCancellation {
+    pub(crate) fn bind_financial_limit(
+        &mut self,
+        limit: Option<vpr_integration::FinancialDispatchLimit>,
+    ) {
+        self.financial_limit = limit;
+    }
+
     pub(crate) fn bind_accounting_operation(&mut self, operation_id: Option<&str>) {
         self.accounting_operation_id = operation_id.map(str::to_owned);
     }
 }
 
 impl CancellationProbe for ProviderCancellation {
+    fn financial_dispatch_limit(&self) -> Option<vpr_integration::FinancialDispatchLimit> {
+        self.financial_limit
+    }
+
     fn accounting_operation_id(&self) -> Option<&str> {
         self.accounting_operation_id.as_deref()
     }

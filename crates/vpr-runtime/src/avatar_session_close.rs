@@ -33,14 +33,41 @@ impl ActiveSession {
             // Transport closure alone cannot settle billing. On receipt or
             // ledger failure retain the handle for a settlement-only retry.
             if reservation.confirmed_charge()?.is_none() {
+                // Persist confirmed STOP before requesting billing evidence:
+                // the receipt endpoint can fail independently of media closure.
+                reservation.confirm_avatar_stop()?;
                 let evidence = port
                     .closed_session_usage(&handle.provider_session)
                     .map_err(ProviderExecutionError::from)?;
                 reservation.settle(&evidence)?;
+                // A successfully persisted pending receipt remains reserved.
+                // The independent ledger reconciler owns final settlement.
             }
             handle.reservation = None;
         }
         handle.closed = true;
         Ok(())
+    }
+}
+
+/// Compensate a late CREATE without inventing a final charge or releasing an
+/// unresolved hold. The original owner remains responsible for recovery.
+pub(super) fn compensate_cancelled_create(
+    port: &dyn RealtimeAvatarPort,
+    session: &vpr_integration::RealtimeAvatarSession,
+    permit: &crate::provider::ProviderExecutionPermit,
+) {
+    if port.close_session(session).is_err() {
+        return;
+    }
+    if let Some(reservation) = &permit.reservation {
+        let _settlement = reservation
+            .confirm_avatar_stop()
+            .map_err(ProviderExecutionError::from)
+            .and_then(|()| {
+                port.closed_session_usage(session)
+                    .map_err(ProviderExecutionError::from)
+            })
+            .and_then(|evidence| permit.settle(&evidence));
     }
 }

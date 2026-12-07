@@ -93,6 +93,28 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.worker.status("late-id"), (1, "stopped", "session-a"))
         self.assertEqual(self.sender.stopped, 1)
 
+    def test_financial_deadline_is_not_renewed_and_stops_both_tracks(self):
+        with patch.object(mod.time, "time_ns", return_value=1_000_000_000):
+            self.worker.create("financial", 1, maximum_session_ms=1000)
+            with self.assertRaises(RuntimeError):
+                self.worker.create("financial", 1)
+            with self.assertRaises(RuntimeError):
+                self.worker.create("financial", 1, maximum_session_ms=2000)
+            self.assertEqual(self.sender.created, 1)
+            self.worker.reconcile()
+            self.assertEqual(self.sender.stopped, 0)
+        with patch.object(mod.time, "time_ns", return_value=2_000_000_000):
+            row = self.worker.status("financial")
+            with self.worker._active_publication_transaction("financial", row) as active:
+                self.assertFalse(active)
+            self.worker.reconcile()
+            self.assertEqual(
+                self.worker.status_with_stop_confirmation("financial"),
+                (1, "stopped", "session-a", True),
+            )
+            self.worker.reconcile()
+            self.assertEqual(self.sender.stopped, 1)
+
     def test_async_renderer_failure_reuses_durable_cancel_and_verified_stop(self):
         self.worker.create("gpu-failure", 1)
         self.sender.failed_renderer_sessions = lambda: (("gpu-failure", 1),)

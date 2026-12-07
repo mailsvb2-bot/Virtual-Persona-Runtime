@@ -132,13 +132,7 @@ impl ActiveTurn {
             .create_session(&permit.cancellation)
             .map_err(ProviderExecutionError::from)?;
         if vpr_integration::CancellationProbe::is_cancelled(&permit.cancellation) {
-            // Retain funds unless close and final billing evidence are confirmed.
-            if port.close_session(&provider_session).is_ok() && permit.reservation.is_some() {
-                let _settlement = port
-                    .closed_session_usage(&provider_session)
-                    .map_err(ProviderExecutionError::from)
-                    .and_then(|evidence| permit.settle(&evidence));
-            }
+            session_close::compensate_cancelled_create(port, &provider_session, &permit);
             return Err(ProviderExecutionError::Denied(
                 RuntimeDenyReason::TurnCancelled,
             ));

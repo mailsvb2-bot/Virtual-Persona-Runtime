@@ -1,6 +1,6 @@
 //! Localhost-only RT1 browser entry. Uses the existing owner workspace and
 //! visitor conversation, never the owner RT0 engine as a visitor's authority.
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use parking_lot::{Condvar, Mutex};
@@ -19,6 +19,7 @@ mod enrollment;
 mod memory;
 #[path = "http_rt1_owner_controls.rs"]
 mod owner_controls;
+use owner_controls::{owner_provision, owner_revoke, owner_status};
 #[path = "http_rt1_public_origin.rs"]
 mod public_origin;
 #[path = "http_rt1_transport.rs"]
@@ -54,6 +55,8 @@ pub(super) fn static_get_response(path: &str) -> Option<HttpResponse> {
 pub(super) struct Rt1HttpState {
     conversations: Mutex<HashMap<String, Arc<Rt1VisitorConversation>>>,
     pending_starts: Mutex<HashSet<String>>,
+    // Bounded terminal acknowledgements only; never authorize media or START.
+    completed_stops: Mutex<VecDeque<String>>,
     // Retain before CREATE; never hold this lock during provider I/O.
     remote_cleanup: Mutex<HashMap<String, Arc<Rt1RemoteMediaRevocation>>>,
     cleanup_notify: Arc<(Mutex<u64>, Condvar)>,
@@ -229,35 +232,6 @@ pub(super) fn route_post(
 
 type Rt1HttpResult = Result<HttpResponse, HttpResponse>;
 
-fn owner_provision(request: &mut tiny_http::Request) -> Rt1HttpResult {
-    let _: serde_json::Value = parse_json(request)?;
-    let (owner_id, owner_token) = Rt1OwnerController::new()
-        .provision_owner()
-        .map_err(|_| error_response(409, "RT1_OWNER_PROVISION_DENIED"))?;
-    Ok(json_response(
-        200,
-        &serde_json::json!({
-            "owner_id": owner_id,
-            "owner_token": owner_token,
-        }),
-    ))
-}
-
-/// Authenticated canonical owner status; never returns a visitor bearer.
-fn owner_status(request: &mut tiny_http::Request) -> Rt1HttpResult {
-    let body: OwnerToken = parse_json(request)?;
-    let status = Rt1OwnerController::new()
-        .status(&body.owner_token)
-        .map_err(|_| error_response(403, "RT1_OWNER_STATUS_DENIED"))?;
-    // The server controls the public origin; it never trusts the browser.
-    let public_origin = public_origin::configured()
-        .map_err(|()| error_response(503, "RT1_PUBLIC_VISITOR_ORIGIN_INVALID"))?;
-    let mut snapshot =
-        serde_json::to_value(status).map_err(|_| error_response(500, "INTERNAL_ERROR"))?;
-    snapshot["public_visitor_origin"] = serde_json::json!(public_origin);
-    Ok(json_response(200, &snapshot))
-}
-
 fn owner_publish(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpResult {
     let body: OwnerPublish = parse_json(request)?;
     public_origin::publication_qualification()
@@ -298,26 +272,6 @@ fn owner_publish(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpR
     Ok(json_response(
         200,
         &serde_json::json!({"visitor_token": visitor_token}),
-    ))
-}
-
-fn owner_revoke(request: &mut tiny_http::Request, unpublish: bool) -> Rt1HttpResult {
-    let body: OwnerToken = parse_json(request)?;
-    let controller = Rt1OwnerController::new();
-    if unpublish {
-        controller.unpublish(&body.owner_token)
-    } else {
-        controller.pause(&body.owner_token)
-    }
-    .map_err(|_| error_response(403, "RT1_OWNER_ACTION_DENIED"))?;
-    // Publication revoke alone is not an authenticated remote STOP receipt.
-    Ok(json_response(
-        200,
-        &serde_json::json!({
-            "ok": true,
-            "publication_revoked": true,
-            "remote_stop_confirmed": false,
-        }),
     ))
 }
 
@@ -399,6 +353,7 @@ fn reserve_start(state: &Rt1HttpState, id: String) -> Option<PendingStart<'_>> {
     if pending.contains(&id)
         || state.conversations.lock().contains_key(&id)
         || state.remote_cleanup.lock().contains_key(&id)
+        || state.completed_stop(&id)
     {
         return None;
     }
@@ -548,9 +503,44 @@ fn visitor_interrupt(request: &mut tiny_http::Request, state: &AppState) -> Rt1H
     ))
 }
 
+impl Rt1HttpState {
+    fn remember_completed_stop(&self, id: &str) {
+        let mut completed = self.completed_stops.lock();
+        if !completed.iter().any(|entry| entry == id) {
+            if completed.len() >= 256 {
+                completed.pop_front();
+            }
+            completed.push_back(id.to_owned());
+        }
+    }
+
+    fn completed_stop(&self, id: &str) -> bool {
+        self.completed_stops.lock().iter().any(|entry| entry == id)
+    }
+}
+
+fn completed_stop_response() -> HttpResponse {
+    json_response(
+        200,
+        &serde_json::json!({
+            "ok": true,
+            "active": false,
+            "local_stop_confirmed": true,
+            "remote_stop_confirmed": true,
+            "remote_video_stop_confirmed": true,
+        }),
+    )
+}
+
 fn visitor_status(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpResult {
     let body: VisitorSession = parse_json(request)?;
-    let c = lookup(state, &body.session_id)?;
+    let c = match lookup(state, &body.session_id) {
+        Ok(conversation) => conversation,
+        Err(_) if state.rt1.completed_stop(&body.session_id) => {
+            return Ok(completed_stop_response());
+        }
+        Err(error) => return Err(error),
+    };
     // Only an authenticated dual-track worker receipt can confirm remote STOP.
     let stopped = c.remote_media_stop_confirmed();
     let status = serde_json::json!({
@@ -564,8 +554,18 @@ fn visitor_close(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpR
     let body: VisitorSession = parse_json(request)?;
     // Do not erase a session until an actual remote STOP is confirmed.
     // Keep it for a retry if the network is unreachable.
-    let conversation = lookup(state, &body.session_id)?;
+    let conversation = match lookup(state, &body.session_id) {
+        Ok(conversation) => conversation,
+        Err(_) if state.rt1.completed_stop(&body.session_id) => {
+            return Ok(completed_stop_response());
+        }
+        Err(error) => return Err(error),
+    };
     let remote_stop_confirmed = conversation.has_remote_video_stop_receipt_path();
+    let stop = conversation.close();
+    if stop.is_ok() && conversation.remote_media_stop_confirmed() {
+        state.rt1.remember_completed_stop(&body.session_id);
+    }
     // The legacy D-ID DELETE and private Echo disconnect are not independent
     // evidence that BOTH remote RTP senders (audio and video) terminated.
     // Preserve the retry handle until the durable worker confirms both.
@@ -573,7 +573,7 @@ fn visitor_close(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpR
         &state.rt1.conversations,
         &body.session_id,
         &conversation,
-        conversation.close(),
+        stop,
         remote_stop_confirmed,
     )
     .map_err(|code| {

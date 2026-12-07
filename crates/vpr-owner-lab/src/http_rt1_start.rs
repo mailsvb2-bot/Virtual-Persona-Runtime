@@ -193,6 +193,7 @@ fn bind_required_accounting(
     visitor_token: &str,
     owner: &VisitorOwnerBinding,
     worker_available: bool,
+    worker_operation_id: &str,
 ) -> Result<(), HttpResponse> {
     let controller = Rt1OwnerController::new();
     if controller
@@ -202,11 +203,50 @@ fn bind_required_accounting(
         if !worker_available {
             return Err(error_response(503, "RT1_ACCOUNTED_WORKER_REQUIRED"));
         }
-        let pricing = pricing::ServerPricing::load(owner)
+        let pricing = pricing::ServerPricing::load(owner, worker_operation_id)
             .map_err(|_| error_response(503, "RT1_PROVIDER_PRICING_UNVERIFIED"))?;
         controller
             .bind_visitor_accounting(engine, visitor_token, Arc::new(pricing))
             .map_err(|_| error_response(403, "RT1_ACCOUNTING_BIND_DENIED"))?;
+    }
+    Ok(())
+}
+
+// Financial correlation is independent of the browser bearer identity.
+fn worker_operation_identity(token: &str, session_id: &str) -> Result<String, HttpResponse> {
+    let accounted = Rt1OwnerController::new()
+        .visitor_requires_accounting(token)
+        .map_err(|_| error_response(409, "RT1_VISITOR_ACCESS_DENIED"))?;
+    if !accounted {
+        return Ok(session_id.to_owned());
+    }
+    let mut nonce = [0_u8; 16];
+    getrandom::fill(&mut nonce)
+        .map_err(|_| error_response(503, "RT1_SESSION_ENTROPY_UNAVAILABLE"))?;
+    Ok(format!("{:032x}", u128::from_be_bytes(nonce)))
+}
+
+fn ensure_registered_start_active(
+    state: &AppState,
+    session_id: &str,
+    conversation: &Arc<Rt1VisitorConversation>,
+) -> Result<(), HttpResponse> {
+    // Authorization can change after registration or during capability
+    // discovery. Never lose the retry handle when that late check fails.
+    if !conversation.is_active() {
+        let receipt_path = conversation.has_remote_video_stop_receipt_path();
+        if finalize_registered_stop(
+            &state.rt1.conversations,
+            session_id,
+            conversation,
+            conversation.close(),
+            receipt_path,
+        )
+        .is_err()
+        {
+            return Err(error_response(502, "RT1_REMOTE_MEDIA_STOP_UNCONFIRMED"));
+        }
+        return Err(error_response(409, "RT1_VISITOR_REVOKED_DURING_START"));
     }
     Ok(())
 }
@@ -221,13 +261,21 @@ pub(super) fn visitor_start(
     }
     let (manager, owner, scoped) = admitted_visitor_manager(&body.visitor_token)?;
     let (session_id, _reservation) = reserve_session_identity(state)?;
-    let (providers, worker) = selected_provider_bundle(&session_id, &owner, scoped.as_ref())?;
+    let worker_operation_id = worker_operation_identity(&body.visitor_token, &session_id)?;
+    let (providers, worker) =
+        selected_provider_bundle(&worker_operation_id, &owner, scoped.as_ref())?;
     let mut engine = super::super::engine_bootstrap::assemble(providers, true)
         .map_err(|_| error_response(503, "RT1_ENGINE_UNAVAILABLE"))?;
     restore_reviewed_persona_for_visitor(&mut engine, &body.visitor_token)
         .map_err(|_| error_response(409, "RT1_PERSONA_NOT_REVIEWED"))?;
     bind_optional_memory_on_start(&mut engine, body.memory_token.as_deref())?;
-    bind_required_accounting(&mut engine, &body.visitor_token, &owner, worker.is_some())?;
+    bind_required_accounting(
+        &mut engine,
+        &body.visitor_token,
+        &owner,
+        worker.is_some(),
+        &worker_operation_id,
+    )?;
     let started = if let Some(worker) = worker {
         let retry_id = session_id.clone();
         Rt1VisitorConversation::start_with_verified_worker(
@@ -294,24 +342,8 @@ pub(super) fn visitor_start(
             return Err(error_response(409, "RT1_VISITOR_REVOKED_DURING_START"));
         }
     }
-    // Authorization can change after registration or during capability
-    // discovery. Never lose the retry handle when that late check fails.
     let voice_enabled = conversation.supports_private_voice();
-    if !conversation.is_active() {
-        let receipt_path = conversation.has_remote_video_stop_receipt_path();
-        if finalize_registered_stop(
-            &state.rt1.conversations,
-            &session_id,
-            &conversation,
-            conversation.close(),
-            receipt_path,
-        )
-        .is_err()
-        {
-            return Err(error_response(502, "RT1_REMOTE_MEDIA_STOP_UNCONFIRMED"));
-        }
-        return Err(error_response(409, "RT1_VISITOR_REVOKED_DURING_START"));
-    }
+    ensure_registered_start_active(state, &session_id, &conversation)?;
     Ok(visitor_start_grant(
         &session_id,
         bundle,

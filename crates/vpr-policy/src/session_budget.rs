@@ -10,6 +10,8 @@ struct Reservation {
     confirmed: Option<u64>,
     #[serde(default)]
     context: Option<ReservationContext>,
+    #[serde(default)]
+    avatar_stop_confirmed: bool,
 }
 
 /// Immutable correlation facts retained with the original reservation.
@@ -155,6 +157,7 @@ impl SessionBudget {
                 maximum,
                 confirmed: None,
                 context: None,
+                avatar_stop_confirmed: false,
             },
         );
         Ok(())
@@ -265,12 +268,50 @@ impl SessionBudget {
             .ok_or(BudgetDenial::UnknownReservation)
     }
 
+    /// Persist the exact avatar reservation's verified remote STOP before billing.
+    /// No amount is inferred from media termination.
+    /// # Errors
+    /// Denies unknown reservations and non-avatar operations.
+    pub fn confirm_avatar_stop(&mut self, operation: &str) -> Result<(), BudgetDenial> {
+        let entry = self
+            .operations
+            .get_mut(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if entry
+            .context
+            .as_ref()
+            .is_none_or(|context| context.operation_kind != "avatar")
+        {
+            return Err(BudgetDenial::InvalidOperation);
+        }
+        entry.avatar_stop_confirmed = true;
+        Ok(())
+    }
+
+    /// Whether a pending charge may enter receipt reconciliation.
+    /// # Errors
+    /// Denies unknown reservations.
+    pub fn settlement_ready(&self, operation: &str) -> Result<bool, BudgetDenial> {
+        let entry = self
+            .operations
+            .get(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        Ok(entry.avatar_stop_confirmed
+            || entry
+                .context
+                .as_ref()
+                .is_none_or(|context| context.operation_kind != "avatar"))
+    }
+
     /// Record an authenticated, final provider charge. Replaying the same
     /// receipt is harmless. An unknown outcome must not call this method.
     ///
     /// # Errors
     /// Denies missing reservations, conflicting or above-bound receipts.
     pub fn settle(&mut self, operation: &str, amount: u64) -> Result<(), BudgetDenial> {
+        if !self.settlement_ready(operation)? {
+            return Err(BudgetDenial::ConflictingReceipt);
+        }
         let entry = self
             .operations
             .get_mut(operation)
@@ -293,6 +334,46 @@ impl SessionBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn avatar_receipt_waits_for_durable_stop() {
+        let currency = crate::tariffs::Currency::USD;
+        let mut budget = SessionBudget::new_denominated(100, currency);
+        budget.reserve("video", 80).unwrap();
+        budget
+            .bind_context(
+                "video",
+                ReservationContext {
+                    operation_kind: "avatar".into(),
+                    provider: "rt1-operation-worker".into(),
+                    model: "durable-aiortc-pcm".into(),
+                    representation: None,
+                    persona_id: "persona".into(),
+                    persona_version: 1,
+                    currency,
+                    contract_evidence_ref: "verified-contract".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(budget.settlement_ready("video"), Ok(false));
+        assert_eq!(
+            budget.settle("video", 20),
+            Err(BudgetDenial::ConflictingReceipt)
+        );
+        assert_eq!(budget.usage(), Ok((0, 80)));
+        budget.confirm_avatar_stop("video").unwrap();
+        let raw = serde_json::to_string(&budget).unwrap();
+        let mut restored: SessionBudget = serde_json::from_str(&raw).unwrap();
+        assert_eq!(restored.settlement_ready("video"), Ok(true));
+        assert_eq!(
+            restored.settle("video", 81),
+            Err(BudgetDenial::AboveReservation)
+        );
+        restored.settle("video", 20).unwrap();
+        restored.settle("video", 20).unwrap();
+        assert_eq!(restored.usage(), Ok((20, 0)));
+        assert_eq!(restored.remaining(), Ok(80));
+    }
+
     #[test]
     fn unknown_outcomes_retain_funds_and_retries_never_dispatch_twice() {
         let mut budget = SessionBudget::new(100);

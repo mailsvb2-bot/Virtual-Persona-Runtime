@@ -519,3 +519,26 @@ mod concurrency_tests;
 
 #[path = "rt1_remote_media_revocation_late_create_tests.rs"]
 mod late_create_tests;
+
+#[test]
+fn repeated_revoke_does_not_spin_the_cleanup_reconciler() {
+    use std::sync::atomic::AtomicUsize;
+
+    let client = RemoteOperationClient::new(
+        "http://127.0.0.1:1",
+        "worker-secret",
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let remote = Rt1RemoteMediaRevocation::new(client, "expired-budget".into(), 1).unwrap();
+    let notifications = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&notifications);
+    remote.install_revoke_notifier(move || {
+        observed.fetch_add(1, Ordering::AcqRel);
+    });
+    remote.request_revoke();
+    remote.request_revoke();
+    assert_eq!(notifications.load(Ordering::Acquire), 1);
+    assert!(remote.is_revoked());
+    assert!(!remote.is_stop_confirmed());
+}

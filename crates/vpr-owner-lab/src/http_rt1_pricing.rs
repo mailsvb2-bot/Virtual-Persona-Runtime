@@ -6,6 +6,8 @@ use serde::Deserialize;
 mod receipts;
 #[path = "http_rt1_speech_tariff.rs"]
 mod speech_tariff;
+#[path = "http_rt1_stt_tariff.rs"]
+mod stt_tariff;
 #[path = "http_rt1_token_tariff.rs"]
 mod token_tariff;
 pub(crate) use receipts::recover_charge;
@@ -38,6 +40,19 @@ struct Contract {
     final_token_tariff: Option<token_tariff::TokenTariff>,
     #[serde(default)]
     final_speech_tariff: Option<speech_tariff::SpeechTariff>,
+    #[serde(default)]
+    stt_tariff: Option<stt_tariff::SttTariff>,
+    #[serde(default)]
+    avatar_tariff: Option<AvatarTariff>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AvatarTariff {
+    maximum_session_millis: u64,
+    maximum_total_charge: u64,
+    stop_tail_millis: u64,
+    includes_create_stop_and_billing_tail: bool,
 }
 
 #[derive(Debug)]
@@ -46,6 +61,7 @@ pub(super) struct ServerPricing {
     owner_id: String,
     persona_id: String,
     persona_version: u64,
+    worker_operation_id: String,
 }
 
 fn now() -> Result<u64, RuntimeDenyReason> {
@@ -56,7 +72,17 @@ fn now() -> Result<u64, RuntimeDenyReason> {
 }
 
 impl ServerPricing {
-    pub(super) fn load(owner: &VisitorOwnerBinding) -> Result<Self, RuntimeDenyReason> {
+    pub(super) fn load(
+        owner: &VisitorOwnerBinding,
+        worker_operation_id: &str,
+    ) -> Result<Self, RuntimeDenyReason> {
+        if worker_operation_id.len() != 32
+            || !worker_operation_id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
         let raw = std::env::var("VPR_RT1_VERIFIED_PROVIDER_CONTRACTS")
             .map_err(|_| RuntimeDenyReason::EgressDenied)?;
         let contracts: Vec<Contract> =
@@ -77,6 +103,7 @@ impl ServerPricing {
             owner_id: owner.owner_id.clone(),
             persona_id: owner.persona_id.clone(),
             persona_version: owner.persona_version,
+            worker_operation_id: worker_operation_id.to_owned(),
         })
     }
 }
@@ -91,6 +118,41 @@ fn operation_name(operation: ProviderOperation) -> &'static str {
 }
 
 impl VerifiedProviderPricing for ServerPricing {
+    fn avatar_operation_id(&self) -> Option<&str> {
+        Some(&self.worker_operation_id)
+    }
+
+    fn dispatch_limit(
+        &self,
+        operation: ProviderOperation,
+        provider: &ProviderDescriptor,
+    ) -> Option<vpr_integration::FinancialDispatchLimit> {
+        let contract = self.contracts.iter().find(|contract| {
+            contract.operation == operation_name(operation)
+                && contract.provider == provider.provider
+                && contract.model == provider.model
+                && contract.representation == provider.representation
+        })?;
+        if operation == ProviderOperation::Avatar {
+            let tariff = contract.avatar_tariff.as_ref()?;
+            return tariff
+                .maximum_session_millis
+                .checked_sub(tariff.stop_tail_millis)
+                .filter(|duration| *duration > 0)
+                .map(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis);
+        }
+        if let Some(tariff) = &contract.stt_tariff {
+            return Some(tariff.dispatch_limit());
+        }
+        if let Some(tariff) = &contract.final_token_tariff {
+            return Some(token_tariff::dispatch_limit(tariff));
+        }
+        if let Some(tariff) = &contract.final_speech_tariff {
+            return Some(tariff.dispatch_limit());
+        }
+        None
+    }
+
     fn contract_evidence_ref(
         &self,
         operation: ProviderOperation,
@@ -131,7 +193,26 @@ impl VerifiedProviderPricing for ServerPricing {
         {
             return Err(RuntimeDenyReason::EgressDenied);
         }
+        if operation == "avatar" {
+            let tariff = contract
+                .avatar_tariff
+                .as_ref()
+                .ok_or(RuntimeDenyReason::EgressDenied)?;
+            if !(1..=86_400_000).contains(&tariff.maximum_session_millis)
+                || tariff.stop_tail_millis < 5_000
+                || tariff.stop_tail_millis >= tariff.maximum_session_millis
+                || tariff.maximum_total_charge == 0
+                || tariff.maximum_total_charge > contract.maximum_charge
+                || !tariff.includes_create_stop_and_billing_tail
+            {
+                return Err(RuntimeDenyReason::EgressDenied);
+            }
+        } else if contract.avatar_tariff.is_some() {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
         speech_tariff::validate_quote(contract)?;
+        token_tariff::validate_quote(contract)?;
+        stt_tariff::validate_quote(contract)?;
         Ok(VerifiedProviderQuote {
             maximum_charge: contract.maximum_charge,
             currency: contract.currency,
@@ -207,7 +288,9 @@ impl VerifiedProviderPricing for ServerPricing {
         currency: Currency,
         evidence: &UsageEvidence,
     ) -> Result<Option<u64>, RuntimeDenyReason> {
-        if operation != ProviderOperation::Stt || provider.provider != "deepgram" {
+        if operation != ProviderOperation::Avatar
+            && (operation != ProviderOperation::Stt || provider.provider != "deepgram")
+        {
             return self
                 .confirmed_reserved_charge(operation_id, operation, provider, currency, evidence)
                 .map(Some);

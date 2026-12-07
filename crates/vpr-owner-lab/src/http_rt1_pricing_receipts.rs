@@ -63,9 +63,10 @@ pub(super) fn charge_or_pending(
         &context,
     ) else {
         if evidence.provider_charge_microunits.is_none()
-            && operation == "stt"
-            && provider.provider == "deepgram"
-            && deepgram_billing::has_binding(&pricing.owner_id, &context)
+            && (operation == "avatar"
+                || (operation == "stt"
+                    && provider.provider == "deepgram"
+                    && deepgram_billing::has_binding(&pricing.owner_id, &context)))
             && receipt_absent(operation_id)
         {
             return Ok(None);
@@ -102,8 +103,15 @@ pub(crate) fn recover_charge(
     maximum: u64,
     context: &vpr_policy::session_budget::ReservationContext,
 ) -> Option<u64> {
-    inbox_charge(owner, operation, maximum, context)
-        .or_else(|| deepgram_billing::confirmed_charge(owner, operation, maximum, context))
+    if let Some(amount) = inbox_charge(owner, operation, maximum, context) {
+        return Some(amount);
+    }
+    // A conflicting operator receipt must remain quarantined, not be
+    // silently replaced by a different billing source during recovery.
+    if !receipt_absent(operation) {
+        return None;
+    }
+    deepgram_billing::confirmed_charge(owner, operation, maximum, context)
 }
 
 // Synchronous generation must never wait for the Management API.
@@ -116,7 +124,20 @@ fn inbox_charge(
     if operation.len() != 32 || !operation.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let receipt: Receipt = serde_json::from_slice(&read_receipt(operation).ok()?).ok()?;
+    let raw = read_receipt(operation).ok()?;
+    validate_receipt(&raw, owner, operation, maximum, context)
+}
+
+// The same verifier serves live settlement and restart recovery. Keep
+// parsing separate from filesystem access for deterministic acceptance.
+fn validate_receipt(
+    raw: &[u8],
+    owner: &str,
+    operation: &str,
+    maximum: u64,
+    context: &vpr_policy::session_budget::ReservationContext,
+) -> Option<u64> {
+    let receipt: Receipt = serde_json::from_slice(raw).ok()?;
     if receipt.operation_id != operation
         || receipt.owner_id != owner
         || receipt.persona_id != context.persona_id
@@ -181,4 +202,84 @@ fn read_receipt(operation_id: &str) -> Result<Vec<u8>, RuntimeDenyReason> {
 fn read_receipt(_operation_id: &str) -> Result<Vec<u8>, RuntimeDenyReason> {
     // No insecure filesystem fallback on platforms without private-mode checks.
     Err(RuntimeDenyReason::EgressDenied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use vpr_policy::session_budget::{ReservationContext, SessionBudget};
+
+    #[test]
+    fn final_receipt_and_stop_are_independently_required_after_restart() {
+        let owner = "owner-a";
+        let operation = "0123456789abcdef0123456789abcdef";
+        let context = ReservationContext {
+            operation_kind: "avatar".into(),
+            provider: "rt1-operation-worker".into(),
+            model: "durable-aiortc-pcm".into(),
+            representation: None,
+            persona_id: "persona-a".into(),
+            persona_version: 1,
+            currency: Currency::USD,
+            contract_evidence_ref: "test-contract".into(),
+        };
+        let receipt = json!({
+            "operation_id": operation,
+            "owner_id": owner,
+            "persona_id": "persona-a",
+            "persona_version": 1,
+            "operation": "avatar",
+            "provider": "rt1-operation-worker",
+            "model": "durable-aiortc-pcm",
+            "representation": null,
+            "currency": "USD",
+            "charge_microunits": 20,
+            "contract_evidence_ref": "test-contract",
+            "provider_receipt_ref": "fixture-only",
+            "final_charge": true
+        });
+        let verify = |value: &serde_json::Value| {
+            validate_receipt(
+                &serde_json::to_vec(value).unwrap(),
+                owner,
+                operation,
+                80,
+                &context,
+            )
+        };
+        let mut budget = SessionBudget::new_denominated(100, Currency::USD);
+        budget.reserve(operation, 80).unwrap();
+        budget.bind_context(operation, context.clone()).unwrap();
+        let mut restored: SessionBudget =
+            serde_json::from_slice(&serde_json::to_vec(&budget).unwrap()).unwrap();
+        assert_eq!(verify(&receipt), Some(20));
+        assert!(restored.settle(operation, 20).is_err());
+        assert_eq!(restored.usage(), Ok((0, 80)));
+        restored.confirm_avatar_stop(operation).unwrap();
+        for (field, invalid) in [
+            ("owner_id", json!("owner-b")),
+            ("operation_id", json!("other-operation")),
+            ("persona_version", json!(2)),
+            ("currency", json!("EUR")),
+            ("contract_evidence_ref", json!("other-contract")),
+            ("provider_receipt_ref", json!("")),
+            ("final_charge", json!(false)),
+            ("charge_microunits", json!(81)),
+        ] {
+            let mut conflicting = receipt.clone();
+            conflicting[field] = invalid;
+            assert_eq!(verify(&conflicting), None, "{field}");
+            assert_eq!(restored.usage(), Ok((0, 80)));
+        }
+        restored
+            .settle(operation, verify(&receipt).unwrap())
+            .unwrap();
+        restored
+            .settle(operation, verify(&receipt).unwrap())
+            .unwrap();
+        assert!(restored.settle(operation, 21).is_err());
+        assert_eq!(restored.usage(), Ok((20, 0)));
+        assert_eq!(restored.remaining(), Ok(80));
+    }
 }

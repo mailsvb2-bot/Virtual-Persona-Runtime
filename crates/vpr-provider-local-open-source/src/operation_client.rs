@@ -29,6 +29,8 @@ struct OperationRequest<'a> {
     persona_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     persona_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maximum_session_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +48,8 @@ struct PublicationReadiness {
 struct CreateReply {
     operation_id: String,
     session_id: String,
+    #[serde(default)]
+    maximum_session_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -210,7 +214,7 @@ impl RemoteOperationClient {
         // stale visitor tokens and alternate callers cannot allocate media
         // while the real Persona renderer or durable worker admission is down.
         self.publication_ready().map_err(|_| denied())?;
-        self.create_after_readiness(operation_id, generation)
+        self.create_after_readiness(operation_id, generation, None)
     }
 
     /// Cancellation-aware admission for the existing avatar adapter. A
@@ -243,13 +247,23 @@ impl RemoteOperationClient {
                 retryable: false,
             });
         }
-        self.create_after_readiness(operation_id, generation)
+        let maximum_session_ms = match cancellation.financial_dispatch_limit() {
+            Some(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(value))
+                if (1..=86_400_000).contains(&value) =>
+            {
+                Some(value)
+            }
+            None => None,
+            _ => return Err(denied()),
+        };
+        self.create_after_readiness(operation_id, generation, maximum_session_ms)
     }
 
     fn create_after_readiness(
         &self,
         operation_id: &str,
         generation: u64,
+        maximum_session_ms: Option<u64>,
     ) -> Result<String, ProviderError> {
         let response = self
             .client
@@ -259,6 +273,7 @@ impl RemoteOperationClient {
                 generation,
                 persona_id: self.persona_id.as_deref(),
                 persona_version: self.persona_version,
+                maximum_session_ms,
             })
             .send()
             .map_err(|_| denied())?;
@@ -267,7 +282,10 @@ impl RemoteOperationClient {
         }
         let reply: CreateReply =
             super::decode_json_response(response, None).map_err(|_| denied())?;
-        if reply.operation_id != operation_id || reply.session_id.is_empty() {
+        if reply.operation_id != operation_id
+            || reply.session_id.is_empty()
+            || reply.maximum_session_ms != maximum_session_ms
+        {
             return Err(denied());
         }
         Ok(reply.session_id)

@@ -25,19 +25,28 @@ pub(super) fn recover_before_listener() -> Result<(), String> {
     let worker = recover_worker_before_listener();
     publication?;
     worker?;
-    reconcile_budget()
+    reconcile_budget_with_mode(true)
 }
 
 /// Reuse startup reconciliation during normal operation, under the same lease.
 pub(crate) fn reconcile_budget() -> Result<(), String> {
+    reconcile_budget_with_mode(false)
+}
+
+fn reconcile_budget_with_mode(after_restart: bool) -> Result<(), String> {
     if !recovery_required(
         cfg!(windows),
         env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH").as_deref(),
     ) {
         return Ok(());
     }
-    let report = vpr_owner_lab::Rt1WorkspaceService::new()
-        .reconcile_pending_budget(crate::http_rt1::start::pricing::recover_charge)?;
+    let workspace = vpr_owner_lab::Rt1WorkspaceService::new();
+    let verify = crate::http_rt1::start::pricing::recover_charge;
+    let report = if after_restart {
+        workspace.reconcile_pending_budget_after_restart(verify)?
+    } else {
+        workspace.reconcile_pending_budget(verify)?
+    };
     if report.settled != 0 {
         eprintln!(
             "RT1 budget recovery: settled={} unresolved={}",

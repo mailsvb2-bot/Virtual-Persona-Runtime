@@ -24,8 +24,8 @@ class Rt1StartupDispatchFenceTests(unittest.TestCase):
         self.assertLess(start.index("admitted_visitor_manager(&body.visitor_token)?"),
                         start.index("reserve_session_identity(state)?"))
         self.assertLess(start.index("reserve_session_identity(state)?"),
-                        start.index("selected_provider_bundle(&session_id, &owner, scoped.as_ref())?"))
-        self.assertLess(start.index("selected_provider_bundle(&session_id, &owner, scoped.as_ref())?"),
+                        start.index("selected_provider_bundle(&worker_operation_id, &owner, scoped.as_ref())?"))
+        self.assertLess(start.index("selected_provider_bundle(&worker_operation_id, &owner, scoped.as_ref())?"),
                         start.index("engine_bootstrap::assemble(providers, true)"))
         self.assertIn("owner_provider_binding_for_visitor(token)", http)
         self.assertIn("owner_provider_binding_for_owner(owner_token)", http)
