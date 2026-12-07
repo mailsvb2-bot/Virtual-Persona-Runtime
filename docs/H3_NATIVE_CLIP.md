@@ -46,7 +46,10 @@ submission or cancellation retains the hold across runtime restarts. The worker
 must be dedicated to this runtime. To recover an unresolved hold, inspect the
 exact job ID in the journal and confirm the worker is stopped or that the job
 is no longer queued or running; only then may the operator remove the hold.
-No global interrupt or automatic deletion of uncertain holds is permitted.
+The next admitted preview automatically recovers a valid previous hold only
+when the exact job has terminal history and is absent from both worker queues.
+The worker and journal must have one exclusive runtime owner. No global
+interrupt or automatic deletion of uncertain holds is permitted.
 Pass --job-journal /private/h3/job.hold to the preflight command.
 
 ## Acceptance and limits

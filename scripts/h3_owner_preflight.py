@@ -33,8 +33,10 @@ def qualify(args):
     if len(raw) > 1_048_576:
         raise ValueError("workflow exceeds limit")
     journal = pathlib.Path(args.job_journal).resolve()
-    if journal.exists() or not journal.parent.is_dir():
-        raise ValueError("unresolved H3 job or missing private journal directory")
+    if not journal.parent.is_dir():
+        raise ValueError("missing private journal directory")
+    if journal.exists() and (not journal.is_file() or journal.stat().st_size != 36):
+        raise ValueError("invalid H3 job journal requires operator review")
     graph = json.loads(raw)
     if not isinstance(graph, dict) or not graph:
         raise ValueError("API workflow required")

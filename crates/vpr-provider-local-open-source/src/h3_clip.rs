@@ -212,7 +212,7 @@ impl NativeClipPort for H3Clip {
         cancellation: &dyn CancellationProbe,
     ) -> Result<NativeClip, ProviderError> {
         check(cancellation)?;
-        let job = lifecycle::JobHold::acquire(&self.journal, &self.job_id)?;
+        let job = self.acquire_job()?;
         if let Err(error) = check(cancellation) {
             job.release()?;
             return Err(error);
