@@ -46,7 +46,10 @@ pub(super) fn confirmed_charge(
         || tariff.maximum_output_tokens == 0
         || tariff.input_microunits_per_million == 0
         || tariff.output_microunits_per_million == 0
-        || !matches!(provider.provider.as_str(), "anthropic" | "openai-compatible")
+        || !matches!(
+            provider.provider.as_str(),
+            "anthropic" | "openai-compatible"
+        )
         || usage.input_unit != Some(UsageUnit::Token)
         || usage.output_unit != Some(UsageUnit::Token)
     {
@@ -59,7 +62,9 @@ pub(super) fn confirmed_charge(
     }
     let amount = charge(tariff, input, output).ok_or(deny)?;
     if amount > contract.maximum_charge
-        || usage.provider_charge_microunits.is_some_and(|reported| reported != amount)
+        || usage
+            .provider_charge_microunits
+            .is_some_and(|reported| reported != amount)
     {
         return Err(deny);
     }

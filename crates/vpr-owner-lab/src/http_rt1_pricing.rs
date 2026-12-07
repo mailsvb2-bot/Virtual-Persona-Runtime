@@ -156,7 +156,8 @@ impl VerifiedProviderPricing for ServerPricing {
         evidence: &UsageEvidence,
     ) -> Result<u64, RuntimeDenyReason> {
         if operation == ProviderOperation::Llm
-            && let Some(amount) = token_tariff::confirmed_charge(self, provider, currency, evidence)?
+            && let Some(amount) =
+                token_tariff::confirmed_charge(self, provider, currency, evidence)?
         {
             return Ok(amount);
         }
