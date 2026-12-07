@@ -159,7 +159,12 @@ impl Rt1RemoteMediaRevocation {
     /// Revoke authority synchronously, then wake the already-running cleanup
     /// reconciler. Never wait for remote network I/O or the SDP STOP mutex.
     pub fn request_revoke(&self) {
-        self.revoked.store(true, Ordering::Release);
+        // Repeated local cleanup must not continually wake its own retry loop.
+        // Late CREATE has its own identity-bound notification; unresolved
+        // STOP is also retried periodically by the existing reconciler.
+        if self.revoked.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let notify = self.revoke_notifier.lock().clone();
         if let Some(notify) = notify {
             notify();
