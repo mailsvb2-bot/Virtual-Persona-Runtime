@@ -93,10 +93,7 @@ impl H3Clip {
         })
     }
 
-    fn financial_duration(
-        &self,
-        cancellation: &dyn CancellationProbe,
-    ) -> Result<Duration, ProviderError> {
+    fn financial_duration(cancellation: &dyn CancellationProbe) -> Result<Duration, ProviderError> {
         match cancellation.financial_dispatch_limit() {
             Some(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(ms)) if ms > 0 => {
                 Ok(Duration::from_millis(ms))
@@ -145,7 +142,7 @@ impl H3Clip {
         if accepted["prompt_id"] != self.job_id {
             return Err(invalid());
         }
-        let deadline = Instant::now() + MAX_WAIT.min(self.financial_duration(cancellation)?);
+        let deadline = Instant::now() + MAX_WAIT.min(Self::financial_duration(cancellation)?);
         loop {
             check(cancellation)?;
             if Instant::now() >= deadline {
@@ -232,7 +229,7 @@ impl NativeClipPort for H3Clip {
         cancellation: &dyn CancellationProbe,
     ) -> Result<NativeClip, ProviderError> {
         check(cancellation)?;
-        self.financial_duration(cancellation)?;
+        Self::financial_duration(cancellation)?;
         if cancellation.accounting_operation_id() != Some(self.job_id.replace('-', "").as_str()) {
             return Err(invalid());
         }
