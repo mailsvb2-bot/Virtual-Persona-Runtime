@@ -53,15 +53,19 @@ impl H3Clip {
     pub(super) fn acquire_job(&self) -> Result<JobHold, ProviderError> {
         match std::fs::symlink_metadata(&self.journal) {
             Ok(meta) if meta.is_file() && meta.len() == 36 => {
-                let mut id = String::new();
-                OpenOptions::new()
+                let mut file = OpenOptions::new()
                     .read(true)
                     .open(&self.journal)
-                    .and_then(|file| file.take(37).read_to_string(&mut id))
                     .map_err(|_| unavailable())?;
-                if !valid_job_id(&id)
-                    || !self.job_is_terminal(&id)
-                    || !self.queue_excludes_job(&id)
+                let mut raw = [0_u8; 36];
+                file.read_exact(&mut raw).map_err(|_| unavailable())?;
+                if file.read(&mut [0_u8; 1]).map_err(|_| unavailable())? != 0 {
+                    return Err(unavailable());
+                }
+                let id = std::str::from_utf8(&raw).map_err(|_| unavailable())?;
+                if !valid_job_id(id)
+                    || !self.job_is_terminal(id)
+                    || !self.queue_excludes_job(id)
                 {
                     return Err(unavailable());
                 }
