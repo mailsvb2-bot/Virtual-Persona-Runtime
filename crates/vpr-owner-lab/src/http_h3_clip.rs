@@ -69,7 +69,11 @@ fn provider(config: &Binding) -> Result<H3Clip, HttpResponse> {
     if bytes.len() > 1_048_576 {
         return Err(unavailable());
     }
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(&bytes) {
+        digest.push(char::from(super::HEX[usize::from(byte >> 4)]));
+        digest.push(char::from(super::HEX[usize::from(byte & 0x0f)]));
+    }
     if config.workflow_sha256 != digest {
         return Err(error_response(403, "H3_WORKFLOW_DIGEST_MISMATCH"));
     }
