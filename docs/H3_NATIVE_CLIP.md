@@ -67,3 +67,20 @@ Pass --job-journal /private/h3/job.hold to the preflight command.
 References: https://docs.comfy.org/tutorials/video/minimax/minimax-h3
 https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod
 https://github.com/Comfy-Org/ComfyUI/blob/master/openapi.yaml
+
+## Retention and financial admission
+
+Configure output_directory as the absolute dedicated ComfyUI output directory
+and VPR_H3_ACCOUNTING_VISITOR_TOKEN as an operator-only canonical scoped
+credential for the same reviewed Persona. The existing verified Avatar contract,
+rights and owner budget are mandatory. The job UUID without hyphens correlates
+the financial reservation. Deadline includes the submission request; late
+downloads are rejected. Unconfirmed charges retain the canonical hold.
+
+After exact job termination and a completely idle dedicated queue, the adapter
+deletes the matching output files, requests ComfyUI model unload and memory
+release, and deletes only the exact job history. It verifies history absence
+and queue emptiness. An HTTP free acknowledgement is NOT evidence of physical
+GPU memory release. A crash between history deletion and hold release requires
+operator recovery; do not clear a journal merely because history is missing.
+No live GPU acceptance or independent crash-kill guarantee is claimed.

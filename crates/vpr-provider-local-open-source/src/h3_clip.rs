@@ -128,6 +128,7 @@ impl H3Clip {
         cancellation: &dyn CancellationProbe,
     ) -> Result<NativeClip, ProviderError> {
         check(cancellation)?;
+        let deadline = Instant::now() + MAX_WAIT.min(Self::financial_duration(cancellation)?);
         let mut graph = self.graph.clone();
         let prefix = format!("vpr-h3-{}", self.job_id);
         graph[&self.prompt_node]["inputs"]["value"] = json!(prompt);
@@ -142,7 +143,6 @@ impl H3Clip {
         if accepted["prompt_id"] != self.job_id {
             return Err(invalid());
         }
-        let deadline = Instant::now() + MAX_WAIT.min(Self::financial_duration(cancellation)?);
         loop {
             check(cancellation)?;
             if Instant::now() >= deadline {
@@ -157,7 +157,14 @@ impl H3Clip {
                 cancellation,
             )?;
             if let Some(record) = history.get(&self.job_id) {
-                return self.download(record, &prefix, cancellation);
+                let clip = self.download(record, &prefix, cancellation)?;
+                if Instant::now() >= deadline {
+                    return Err(ProviderError {
+                        kind: ProviderErrorKind::Timeout,
+                        retryable: false,
+                    });
+                }
+                return Ok(clip);
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -182,7 +189,7 @@ impl H3Clip {
         }
         let file = &files[0];
         let filename = file["filename"].as_str().ok_or_else(invalid)?;
-        if !filename.starts_with(prefix)
+        if !filename.starts_with(&format!("{prefix}_"))
             || !std::path::Path::new(filename)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
@@ -246,10 +253,10 @@ impl NativeClipPort for H3Clip {
             if !self.completed_job_is_quiescent() {
                 return Err(unavailable());
             }
-            self.remove_job_outputs(&self.job_id)?;
+            self.purge_completed_job(&self.job_id)?;
             job.release()?;
         } else if self.cancel_and_confirm() {
-            self.remove_job_outputs(&self.job_id)?;
+            self.purge_completed_job(&self.job_id)?;
             job.release()?;
         }
         result

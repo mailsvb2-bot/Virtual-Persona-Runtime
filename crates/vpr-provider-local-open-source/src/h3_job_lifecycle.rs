@@ -66,7 +66,7 @@ impl H3Clip {
                 if !valid_job_id(id) || !self.job_is_terminal(id) || !self.queue_excludes_job(id) {
                     return Err(unavailable());
                 }
-                self.remove_job_outputs(id)?;
+                self.purge_completed_job(id)?;
                 // Do not recover merely from an empty queue: submission could
                 // have been lost. The exact terminal history is mandatory.
                 JobHold {
@@ -98,6 +98,45 @@ impl H3Clip {
             std::fs::remove_file(entry.path()).map_err(|_| unavailable())?;
         }
         Ok(())
+    }
+
+    // Dedicated worker only: no global free or history deletion on a shared queue.
+    // The durable job hold remains until cleanup succeeds.
+    pub(super) fn purge_completed_job(&self, id: &str) -> Result<(), ProviderError> {
+        if !valid_job_id(id) || !self.worker_is_idle() {
+            return Err(unavailable());
+        }
+        self.remove_job_outputs(id)?;
+        self.client
+            .post(self.url("free")?)
+            .json(&serde_json::json!({"unload_models": true, "free_memory": true}))
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|_| unavailable())?;
+        // ComfyUI's /free acknowledges a request, not physical VRAM release.
+        // Delete the exact job's prompt/history only, not the entire history.
+        self.client
+            .post(self.url("history")?)
+            .json(&serde_json::json!({"delete": [id]}))
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|_| unavailable())?;
+        if !self.worker_is_idle()
+            || !self.worker_json(&format!("history/{id}")).is_some_and(|history| {
+                history.as_object().is_some_and(|entries| entries.is_empty())
+            })
+        {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
+    fn worker_is_idle(&self) -> bool {
+        self.worker_json("queue").is_some_and(|queue| {
+            ["queue_running", "queue_pending"].iter().all(|key| {
+                queue[*key].as_array().is_some_and(Vec::is_empty)
+            })
+        })
     }
 
     fn worker_json(&self, path: &str) -> Option<Value> {
