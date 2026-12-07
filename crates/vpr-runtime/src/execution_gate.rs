@@ -17,6 +17,7 @@ pub(crate) struct SessionExecutionGate {
     inner: Arc<RwLock<()>>,
     pending: Arc<PendingProviderEgress>,
     tcp_responses: Arc<PendingTcpResponses>,
+    accounting: Arc<std::sync::OnceLock<Arc<dyn crate::ProviderAccounting>>>,
 }
 
 #[derive(Debug)]
@@ -83,6 +84,28 @@ impl Drop for ProviderEgressGuard {
 }
 
 impl SessionExecutionGate {
+    pub(crate) fn bind_accounting(
+        &self,
+        accounting: Arc<dyn crate::ProviderAccounting>,
+    ) -> Result<(), ()> {
+        self.accounting.set(accounting).map_err(|_| ())
+    }
+
+    pub(crate) fn has_accounting(&self) -> bool {
+        self.accounting.get().is_some()
+    }
+
+    pub(crate) fn reserve_provider(
+        &self,
+        operation: crate::ProviderOperation,
+        provider: &vpr_integration::ProviderDescriptor,
+    ) -> Result<Option<Box<dyn crate::ProviderReservation>>, crate::RuntimeDenyReason> {
+        self.accounting
+            .get()
+            .map(|accounting| accounting.reserve(operation, provider))
+            .transpose()
+    }
+
     pub(crate) fn read(&self) -> Result<RwLockReadGuard<'_, ()>, ()> {
         self.inner.read().map_err(|_| ())
     }

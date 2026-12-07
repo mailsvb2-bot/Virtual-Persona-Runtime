@@ -112,6 +112,15 @@ impl TtsPort for OpenAiSpeechTts {
         if cancellation.is_cancelled() {
             return Err(cancelled());
         }
+        if let Some(limit) = cancellation.financial_dispatch_limit() {
+            if !matches!(
+                limit,
+                vpr_integration::FinancialDispatchLimit::TextCharacters(maximum)
+                    if u64::try_from(request.text.chars().count()).is_ok_and(|count| count <= maximum)
+            ) {
+                return Err(invalid_response());
+            }
+        }
         if request.text.trim().is_empty() {
             return Err(invalid_response());
         }
@@ -138,13 +147,16 @@ impl TtsPort for OpenAiSpeechTts {
             return Err(map_status(response.status().as_u16()));
         }
         if self.config.stream_pcm {
-            return stream_pcm_body(
+            let mut usage = stream_pcm_body(
                 &self.client,
                 response,
                 cancellation,
                 sink,
                 request.text.chars().count(),
-            );
+            )?;
+            // Constructor restricts streaming to the local Piper bridge.
+            usage.provider_charge_microunits = Some(0);
+            return Ok(usage);
         }
         let wav = read_body(&self.client, response, cancellation)?;
         let audio = decode_pcm_wav(&wav)?;
@@ -164,6 +176,9 @@ impl TtsPort for OpenAiSpeechTts {
             input_unit: Some(UsageUnit::TextCharacter),
             output_units: Some(output_millis),
             output_unit: Some(UsageUnit::AudioMillisecond),
+            provider_charge_microunits: (self.config.provider_name == "windows-sapi"
+                && is_loopback_endpoint(&self.config.endpoint))
+            .then_some(0),
             ..UsageEvidence::default()
         })
     }

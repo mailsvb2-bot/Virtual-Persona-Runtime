@@ -113,6 +113,15 @@ impl TtsPort for ElevenLabsTts {
         if cancellation.is_cancelled() {
             return Err(cancelled());
         }
+        if let Some(limit) = cancellation.financial_dispatch_limit() {
+            if !matches!(
+                limit,
+                vpr_integration::FinancialDispatchLimit::TextCharacters(maximum)
+                    if u64::try_from(request.text.chars().count()).is_ok_and(|count| count <= maximum)
+            ) {
+                return Err(invalid_response());
+            }
+        }
         if request.text.trim().is_empty() {
             return Err(invalid_response());
         }

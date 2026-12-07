@@ -22,6 +22,7 @@ type StopCallback = Arc<dyn Fn() + Send + Sync>;
 struct ManagedVisitor {
     owner_id: String,
     authority: Rt1VisitorSession,
+    accounted_engine: bool,
     revoked: AtomicBool,
     stopped: AtomicBool,
     /// Pure runtime authority cancellation; NEVER provider/network I/O.
@@ -119,6 +120,16 @@ impl VisitorSessionManager {
         fast_revoke: impl Fn() + Send + Sync + 'static,
         stop: impl Fn() + Send + Sync + 'static,
     ) -> Result<String, String> {
+        self.open_with_accounting(visitor_token, false, fast_revoke, stop)
+    }
+
+    pub(crate) fn open_with_accounting(
+        &self,
+        visitor_token: String,
+        accounted_engine: bool,
+        fast_revoke: impl Fn() + Send + Sync + 'static,
+        stop: impl Fn() + Send + Sync + 'static,
+    ) -> Result<String, String> {
         // Admission reads canonical durable state. Never create a local session
         // before the publication is authorized.
         let authority = Rt1VisitorSession::admit(Arc::clone(&self.workspace), visitor_token)?;
@@ -133,6 +144,7 @@ impl VisitorSessionManager {
         let session = Arc::new(ManagedVisitor {
             owner_id,
             authority,
+            accounted_engine,
             revoked: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             fast_revoke: Arc::new(fast_revoke),
@@ -213,9 +225,12 @@ impl VisitorSessionManager {
         session_id: &str,
     ) -> Result<VisitorEgressPermit, String> {
         let session = self.lookup(session_id)?;
-        let admission = session
-            .authority
-            .admit_provider_egress(|| session.egress.admit(&session.revoked));
+        let register = || session.egress.admit(&session.revoked);
+        let admission = if session.accounted_engine {
+            session.authority.admit_accounted_local_egress(register)
+        } else {
+            session.authority.admit_provider_egress(register)
+        };
         if admission.is_err() {
             // The publication transaction is released before this check.
             // A stale Persona must revoke and STOP the existing transport,

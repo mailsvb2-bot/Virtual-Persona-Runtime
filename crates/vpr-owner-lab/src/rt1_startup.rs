@@ -24,7 +24,53 @@ pub(super) fn recover_before_listener() -> Result<(), String> {
     // or the worker's verified audio/video STOP remains unresolved.
     let worker = recover_worker_before_listener();
     publication?;
-    worker
+    worker?;
+    reconcile_budget_with_mode(true)
+}
+
+/// Reuse startup reconciliation during normal operation, under the same lease.
+pub(crate) fn reconcile_budget() -> Result<(), String> {
+    reconcile_budget_with_mode(false)
+}
+
+fn reconcile_budget_with_mode(after_restart: bool) -> Result<(), String> {
+    if !recovery_required(
+        cfg!(windows),
+        env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH").as_deref(),
+    ) {
+        return Ok(());
+    }
+    let workspace = vpr_owner_lab::Rt1WorkspaceService::new();
+    let verify = crate::http_rt1::start::pricing::recover_charge;
+    let report = if after_restart {
+        workspace.reconcile_pending_budget_after_restart(verify)?
+    } else {
+        workspace.reconcile_pending_budget(verify)?
+    };
+    if report.settled != 0 {
+        eprintln!(
+            "RT1 budget recovery: settled={} unresolved={}",
+            report.settled, report.unresolved
+        );
+    }
+    Ok(())
+}
+
+/// Read-only billing polling must never hold up the media STOP coordinator.
+pub(super) fn spawn_budget_reconciler(
+    state: std::sync::Weak<crate::AppState>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("vpr-rt1-budget-reconciler".into())
+        .spawn(move || {
+            while state.strong_count() != 0 {
+                if reconcile_budget().is_err() {
+                    eprintln!("RT1 budget reconciliation failed; reserves retained");
+                }
+                std::thread::sleep(Duration::from_secs(30));
+            }
+        })?;
+    Ok(())
 }
 
 /// Reconcile the worker's durable operation inventory after Owner Lab loses

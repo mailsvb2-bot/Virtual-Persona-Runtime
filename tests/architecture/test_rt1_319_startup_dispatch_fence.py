@@ -24,8 +24,8 @@ class Rt1StartupDispatchFenceTests(unittest.TestCase):
         self.assertLess(start.index("admitted_visitor_manager(&body.visitor_token)?"),
                         start.index("reserve_session_identity(state)?"))
         self.assertLess(start.index("reserve_session_identity(state)?"),
-                        start.index("selected_provider_bundle(&session_id, &owner, scoped.as_ref())?"))
-        self.assertLess(start.index("selected_provider_bundle(&session_id, &owner, scoped.as_ref())?"),
+                        start.index("selected_provider_bundle(&worker_operation_id, &owner, scoped.as_ref())?"))
+        self.assertLess(start.index("selected_provider_bundle(&worker_operation_id, &owner, scoped.as_ref())?"),
                         start.index("engine_bootstrap::assemble(providers, true)"))
         self.assertIn("owner_provider_binding_for_visitor(token)", http)
         self.assertIn("owner_provider_binding_for_owner(owner_token)", http)
@@ -39,12 +39,17 @@ class Rt1StartupDispatchFenceTests(unittest.TestCase):
         start = conversation.split("fn start_inner(", 1)[1].split(
             "    pub fn start_diagnostic(", 1
         )[0]
-        self.assertLess(start.index("manager.open_with_fast_revoke("),
+        self.assertLess(start.index("manager.open_with_accounting("),
                         start.index("manager.authorize_persona("))
         self.assertLess(start.index("manager.authorize_persona("),
                         start.index("helpers::start_engine_with_provider_egress("))
         self.assertLess(start.index("register(remote)"),
                         start.index("helpers::start_engine_with_provider_egress("))
+        self.assertIn("engine.has_provider_accounting()", start)
+        manager = source("rt1_visitor_session_manager.rs")
+        self.assertIn("self.open_with_accounting(visitor_token, false, fast_revoke, stop)", manager)
+        self.assertIn("session.authority.admit_accounted_local_egress(register)", manager)
+        self.assertIn("session.authority.admit_provider_egress(register)", manager)
         self.assertIn("remote.request_revoke()", start)
         self.assertIn("manager.close(&id)", start)
         self.assertIn("engine.stop_visitor_provider_confirmed()", start)
@@ -70,6 +75,10 @@ class Rt1StartupDispatchFenceTests(unittest.TestCase):
         self.assertLess(diagnostic.index("manager.open_with_fast_revoke("),
                         diagnostic.index("register_cleanup(Arc::clone(&remote))"))
         self.assertLess(diagnostic.index("register_cleanup(Arc::clone(&remote))"),
+                        diagnostic.index(".create(&operation_id, 1)"))
+        self.assertLess(diagnostic.index("register_cleanup(Arc::clone(&remote))"),
+                        diagnostic.index("manager.begin_provider_egress(&id)?"))
+        self.assertLess(diagnostic.index("manager.begin_provider_egress(&id)?"),
                         diagnostic.index(".create(&operation_id, 1)"))
         self.assertLess(diagnostic.index(".create(&operation_id, 1)"),
                         diagnostic.index("remote.record_created_session(&session_id)?"))

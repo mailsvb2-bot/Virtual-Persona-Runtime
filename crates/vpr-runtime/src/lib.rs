@@ -12,6 +12,8 @@ mod media_delivery;
 mod media_timeline;
 mod output;
 mod provider;
+mod provider_accounting;
+pub use provider_accounting::{ProviderAccounting, ProviderOperation, ProviderReservation};
 mod session;
 mod turn;
 mod turn_state;

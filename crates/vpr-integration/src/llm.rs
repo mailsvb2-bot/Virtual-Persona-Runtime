@@ -15,6 +15,37 @@ pub struct LlmRequest {
     pub user_input: String,
 }
 
+impl LlmRequest {
+    /// Check the exact input fields of the supported two-message wire
+    /// adapters against a contract-attested model-specific upper bound.
+    /// No generic token estimate is treated as authoritative.
+    #[must_use]
+    pub fn fits_financial_input_limit(&self, limit: crate::FinancialDispatchLimit) -> bool {
+        let crate::FinancialDispatchLimit::LlmTokens {
+            maximum_input_tokens,
+            tokens_per_input_byte_upper_bound,
+            framing_tokens_upper_bound,
+            ..
+        } = limit
+        else {
+            return false;
+        };
+        if tokens_per_input_byte_upper_bound == 0 || framing_tokens_upper_bound == 0 {
+            return false;
+        }
+        let bytes = self
+            .instructions
+            .as_ref()
+            .map_or(0, String::len)
+            .checked_add(self.user_input.len())
+            .and_then(|length| u64::try_from(length).ok());
+        bytes
+            .and_then(|length| length.checked_mul(u64::from(tokens_per_input_byte_upper_bound)))
+            .and_then(|tokens| tokens.checked_add(framing_tokens_upper_bound))
+            .is_some_and(|tokens| tokens <= maximum_input_tokens)
+    }
+}
+
 mod sealed {
     pub trait GeneratedTextSink {}
 }

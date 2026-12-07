@@ -39,7 +39,7 @@ pub(super) fn cleanup_failed_start(
     original_error: String,
 ) -> String {
     let cleanup = engine
-        .visitor_avatar_stop_handle()
+        .session_revocation_handle()
         .map(|_| engine.stop_visitor_provider_confirmed());
     let _ = manager.close(session_id);
     if remote.is_some_and(|worker| worker.revoke_confirmed().is_err()) {

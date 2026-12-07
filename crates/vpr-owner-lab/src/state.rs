@@ -169,6 +169,7 @@ pub struct OwnerLabEngine {
     tts_fallback: Option<Box<dyn TtsPort>>,
     tts_fallback_name: Option<String>,
     session: Option<ActiveSession>,
+    provider_accounting: Option<Arc<dyn vpr_runtime::ProviderAccounting>>,
     avatar: Option<RealtimeAvatarHandle>,
     session_audience: Option<LabSessionAudience>,
     session_counter: u64,
@@ -202,6 +203,7 @@ impl OwnerLabEngine {
             tts_fallback: None,
             tts_fallback_name: None,
             session: None,
+            provider_accounting: None,
             avatar: None,
             session_audience: None,
             session_counter: 0,
@@ -331,6 +333,7 @@ impl OwnerLabEngine {
             self.persona_identity().id().clone(),
             SessionSecurityConfig::new(authority, None, true, ConsentState::Granted, false),
         );
+        self.bind_session_accounting(&mut session)?;
         session.activate().map_err(LabError::Runtime)?;
         if mode != SessionMode::Avatar {
             self.session = Some(session);
@@ -365,20 +368,16 @@ impl OwnerLabEngine {
             }
         };
         let mut client_control = handle.client_control().map(LabClientControl::from);
-        if let Some(control) = client_control
+        let preparation = if let Some(control) = client_control
             .as_mut()
             .filter(|control| control.interrupt && !control.interrupt_requires_playback_id)
         {
-            control.prepared_interrupt = Some(
-                turn.prepare_realtime_avatar_client_interrupt(
-                    self.provider.as_ref(),
-                    &handle,
-                    None,
-                )
-                .map_err(map_provider_execution)?
-                .into(),
-            );
-        }
+            turn.prepare_realtime_avatar_client_interrupt(self.provider.as_ref(), &handle, None)
+                .map(|prepared| control.prepared_interrupt = Some(prepared.into()))
+                .map_err(map_provider_execution)
+        } else {
+            Ok(())
+        };
         let bundle = signal_bundle(
             self.provider.as_ref(),
             &handle,
@@ -389,7 +388,7 @@ impl OwnerLabEngine {
         self.avatar = Some(handle);
         self.session_mode = SessionMode::Avatar;
         self.session_audience = Some(audience);
-        Ok(bundle)
+        preparation.map(|()| bundle)
     }
 
     /// Revokes canonical authority first, then best-effort closes the remote avatar resource.
@@ -406,6 +405,14 @@ impl OwnerLabEngine {
     /// # Errors
     /// Returns a stable reason and never marks provider cleanup complete unless confirmed.
     pub fn close(&mut self) -> Result<(), LabError> {
+        // Withdraw local authority before attempting fallible remote cleanup.
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.state() == RealtimeSessionState::Active)
+        {
+            self.revoke_authority()?;
+        }
         self.cancel_avatar_preparation();
         self.close_avatar_resource()?;
         let session = self.session.as_mut().ok_or(LabError::InvalidState)?;
@@ -560,6 +567,7 @@ const fn map_owner_context_error(error: OwnerContextError) -> LabError {
 pub mod browser_audio;
 mod client_control;
 mod persistence;
+mod provider_accounting;
 mod readiness;
 mod session_revocation;
 mod signaling;

@@ -15,7 +15,10 @@ use crate::audio_stage_timing::{RealtimeAudioStageTimings, elapsed_stage, log_pc
 use crate::avatar_output_error::RealtimeAvatarOutputError;
 use crate::error::{ProviderExecutionError, RuntimeDenyReason};
 use crate::provider::ProviderOperation;
-use crate::{ActiveSession, ActiveTurn, OutputDeliveryHandle};
+use crate::{ActiveTurn, OutputDeliveryHandle};
+
+#[path = "avatar_session_close.rs"]
+mod session_close;
 
 pub struct RealtimeAvatarHandle {
     session_id: SessionId,
@@ -23,6 +26,8 @@ pub struct RealtimeAvatarHandle {
     provider_session: RealtimeAvatarSession,
     client_control: Option<RealtimeAvatarClientControl>,
     closed: bool,
+    reservation: Option<Box<dyn crate::ProviderReservation>>,
+    remote_closed: bool,
 }
 
 impl Debug for RealtimeAvatarHandle {
@@ -43,6 +48,7 @@ impl RealtimeAvatarHandle {
         provider: Arc<dyn RealtimeAvatarPort>,
     ) -> Option<RealtimeAvatarStopHandle> {
         if self.closed
+            || self.remote_closed
             || !matches!(
                 self.provider_session.transport,
                 RealtimeAvatarTransport::LiveKit { .. }
@@ -113,14 +119,20 @@ impl ActiveTurn {
         &self,
         port: &dyn RealtimeAvatarPort,
     ) -> Result<RealtimeAvatarHandle, ProviderExecutionError> {
-        let permit = self
-            .issue_provider_operation(ProviderOperation::Avatar)
+        if self.gate.has_accounting() && !port.supports_accounted_session() {
+            return Err(ProviderExecutionError::Denied(
+                RuntimeDenyReason::EgressDenied,
+            ));
+        }
+        let mut permit = self
+            .issue_provider_operation(ProviderOperation::Avatar, &port.descriptor())
             .map_err(ProviderExecutionError::from)?;
+        permit.authorize_dispatch()?;
         let provider_session = port
             .create_session(&permit.cancellation)
             .map_err(ProviderExecutionError::from)?;
         if vpr_integration::CancellationProbe::is_cancelled(&permit.cancellation) {
-            let _cleanup = port.close_session(&provider_session);
+            session_close::compensate_cancelled_create(port, &provider_session, &permit);
             return Err(ProviderExecutionError::Denied(
                 RuntimeDenyReason::TurnCancelled,
             ));
@@ -132,6 +144,8 @@ impl ActiveTurn {
             provider_session,
             client_control,
             closed: false,
+            reservation: permit.reservation.take(),
+            remote_closed: false,
         })
     }
 
@@ -146,7 +160,7 @@ impl ActiveTurn {
         answer: &WebRtcSessionDescription,
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
-        let permit = self.avatar_permit()?;
+        let permit = self.avatar_permit(port, handle)?;
         port.submit_answer(&handle.provider_session, answer, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
@@ -162,7 +176,7 @@ impl ActiveTurn {
         candidate: &WebRtcIceCandidate,
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
-        let permit = self.avatar_permit()?;
+        let permit = self.avatar_permit(port, handle)?;
         port.submit_ice_candidate(&handle.provider_session, candidate, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
@@ -178,7 +192,7 @@ impl ActiveTurn {
         text: &str,
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
-        let permit = self.avatar_permit()?;
+        let permit = self.avatar_permit(port, handle)?;
         port.speak_text(&handle.provider_session, text, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
@@ -199,7 +213,7 @@ impl ActiveTurn {
         self.validate_avatar_handle(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let permit = self
-            .avatar_permit()
+            .avatar_permit(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let segment_id = self
             .begin_output_segment()
@@ -252,7 +266,7 @@ impl ActiveTurn {
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
         let audio = self.authorized_realtime_pcm(tts, text)?;
-        let permit = self.avatar_permit()?;
+        let permit = self.avatar_permit(port, handle)?;
         port.speak_pcm(
             &handle.provider_session,
             audio.pcm(),
@@ -295,7 +309,7 @@ impl ActiveTurn {
         let first_pcm_millis = elapsed_stage(stage_started);
         // A fresh permit is mandatory AFTER potentially slow synthesis.
         let permit = self
-            .avatar_permit()
+            .avatar_permit(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let segment_id = self
             .begin_output_segment()
@@ -338,7 +352,7 @@ impl ActiveTurn {
         self.validate_avatar_handle(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let avatar_permit = self
-            .avatar_permit()
+            .avatar_permit(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let segment_id = self
             .begin_output_segment()
@@ -446,7 +460,7 @@ impl ActiveTurn {
         audio_url: &str,
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
-        let permit = self.avatar_permit()?;
+        let permit = self.avatar_permit(port, handle)?;
         port.speak_audio_url(&handle.provider_session, audio_url, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
@@ -493,7 +507,7 @@ impl ActiveTurn {
                 },
             ));
         }
-        let permit = self.avatar_permit()?;
+        let permit = self.avatar_permit(port, handle)?;
         port.prepare_client_interrupt(&handle.provider_session, playback_id, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
@@ -514,7 +528,7 @@ impl ActiveTurn {
         self.validate_avatar_handle(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let permit = self
-            .avatar_permit()
+            .avatar_permit(port, handle)
             .map_err(RealtimeAvatarOutputError::Provider)?;
         let segment_id = self
             .begin_output_segment()
@@ -537,16 +551,28 @@ impl ActiveTurn {
         handle: &RealtimeAvatarHandle,
     ) -> Result<(), ProviderExecutionError> {
         self.validate_avatar_handle(port, handle)?;
-        let permit = self.avatar_permit()?;
+        let permit = self.avatar_permit(port, handle)?;
         port.interrupt(&handle.provider_session, &permit.cancellation)
             .map_err(ProviderExecutionError::from)
     }
 
     fn avatar_permit(
         &self,
+        port: &dyn RealtimeAvatarPort,
+        handle: &RealtimeAvatarHandle,
     ) -> Result<crate::provider::ProviderExecutionPermit, ProviderExecutionError> {
-        self.issue_provider_operation(ProviderOperation::Avatar)
-            .map_err(ProviderExecutionError::from)
+        self.validate_avatar_handle(port, handle)?;
+        let operation = ProviderOperation::Avatar;
+        let permit =
+            self.issue_provider_permit(&operation.required_scope(), operation.data_class())?;
+        if let Some(reservation) = &handle.reservation {
+            reservation.authorize_continuation()?;
+        } else if self.gate.has_accounting() {
+            return Err(ProviderExecutionError::Denied(
+                RuntimeDenyReason::EgressDenied,
+            ));
+        }
+        Ok(permit)
     }
 
     fn validate_avatar_handle(
@@ -555,6 +581,7 @@ impl ActiveTurn {
         handle: &RealtimeAvatarHandle,
     ) -> Result<(), ProviderExecutionError> {
         if handle.closed
+            || handle.remote_closed
             || handle.session_id != self.session_id
             || handle.provider != port.descriptor()
         {
@@ -562,34 +589,6 @@ impl ActiveTurn {
                 RuntimeDenyReason::InvalidTurnState,
             ));
         }
-        Ok(())
-    }
-}
-
-impl ActiveSession {
-    /// Closes a runtime-issued avatar handle owned by this session.
-    ///
-    /// Cleanup intentionally remains available after session revoke so remote resources are not
-    /// stranded. A failed provider close leaves the handle open for retry.
-    ///
-    /// # Errors
-    /// Returns a runtime denial for cross-session/provider handles or a typed provider failure.
-    pub fn close_realtime_avatar(
-        &self,
-        port: &dyn RealtimeAvatarPort,
-        handle: &mut RealtimeAvatarHandle,
-    ) -> Result<(), ProviderExecutionError> {
-        if handle.session_id != *self.id() || handle.provider != port.descriptor() {
-            return Err(ProviderExecutionError::Denied(
-                RuntimeDenyReason::InvalidTurnState,
-            ));
-        }
-        if handle.closed {
-            return Ok(());
-        }
-        port.close_session(&handle.provider_session)
-            .map_err(ProviderExecutionError::from)?;
-        handle.closed = true;
         Ok(())
     }
 }

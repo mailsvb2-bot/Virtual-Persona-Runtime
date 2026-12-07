@@ -26,6 +26,9 @@ fn denied() -> ProviderError {
 /// `OwnerLabEngine`. CREATE is non-retryable; only the worker ledger owns STOP.
 type CreatedSessionObserver = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 type RemoteStopObserver = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+type RemoteAnswerObserver = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+type ConfirmedStopObserver = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+type FinancialDeadlineObserver = Arc<dyn Fn(u64) -> Result<(), String> + Send + Sync>;
 
 pub struct OperationWorkerAvatar {
     client: RemoteOperationClient,
@@ -35,6 +38,9 @@ pub struct OperationWorkerAvatar {
     created_session: Mutex<Option<String>>,
     created_session_observer: Option<CreatedSessionObserver>,
     remote_stop_observer: Option<RemoteStopObserver>,
+    remote_answer_observer: Option<RemoteAnswerObserver>,
+    confirmed_stop_observer: Option<ConfirmedStopObserver>,
+    financial_deadline_observer: Option<FinancialDeadlineObserver>,
 }
 
 impl OperationWorkerAvatar {
@@ -94,7 +100,40 @@ impl OperationWorkerAvatar {
             created_session: Mutex::new(None),
             created_session_observer,
             remote_stop_observer,
+            remote_answer_observer: None,
+            confirmed_stop_observer: None,
+            financial_deadline_observer: None,
         })
+    }
+
+    /// Route canonical signaling through the already registered STOP owner.
+    #[must_use]
+    pub fn with_remote_answer(
+        mut self,
+        answer: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.remote_answer_observer = Some(Arc::new(answer));
+        self
+    }
+
+    /// Attach the existing owner's exact dual-track STOP receipt lookup.
+    #[must_use]
+    pub fn with_confirmed_stop(
+        mut self,
+        confirmed: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.confirmed_stop_observer = Some(Arc::new(confirmed));
+        self
+    }
+
+    /// Bind the owner-side deadline to the registered STOP coordinator.
+    #[must_use]
+    pub fn with_financial_deadline(
+        mut self,
+        observer: impl Fn(u64) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.financial_deadline_observer = Some(Arc::new(observer));
+        self
     }
 
     fn validate_session(&self, session: &RealtimeAvatarSession) -> Result<(), ProviderError> {
@@ -173,8 +212,23 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         &self,
         cancellation: &dyn CancellationProbe,
     ) -> Result<RealtimeAvatarSession, ProviderError> {
-        if cancellation.is_cancelled() {
-            return Err(denied());
+        if let Some(id) = cancellation.accounting_operation_id() {
+            if id != self.operation_id || !self.supports_accounted_session() {
+                return Err(denied());
+            }
+            let Some(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(value)) =
+                cancellation.financial_dispatch_limit()
+            else {
+                return Err(denied());
+            };
+            if !(1..=86_400_000).contains(&value) {
+                return Err(denied());
+            }
+            let observer = self
+                .financial_deadline_observer
+                .as_ref()
+                .ok_or_else(denied)?;
+            observer(value).map_err(|_| denied())?;
         }
         if cancellation.is_cancelled() || self.create_attempted.swap(true, Ordering::AcqRel) {
             return Err(denied());
@@ -228,7 +282,11 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         if cancellation.is_cancelled() || answer.kind != "answer" {
             return Err(denied());
         }
-        self.client.answer(&self.operation_id, &answer.sdp)?;
+        if let Some(observer) = &self.remote_answer_observer {
+            observer(&answer.sdp).map_err(|_| denied())?;
+        } else {
+            self.client.answer(&self.operation_id, &answer.sdp)?;
+        }
         if cancellation.is_cancelled() {
             return Err(denied()); // owner revocation drives confirmed STOP
         }
@@ -302,12 +360,43 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         Err(denied())
     }
 
+    fn supports_accounted_session(&self) -> bool {
+        // Only the canonical registered STOP owner may supply closure evidence.
+        self.created_session_observer.is_some()
+            && self.remote_stop_observer.is_some()
+            && self.confirmed_stop_observer.is_some()
+            && self.financial_deadline_observer.is_some()
+    }
+
+    fn closed_session_usage(
+        &self,
+        session: &RealtimeAvatarSession,
+    ) -> Result<vpr_integration::UsageEvidence, ProviderError> {
+        self.validate_session(session)?;
+        if !self
+            .confirmed_stop_observer
+            .as_ref()
+            .is_some_and(|confirmed| confirmed(&session.provider_session_id))
+        {
+            return Err(denied());
+        }
+        // STOP proves media closure, not monetary cost. The canonical
+        // settlement layer must independently verify a final billing receipt.
+        Ok(vpr_integration::UsageEvidence::default())
+    }
+
     fn close_session(&self, session: &RealtimeAvatarSession) -> Result<(), ProviderError> {
         self.validate_session(session)?;
         if let Some(stop) = &self.remote_stop_observer {
             // RT1 uses one canonical Rt1RemoteMediaRevocation owner. Do not
             // race an independent adapter DELETE against the owner reconciler.
-            stop().map_err(|_| denied())
+            stop().map_err(|_| denied())?;
+            if let Some(confirmed) = &self.confirmed_stop_observer {
+                if !confirmed(&session.provider_session_id) {
+                    return Err(denied());
+                }
+            }
+            Ok(())
         } else {
             let confirmed_id = self
                 .client

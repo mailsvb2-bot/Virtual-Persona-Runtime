@@ -64,8 +64,33 @@ pub struct UsageEvidence {
     pub provider_charge_microunits: Option<u64>,
 }
 
+/// Immutable limits granted by the existing financial reservation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinancialDispatchLimit {
+    TextCharacters(u64),
+    SttAudioMillis(u64),
+    AvatarSessionMillis(u64),
+    LlmTokens {
+        maximum_input_tokens: u64,
+        maximum_output_tokens: u32,
+        tokens_per_input_byte_upper_bound: u32,
+        framing_tokens_upper_bound: u64,
+    },
+    Unverified,
+}
+
 pub trait CancellationProbe: Send + Sync {
+    fn financial_dispatch_limit(&self) -> Option<FinancialDispatchLimit> {
+        None
+    }
+
     fn is_cancelled(&self) -> bool;
+
+    /// Server-generated financial correlation, if this dispatch is accounted.
+    /// Adapters may forward it only through a supported provider metadata field.
+    fn accounting_operation_id(&self) -> Option<&str> {
+        None
+    }
 }
 
 mod llm;

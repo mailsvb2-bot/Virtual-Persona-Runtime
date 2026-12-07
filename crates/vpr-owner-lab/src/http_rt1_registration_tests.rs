@@ -372,3 +372,21 @@ fn rt1_publication_cannot_issue_unusable_did_livekit_visitor_token() {
         Ok(())
     );
 }
+
+#[test]
+fn completed_stop_is_retryable_bounded_and_never_admits_start() {
+    let state = super::Rt1HttpState::default();
+    assert!(!state.completed_stop("unknown"));
+    state.remember_completed_stop("verified");
+    state.remember_completed_stop("verified");
+    assert!(state.completed_stop("verified"));
+    assert_eq!(state.completed_stops.lock().len(), 1);
+    assert!(super::reserve_start(&state, "verified".into()).is_none());
+    for id in 0..256 {
+        state.remember_completed_stop(&format!("closed-{id}"));
+    }
+    assert_eq!(state.completed_stops.lock().len(), 256);
+    assert!(!state.completed_stop("verified"));
+    assert!(state.completed_stop("closed-255"));
+    assert!(!state.completed_stop("unknown"));
+}

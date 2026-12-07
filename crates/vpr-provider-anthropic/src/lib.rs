@@ -87,9 +87,24 @@ impl AnthropicLlm {
         if cancellation.is_cancelled() {
             return Err(cancelled());
         }
+        let financial_limit = cancellation.financial_dispatch_limit();
+        if financial_limit.is_some_and(|limit| !request.fits_financial_input_limit(limit)) {
+            return Err(invalid_response());
+        }
+        let max_tokens = match financial_limit {
+            None => self.config.max_tokens,
+            Some(vpr_integration::FinancialDispatchLimit::LlmTokens {
+                maximum_output_tokens,
+                ..
+            }) if maximum_output_tokens > 0 => self.config.max_tokens.min(maximum_output_tokens),
+            Some(_) => return Err(invalid_response()),
+        };
         let body = MessageRequest {
+            metadata: cancellation
+                .accounting_operation_id()
+                .map(|user_id| MessageMetadata { user_id }),
             model: &self.config.model,
-            max_tokens: self.config.max_tokens,
+            max_tokens,
             system: request.instructions.as_deref(),
             messages: [MessageInput {
                 role: "user",
@@ -225,12 +240,19 @@ impl LlmTextStream for AnthropicTextStream {
 
 #[derive(Serialize)]
 struct MessageRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata: Option<MessageMetadata<'a>>,
     model: &'a str,
     max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     system: Option<&'a str>,
     messages: [MessageInput<'a>; 1],
     stream: bool,
+}
+
+#[derive(Serialize)]
+struct MessageMetadata<'a> {
+    user_id: &'a str,
 }
 
 #[derive(Serialize)]

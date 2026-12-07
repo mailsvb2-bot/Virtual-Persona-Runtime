@@ -13,6 +13,12 @@ use crate::rt1_visitor_session_manager::{PendingVisitorRevocations, VisitorSessi
 use crate::rt1_workspace::OwnerWorkspaceRecord;
 #[path = "rt1_workspace_accounts.rs"]
 mod accounts;
+#[path = "rt1_budget_recovery.rs"]
+mod budget_recovery;
+#[path = "rt1_workspace_controls.rs"]
+mod controls;
+pub use budget_recovery::BudgetRecoveryReport;
+pub use controls::{VerifiedProviderPricing, VerifiedProviderQuote};
 
 #[derive(Serialize)]
 pub struct WorkspaceStatus {
@@ -20,6 +26,11 @@ pub struct WorkspaceStatus {
     pub persona_id: String,
     pub persona_version: u64,
     pub publication_status: Option<&'static str>,
+    pub representation_rights_count: usize,
+    pub budget_currency: Option<vpr_policy::tariffs::Currency>,
+    pub budget_remaining_minor_units: Option<u64>,
+    pub budget_confirmed_minor_units: Option<u64>,
+    pub budget_reserved_minor_units: Option<u64>,
 }
 
 /// Server-authenticated owner and exact reviewed Persona for one visitor.
@@ -319,18 +330,7 @@ impl Rt1WorkspaceService {
         permit: &VisitorPermit,
         register: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
-        crate::persona_store_lease::require_live_runtime_owner()?;
-        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
-        let record = required_persona()?;
-        let (workspace, persona_id, version) = published_visitor_workspace(&record, permit)?;
-        workspace.authorize_visitor(
-            bearer_token,
-            permit,
-            persona_id,
-            version,
-            server_now_millis()?,
-        )?;
-        register()
+        self.admit_scoped_provider_egress(bearer_token, permit, None, register)
     }
 
     /// Invalidate all pre-crash visitor session permits on process restart.

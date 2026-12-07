@@ -81,6 +81,14 @@ impl Rt1VisitorSession {
             .admit_visitor_provider_egress(&self.bearer_token, &self.permit, register)
     }
 
+    pub(crate) fn admit_accounted_local_egress<T>(
+        &self,
+        register: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.workspace
+            .admit_accounted_local_egress(&self.bearer_token, &self.permit, register)
+    }
+
     /// Pure computation, not permission for external output or media.
     /// # Errors
     /// Denies failed computation or authority changed during processing.

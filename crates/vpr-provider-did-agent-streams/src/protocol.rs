@@ -122,8 +122,10 @@ impl TryFrom<CreateV2SessionResponse> for RealtimeAvatarSession {
     type Error = ProviderError;
 
     fn try_from(value: CreateV2SessionResponse) -> Result<Self, Self::Error> {
-        let session_id = value.id.trim();
-        if session_id.is_empty() || value.session_token.trim().is_empty() {
+        let session_id = value.id.as_str();
+        if !super::session_termination::valid_session_id(session_id)
+            || value.session_token.trim().is_empty()
+        {
             return Err(invalid_response());
         }
         let server_url = livekit_connection_url(&value.session_url)?;

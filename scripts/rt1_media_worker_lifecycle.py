@@ -98,6 +98,10 @@ class MediaLifecycle:
                 self._db.execute(
                     "ALTER TABLE media_operations ADD COLUMN actual_stop_confirmed INTEGER NOT NULL DEFAULT 0"
                 )
+            if "financial_deadline_ms" not in columns:
+                self._db.execute(
+                    "ALTER TABLE media_operations ADD COLUMN financial_deadline_ms INTEGER"
+                )
             if "stop_verified" not in columns:
                 self._db.execute(
                     "ALTER TABLE media_operations ADD COLUMN stop_verified INTEGER NOT NULL DEFAULT 0"
@@ -212,7 +216,19 @@ class MediaLifecycle:
             and receipt.video_stopped is True
         )
 
-    def create_bounded(self, operation_id: str, generation: int, timeout: float) -> str:
+    def _financially_live(self, operation_id: str) -> bool:
+        row = self._db.execute(
+            "SELECT financial_deadline_ms FROM media_operations WHERE id=?",
+            (operation_id,),
+        ).fetchone()
+        return row is not None and (
+            row[0] is None or time.time_ns() // 1_000_000 < row[0]
+        )
+
+    def create_bounded(
+        self, operation_id: str, generation: int, timeout: float,
+        maximum_session_ms: int | None = None,
+    ) -> str:
         """Run one CREATE under a deadline enforced by the provider transport.
 
         No daemon waiter thread is used. The backend receives the remaining
@@ -222,12 +238,21 @@ class MediaLifecycle:
         """
         if not 0 < timeout <= 60:
             raise ValueError("invalid CREATE timeout")
-        return self.create(operation_id, generation, timeout=timeout)
+        return self.create(operation_id, generation, timeout=timeout, maximum_session_ms=maximum_session_ms)
 
     def create(
-        self, operation_id: str, generation: int, timeout: float = 8.0
+        self, operation_id: str, generation: int, timeout: float = 8.0,
+        maximum_session_ms: int | None = None,
     ) -> str:
         """Create synchronously through a backend-enforced bounded transport."""
+        if maximum_session_ms is not None and (
+            type(maximum_session_ms) is not int or not 1 <= maximum_session_ms <= 86_400_000
+        ):
+            raise ValueError("invalid financial session duration")
+        financial_deadline_ms = (
+            time.time_ns() // 1_000_000 + maximum_session_ms
+            if maximum_session_ms is not None else None
+        )
         if not operation_id or generation < 1:
             raise ValueError("invalid operation identity")
         if not 0 < timeout <= 60:
@@ -242,7 +267,7 @@ class MediaLifecycle:
         try:
             with self._create_cancellations_lock:
                 self._create_cancellations[identity] = cancellation
-            return self._create(operation_id, generation, deadline, cancellation)
+            return self._create(operation_id, generation, deadline, cancellation, financial_deadline_ms)
         finally:
             with self._create_cancellations_lock:
                 self._create_cancellations.pop(identity, None)
@@ -254,6 +279,7 @@ class MediaLifecycle:
         generation: int,
         deadline: float,
         cancellation: threading.Event,
+        financial_deadline_ms: int | None = None,
     ) -> str:
         # Obtain the backend's *authoritative* preassigned identity before
         # allocation. Recording it only after a timeout misses process death
@@ -276,7 +302,13 @@ class MediaLifecycle:
             try:
                 previous = self._get(operation_id)
                 if previous is not None:
-                    if previous[0] == generation and previous[1] == "active":
+                    if (previous[0] == generation and previous[1] == "active"
+                            and financial_deadline_ms is None
+                            and self._db.execute(
+                                "SELECT financial_deadline_ms FROM media_operations WHERE id=?",
+                                (operation_id,),
+                            ).fetchone()[0] is None
+                            and self._financially_live(operation_id)):
                         self._db.execute("COMMIT")
                         return previous[2]
                     raise RuntimeError("operation already exists or has been cancelled")
@@ -294,6 +326,10 @@ class MediaLifecycle:
                         "backend lacks transport-enforced bounded CREATE; allocation denied"
                     )
                 self._write(operation_id, generation, "creating", None)
+                self._db.execute(
+                    "UPDATE media_operations SET financial_deadline_ms=? WHERE id=?",
+                    (financial_deadline_ms, operation_id),
+                )
                 if recovery_id is not None:
                     self._db.execute(
                         "UPDATE media_operations SET preassigned_session_id=? WHERE id=?",
@@ -306,6 +342,10 @@ class MediaLifecycle:
                 raise
         try:
             remaining = deadline - time.monotonic()
+            if financial_deadline_ms is not None:
+                remaining = min(
+                    remaining, (financial_deadline_ms - time.time_ns() // 1_000_000) / 1000
+                )
             if remaining <= 0 or cancellation.is_set():
                 raise TimeoutError("provider CREATE deadline/cancellation reached before dispatch")
             session_id = allocate_bounded(
@@ -408,6 +448,7 @@ class MediaLifecycle:
                     and row[0] == generation
                     and row[1] == "creating"
                     and not cancellation.is_set()
+                    and self._financially_live(operation_id)
                     and time.monotonic() < deadline
                     and not self._closing.is_set()
                 ):
@@ -557,7 +598,7 @@ class MediaLifecycle:
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                yield self._get(operation_id) == expected_row
+                yield self._get(operation_id) == expected_row and self._financially_live(operation_id)
                 self._db.execute("COMMIT")
             except BaseException:
                 if self._db.in_transaction:
@@ -834,6 +875,22 @@ class MediaLifecycle:
         if self._closing.is_set():
             self.quarantine_after_restart()
         first_failure = None
+        # Expiration uses the existing durable CANCEL and STOP coordinator.
+        # Never renew a financial lease on retry or on signaling activity.
+        with self._lock:
+            expired = self._db.execute(
+                """SELECT id,generation FROM media_operations
+                   WHERE phase IN ('creating','active')
+                     AND financial_deadline_ms IS NOT NULL
+                     AND financial_deadline_ms <= ?""",
+                (time.time_ns() // 1_000_000,),
+            ).fetchall()
+        for operation_id, generation in expired:
+            try:
+                self.cancel(operation_id, generation, wait_for_stop=False)
+            except Exception as error:
+                if first_failure is None:
+                    first_failure = error
         # GPU inference may fail AFTER the worker has acknowledged PCM.
         # Discover such live senders through the existing provider, then
         # persist their CANCEL in this same SQLite owner before physical STOP.

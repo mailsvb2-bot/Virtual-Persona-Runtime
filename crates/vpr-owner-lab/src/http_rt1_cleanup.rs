@@ -40,8 +40,39 @@ impl Rt1HttpState {
             .filter(|(_, remote)| remote.is_revoked())
             .map(|(id, remote)| (id.clone(), Arc::clone(remote)))
             .collect();
+        // Fence every expired visitor before any potentially slow remote STOP.
+        // Reuse the canonical undelivered-response revoke path: it cancels
+        // local provider permits and TCP delivery without claiming STOP.
+        for (id, _) in &pending {
+            let conversation = self.conversations.lock().get(id).cloned();
+            if let Some(conversation) = conversation {
+                conversation.revoke_undelivered_start();
+            }
+        }
         for (id, remote) in pending {
             if remote.is_stop_confirmed() || remote.revoke_confirmed().is_ok() {
+                // Confirmed STOP permits local accounting cleanup; unknown
+                // outcomes keep the existing retry handle and budget reserve.
+                let conversation = self.conversations.lock().get(&id).cloned();
+                if let Some(conversation) = conversation {
+                    let stop = conversation.close();
+                    if stop.is_ok() && conversation.remote_media_stop_confirmed() {
+                        // Publish the terminal receipt BEFORE removing the live
+                        // registration so a racing browser status/close can retry.
+                        self.remember_completed_stop(&id);
+                    }
+                    if super::finalize_registered_stop(
+                        &self.conversations,
+                        &id,
+                        &conversation,
+                        stop,
+                        conversation.has_remote_video_stop_receipt_path(),
+                    )
+                    .is_err()
+                    {
+                        continue;
+                    }
+                }
                 let mut registry = self.remote_cleanup.lock();
                 if registry
                     .get(&id)
@@ -59,6 +90,7 @@ impl Rt1HttpState {
 pub(crate) fn spawn_cleanup_reconciler(state: &Arc<AppState>) -> std::io::Result<()> {
     let wake = Arc::clone(&state.rt1.cleanup_notify);
     let state = Arc::downgrade(state);
+    let budget_state = state.clone();
     std::thread::Builder::new()
         .name("vpr-rt1-stop-reconciler".into())
         .spawn(move || {
@@ -71,12 +103,15 @@ pub(crate) fn spawn_cleanup_reconciler(state: &Arc<AppState>) -> std::io::Result
                     break;
                 };
                 state.rt1.reconcile_remote_stops();
+                drop(state);
                 let mut observed = sequence.lock();
                 if *observed == before {
                     ready.wait_for(&mut observed, std::time::Duration::from_secs(2));
                 }
             }
         })?;
+    // Management API reads are independent of STOP and must not delay it.
+    super::super::rt1_startup::spawn_budget_reconciler(budget_state)?;
     // No HTTP listener may serve RT1 if its only STOP retry worker failed
     // to start. The caller propagates this error during startup.
     Ok(())

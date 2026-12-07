@@ -123,8 +123,9 @@ impl Rt1VisitorConversation {
         let fast_revoke = Arc::clone(&interrupt);
         let on_revoke = Arc::clone(&interrupt);
         let remote_stop = remote.clone();
-        let id = manager.open_with_fast_revoke(
+        let id = manager.open_with_accounting(
             visitor_token,
+            engine.has_provider_accounting(),
             move || fast_revoke.revoke_authority_only(),
             move || {
                 if let Some(remote) = &remote_stop {
@@ -164,8 +165,13 @@ impl Rt1VisitorConversation {
         if let Some(worker) = &remote
             && worker.synchronize_created_session().is_err()
         {
-            let _ = manager.close(&id);
-            return Err("RT1_REMOTE_MEDIA_STOP_UNCONFIRMED".into());
+            return Err(helpers::cleanup_failed_start(
+                &manager,
+                &id,
+                &mut engine,
+                remote.as_deref(),
+                "RT1_REMOTE_MEDIA_STOP_UNCONFIRMED".into(),
+            ));
         }
         *interrupt.session.lock() = engine.session_revocation_handle();
         *interrupt.backend_stop.lock() = engine.visitor_avatar_stop_handle();
@@ -267,6 +273,10 @@ impl Rt1VisitorConversation {
         // Exactly one CREATE; never retry an ambiguous response. The worker
         // owns durable idempotence and STOP for an in-flight allocation.
         let started = (|| -> Result<LabSignalBundle, String> {
+            let _egress = manager.begin_provider_egress(&id)?;
+            if remote.is_revoked() || interrupt.cancelled.load(Ordering::Acquire) {
+                return Err("RT1_VISITOR_REVOKED_DURING_CREATE".into());
+            }
             let session_id = client
                 .create(&operation_id, 1)
                 .map_err(|_| "RT1_REMOTE_CREATE_UNCONFIRMED".to_owned())?;

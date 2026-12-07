@@ -79,8 +79,8 @@ impl OwnerLabEngine {
             return Err(LabError::InvalidState);
         }
         // The owner may have revoked this session via a stop-only capability
-        // before this call. Closing a revoked provider is still mandatory.
-        self.close_avatar_resource()?;
+        // before this call. Use the canonical close path: it revokes local
+        // authority BEFORE any fallible remote close or billing settlement.
         self.close()
     }
 }

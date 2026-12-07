@@ -240,6 +240,7 @@ impl AuthorizationController {
                     authorization_state.authorization.expires_at_millis(),
                 ),
                 active_egress: None,
+                reservation: None,
             }),
             EgressDecision::LocalOnly(_) => Err(RuntimeDenyReason::LocalOnlyRequired),
             EgressDecision::Deny(EgressReason::ConsentRequired) => {

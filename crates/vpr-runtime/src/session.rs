@@ -105,6 +105,22 @@ pub struct ActiveSession {
 }
 
 impl ActiveSession {
+    /// Bind the owner accounting capability before any turn can be created.
+    ///
+    /// # Errors
+    /// Rejects an active session or a second binding.
+    pub fn bind_provider_accounting(
+        &mut self,
+        accounting: Arc<dyn crate::ProviderAccounting>,
+    ) -> Result<(), Rt0ReasonCode> {
+        if self.session.state() != RealtimeSessionState::Created {
+            return Err(Rt0ReasonCode::InvalidStateTransition);
+        }
+        self.gate
+            .bind_accounting(accounting)
+            .map_err(|()| Rt0ReasonCode::InvalidStateTransition)
+    }
+
     /// A generation-scoped revoke-only capability, safe to call while the mutable
     /// session/owner engine is busy in a long-running STT or LLM operation.
     #[must_use]

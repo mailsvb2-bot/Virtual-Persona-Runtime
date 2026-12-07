@@ -376,8 +376,9 @@ def handler_for(
                     # may accept SDP *after* an earlier STOP if we only check
                     # the ledger before and after the network request.
                     with lifecycle._exclusive_stop():
-                        if lifecycle.status(operation_id) != row:
-                            raise RuntimeError("operation revoked before answer")
+                        with lifecycle._active_publication_transaction(operation_id, row) as active:
+                            if not active:
+                                raise RuntimeError("operation revoked before answer")
                         lifecycle._backend.answer(operation_id, row[2], row[0], payload["sdp"])
                         # The provider may have accepted SDP. The final
                         # browser receipt and durable CANCEL must linearize in
@@ -443,6 +444,11 @@ def handler_for(
                 if type(generation) is not int or generation < 1:
                     raise ValueError("invalid generation")
                 if method == "PUT":
+                    duration = payload.get("maximum_session_ms")
+                    if duration is not None and (
+                        type(duration) is not int or not 1 <= duration <= 86_400_000
+                    ):
+                        raise ValueError("invalid financial session duration")
                     identity = lifecycle.persona_identity()
                     if identity is not None:
                         # The bearer token alone is insufficient to choose
@@ -457,9 +463,15 @@ def handler_for(
                 return
             try:
                 if method == "PUT":
-                    session_id = lifecycle.create_bounded(
-                        operation_id, generation, create_timeout_seconds
-                    )
+                    if payload.get("maximum_session_ms") is None:
+                        session_id = lifecycle.create_bounded(
+                            operation_id, generation, create_timeout_seconds
+                        )
+                    else:
+                        session_id = lifecycle.create_bounded(
+                            operation_id, generation, create_timeout_seconds,
+                            maximum_session_ms=payload["maximum_session_ms"],
+                        )
                     try:
                         # CREATE itself can race with DELETE. Publishing its
                         # final session identity shares the same durable
@@ -474,6 +486,8 @@ def handler_for(
                                     self._send_fenced(200, {
                                         "operation_id": operation_id,
                                         "session_id": session_id,
+                                        **({"maximum_session_ms": payload["maximum_session_ms"]}
+                                           if payload.get("maximum_session_ms") is not None else {}),
                                     })
                                 else:
                                     self._send_fenced(410, {
