@@ -2,6 +2,14 @@ use super::VerifiedProviderQuote;
 
 /// Provider-specific pricing and receipt verification, without owning balances.
 pub trait VerifiedProviderPricing: std::fmt::Debug + Send + Sync {
+    fn dispatch_limit(
+        &self,
+        _operation: vpr_runtime::ProviderOperation,
+        _provider: &vpr_integration::ProviderDescriptor,
+    ) -> Option<vpr_integration::FinancialDispatchLimit> {
+        None
+    }
+
     /// Stable evidence reference of the verified tariff used for recovery.
     fn contract_evidence_ref(
         &self,

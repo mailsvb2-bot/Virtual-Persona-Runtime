@@ -461,6 +461,10 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
 }
 
 impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
+    fn dispatch_limit(&self) -> Option<vpr_integration::FinancialDispatchLimit> {
+        self.pricing.dispatch_limit(self.operation, &self.provider)
+    }
+
     fn operation_id(&self) -> Option<&str> {
         Some(&self.operation_id)
     }

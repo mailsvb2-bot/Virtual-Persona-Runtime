@@ -91,6 +91,26 @@ fn operation_name(operation: ProviderOperation) -> &'static str {
 }
 
 impl VerifiedProviderPricing for ServerPricing {
+    fn dispatch_limit(
+        &self,
+        operation: ProviderOperation,
+        provider: &ProviderDescriptor,
+    ) -> Option<vpr_integration::FinancialDispatchLimit> {
+        let contract = self.contracts.iter().find(|contract| {
+            contract.operation == operation_name(operation)
+                && contract.provider == provider.provider
+                && contract.model == provider.model
+                && contract.representation == provider.representation
+        })?;
+        if let Some(tariff) = &contract.final_token_tariff {
+            return Some(token_tariff::dispatch_limit(tariff));
+        }
+        if let Some(tariff) = &contract.final_speech_tariff {
+            return Some(tariff.dispatch_limit());
+        }
+        None
+    }
+
     fn contract_evidence_ref(
         &self,
         operation: ProviderOperation,
@@ -132,6 +152,7 @@ impl VerifiedProviderPricing for ServerPricing {
             return Err(RuntimeDenyReason::EgressDenied);
         }
         speech_tariff::validate_quote(contract)?;
+        token_tariff::validate_quote(contract)?;
         Ok(VerifiedProviderQuote {
             maximum_charge: contract.maximum_charge,
             currency: contract.currency,

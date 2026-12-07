@@ -5,7 +5,7 @@ use vpr_integration::{ProviderDescriptor, UsageEvidence, UsageUnit};
 use vpr_policy::tariffs::Currency;
 use vpr_runtime::RuntimeDenyReason;
 
-use super::ServerPricing;
+use super::{Contract, ServerPricing};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +18,32 @@ pub(super) struct TokenTariff {
     final_usage_is_complete: bool,
     maximum_input_tokens: u64,
     maximum_output_tokens: u64,
+}
+
+pub(super) fn validate_quote(contract: &Contract) -> Result<(), RuntimeDenyReason> {
+    let Some(tariff) = &contract.final_token_tariff else {
+        return Ok(());
+    };
+    if contract.operation != "llm"
+        || !tariff.final_usage_is_complete
+        || tariff.maximum_input_tokens == 0
+        || tariff.maximum_output_tokens == 0
+        || u32::try_from(tariff.maximum_output_tokens).is_err()
+        || tariff.input_microunits_per_million == 0
+        || tariff.output_microunits_per_million == 0
+        || charge(tariff, tariff.maximum_input_tokens, tariff.maximum_output_tokens)
+            .is_none_or(|amount| amount > contract.maximum_charge)
+    {
+        return Err(RuntimeDenyReason::EgressDenied);
+    }
+    Ok(())
+}
+
+pub(super) fn dispatch_limit(tariff: &TokenTariff) -> vpr_integration::FinancialDispatchLimit {
+    vpr_integration::FinancialDispatchLimit::LlmTokens {
+        maximum_input_tokens: tariff.maximum_input_tokens,
+        maximum_output_tokens: u32::try_from(tariff.maximum_output_tokens).unwrap_or(0),
+    }
 }
 
 pub(super) fn confirmed_charge(
