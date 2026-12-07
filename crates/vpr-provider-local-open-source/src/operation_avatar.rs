@@ -199,7 +199,14 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         &self,
         cancellation: &dyn CancellationProbe,
     ) -> Result<RealtimeAvatarSession, ProviderError> {
-        if cancellation.is_cancelled() {
+        if cancellation.accounting_operation_id().is_some()
+            && (!self.supports_accounted_session()
+                || !matches!(
+                    cancellation.financial_dispatch_limit(),
+                    Some(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(value))
+                        if (1..=86_400_000).contains(&value)
+                ))
+        {
             return Err(denied());
         }
         if cancellation.is_cancelled() || self.create_attempted.swap(true, Ordering::AcqRel) {
@@ -330,6 +337,13 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         _cancellation: &dyn CancellationProbe,
     ) -> Result<(), ProviderError> {
         Err(denied())
+    }
+
+    fn supports_accounted_session(&self) -> bool {
+        // Only the canonical registered STOP owner may supply closure evidence.
+        self.created_session_observer.is_some()
+            && self.remote_stop_observer.is_some()
+            && self.confirmed_stop_observer.is_some()
     }
 
     fn closed_session_usage(

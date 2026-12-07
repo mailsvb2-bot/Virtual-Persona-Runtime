@@ -120,6 +120,7 @@ fn cancel_confirmed_until(
                 generation,
                 persona_id: None,
                 persona_version: None,
+                maximum_session_ms: None,
             })
             .timeout(remaining)
             .send()

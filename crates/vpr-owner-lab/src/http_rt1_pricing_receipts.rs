@@ -63,9 +63,10 @@ pub(super) fn charge_or_pending(
         &context,
     ) else {
         if evidence.provider_charge_microunits.is_none()
-            && operation == "stt"
-            && provider.provider == "deepgram"
-            && deepgram_billing::has_binding(&pricing.owner_id, &context)
+            && (operation == "avatar"
+                || (operation == "stt"
+                    && provider.provider == "deepgram"
+                    && deepgram_billing::has_binding(&pricing.owner_id, &context)))
             && receipt_absent(operation_id)
         {
             return Ok(None);

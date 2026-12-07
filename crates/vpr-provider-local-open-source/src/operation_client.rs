@@ -48,6 +48,8 @@ struct PublicationReadiness {
 struct CreateReply {
     operation_id: String,
     session_id: String,
+    #[serde(default)]
+    maximum_session_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -277,7 +279,10 @@ impl RemoteOperationClient {
         }
         let reply: CreateReply =
             super::decode_json_response(response, None).map_err(|_| denied())?;
-        if reply.operation_id != operation_id || reply.session_id.is_empty() {
+        if reply.operation_id != operation_id
+            || reply.session_id.is_empty()
+            || reply.maximum_session_ms != maximum_session_ms
+        {
             return Err(denied());
         }
         Ok(reply.session_id)

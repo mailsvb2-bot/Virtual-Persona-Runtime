@@ -265,7 +265,9 @@ impl VerifiedProviderPricing for ServerPricing {
         currency: Currency,
         evidence: &UsageEvidence,
     ) -> Result<Option<u64>, RuntimeDenyReason> {
-        if operation != ProviderOperation::Stt || provider.provider != "deepgram" {
+        if operation != ProviderOperation::Avatar
+            && (operation != ProviderOperation::Stt || provider.provider != "deepgram")
+        {
             return self
                 .confirmed_reserved_charge(operation_id, operation, provider, currency, evidence)
                 .map(Some);

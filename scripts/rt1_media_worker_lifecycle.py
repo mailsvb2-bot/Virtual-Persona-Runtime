@@ -304,6 +304,10 @@ class MediaLifecycle:
                 if previous is not None:
                     if (previous[0] == generation and previous[1] == "active"
                             and financial_deadline_ms is None
+                            and self._db.execute(
+                                "SELECT financial_deadline_ms FROM media_operations WHERE id=?",
+                                (operation_id,),
+                            ).fetchone()[0] is None
                             and self._financially_live(operation_id)):
                         self._db.execute("COMMIT")
                         return previous[2]

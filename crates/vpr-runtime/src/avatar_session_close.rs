@@ -38,9 +38,8 @@ impl ActiveSession {
                     .closed_session_usage(&handle.provider_session)
                     .map_err(ProviderExecutionError::from)?;
                 reservation.settle(&evidence)?;
-                if reservation.confirmed_charge()?.is_none() {
-                    return Err(RuntimeDenyReason::EgressDenied.into());
-                }
+                // A successfully persisted pending receipt remains reserved.
+                // The independent ledger reconciler owns final settlement.
             }
             handle.reservation = None;
         }
