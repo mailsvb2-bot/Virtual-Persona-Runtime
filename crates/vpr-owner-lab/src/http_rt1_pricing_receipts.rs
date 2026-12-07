@@ -3,6 +3,9 @@
 //! The operator must independently verify provider billing and correlation.
 use super::{ProviderDescriptor, RuntimeDenyReason, ServerPricing, UsageEvidence};
 use serde::Deserialize;
+
+#[path = "http_rt1_deepgram_billing.rs"]
+mod deepgram_billing;
 use vpr_policy::tariffs::Currency;
 
 #[derive(Deserialize)]
@@ -79,7 +82,12 @@ pub(crate) fn recover_charge(
     if operation.len() != 32 || !operation.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let receipt: Receipt = serde_json::from_slice(&read_receipt(operation).ok()?).ok()?;
+    let Some(receipt) = read_receipt(operation)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Receipt>(&raw).ok())
+    else {
+        return deepgram_billing::confirmed_charge(owner, operation, maximum, context);
+    };
     if receipt.operation_id != operation
         || receipt.owner_id != owner
         || receipt.persona_id != context.persona_id
