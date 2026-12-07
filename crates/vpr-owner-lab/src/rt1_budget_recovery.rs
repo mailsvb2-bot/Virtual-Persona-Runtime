@@ -99,7 +99,12 @@ impl Rt1WorkspaceService {
 
     // Only the canonical owner's authenticated worker can supply durable
     // dual-track STOP evidence. Active or unknown sessions keep the reserve.
-    fn recover_verified_worker_stop(&self, owner: &str, operation: &str) -> Result<bool, String> {
+    fn recover_verified_worker_stop(
+        &self,
+        owner: &str,
+        operation: &str,
+        after_restart: bool,
+    ) -> Result<bool, String> {
         use std::time::Duration;
         use vpr_provider_local_open_source::operation_client::RemoteOperationClient;
 
@@ -137,13 +142,23 @@ impl Rt1WorkspaceService {
         let Ok(status) = worker.status(operation) else {
             return Ok(false);
         };
-        if status.generation != 1 || status.phase != "stopped" || !status.stop_confirmed {
+        if status.generation != 1 {
+            return Ok(false);
+        }
+        // Only startup, after all old visitor leases were invalidated, may
+        // cancel a still-active scoped worker operation. Periodic billing
+        // reconciliation must never interrupt a live paid conversation.
+        if !after_restart && (status.phase != "stopped" || !status.stop_confirmed) {
             return Ok(false);
         }
         let Ok(receipt_id) = worker.cancel_confirmed(operation, 1) else {
             return Ok(false);
         };
-        if status.session_id.as_deref() != Some(receipt_id.as_str()) {
+        if status
+            .session_id
+            .as_deref()
+            .is_none_or(|session_id| session_id != receipt_id)
+        {
             return Ok(false);
         }
         self.confirm_avatar_budget_stop(owner, operation)?;
@@ -158,6 +173,26 @@ impl Rt1WorkspaceService {
     pub fn reconcile_pending_budget(
         &self,
         verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<u64>,
+    ) -> Result<BudgetRecoveryReport, String> {
+        self.reconcile_budget_inner(verify, false)
+    }
+
+    /// Recover scoped workers after old visitor leases have been invalidated.
+    /// Call exclusively during startup, before accepting new visitor sessions.
+    ///
+    /// # Errors
+    /// Returns storage or settlement conflicts without releasing unknown funds.
+    pub fn reconcile_pending_budget_after_restart(
+        &self,
+        verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<u64>,
+    ) -> Result<BudgetRecoveryReport, String> {
+        self.reconcile_budget_inner(verify, true)
+    }
+
+    fn reconcile_budget_inner(
+        &self,
+        verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<u64>,
+        after_restart: bool,
     ) -> Result<BudgetRecoveryReport, String> {
         crate::persona_store_lease::require_live_runtime_owner()?;
         let (pending, unbound) = {
@@ -196,7 +231,7 @@ impl Rt1WorkspaceService {
             let ready = ready
                 || (context.operation_kind == "avatar"
                     && context.provider == "rt1-operation-worker"
-                    && self.recover_verified_worker_stop(&owner, &operation)?);
+                    && self.recover_verified_worker_stop(&owner, &operation, after_restart)?);
             if ready
                 && let Some(amount) = verify(&owner, &operation, maximum, &context)
                 && amount <= maximum
