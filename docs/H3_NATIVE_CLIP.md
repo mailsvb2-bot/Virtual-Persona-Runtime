@@ -20,7 +20,8 @@ savers and any cloud/API nodes. Fix dimensions, frames, sampler and reference
 files in this trusted graph. The browser cannot supply nodes, paths or model IDs.
 
 Set VPR_H3_OWNER_PREVIEW to JSON with persona_id, persona_version,
-representation, endpoint (http://127.0.0.1:8188/), workflow_path.
+representation, endpoint (http://127.0.0.1:8188/), workflow_path, workflow_sha256 (lowercase SHA-256 of exact reviewed API JSON bytes).
+A changed workflow is denied until the operator explicitly reviews and repins it.
 This is operator-attested configuration for one reviewed identity, not a new
 identity registry. Enable existing provider egress and open an owner session.
 The existing Owner Lab page exposes the H3 panel when that identity matches.

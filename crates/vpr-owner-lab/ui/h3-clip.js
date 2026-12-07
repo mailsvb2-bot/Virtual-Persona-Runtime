@@ -5,6 +5,7 @@ const button = document.getElementById("h3-clip-generate");
 const status = document.getElementById("h3-clip-status");
 const video = document.getElementById("h3-clip-result");
 let objectUrl = null;
+let generation = 0;
 const clear = () => {
   video.pause();
   video.removeAttribute("src");
@@ -26,10 +27,14 @@ try {
   panel.hidden = true;
 }
 for (const id of ["close", "revoke", "interrupt"]) {
-  document.getElementById(id)?.addEventListener("click", clear);
+  document.getElementById(id)?.addEventListener("click", () => {
+    generation += 1;
+    clear();
+  });
 }
 button.addEventListener("click", async () => {
   clear();
+  const attempt = ++generation;
   button.disabled = true;
   try {
     const state = await snapshot();
@@ -55,7 +60,7 @@ button.addEventListener("click", async () => {
     if (!response.ok) throw new Error((await response.json()).code || "H3_PREVIEW_FAILED");
     const clip = await response.blob();
     const current = await snapshot();
-    if (current.session_state !== "active" || current.session_sequence !== state.session_sequence) {
+    if (attempt !== generation || current.session_state !== "active" || current.session_sequence !== state.session_sequence) {
       throw new Error("Сессия закрыта.");
     }
     objectUrl = URL.createObjectURL(clip);

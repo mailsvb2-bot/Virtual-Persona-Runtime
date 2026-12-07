@@ -1,6 +1,6 @@
 //! Native audio/video clips use the same provider operation gate as avatar rendering.
 use crate::{ActiveTurn, ProviderExecutionError, ProviderOperation, RuntimeDenyReason};
-use vpr_integration::{MAX_NATIVE_CLIP_BYTES, NativeClip, NativeClipPort};
+use vpr_integration::{NativeClip, NativeClipPort, has_native_av_tracks};
 
 impl ActiveTurn {
     /// Generate a private, bounded audiovisual clip, not an authorized realtime publication.
@@ -20,7 +20,7 @@ impl ActiveTurn {
             |cancellation| provider.generate(prompt, cancellation),
             |clip| &clip.usage,
         )?;
-        if clip.mp4.len() > MAX_NATIVE_CLIP_BYTES || clip.mp4.get(4..8) != Some(b"ftyp") {
+        if !has_native_av_tracks(&clip.mp4) {
             return Err(RuntimeDenyReason::EgressDenied.into());
         }
         Ok(clip)

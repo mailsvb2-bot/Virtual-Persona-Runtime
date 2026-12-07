@@ -1,5 +1,6 @@
 //! Owner-only experimental H3 preview, not a visitor publishing route.
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{io::Read, sync::atomic::Ordering};
 use vpr_owner_lab::OwnerLabEngine;
 use vpr_provider_local_open_source::h3_clip::H3Clip;
@@ -16,6 +17,7 @@ struct Binding {
     representation: String,
     endpoint: String,
     workflow_path: String,
+    workflow_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +68,10 @@ fn provider(config: &Binding) -> Result<H3Clip, HttpResponse> {
         .map_err(|_| unavailable())?;
     if bytes.len() > 1_048_576 {
         return Err(unavailable());
+    }
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if config.workflow_sha256 != digest {
+        return Err(error_response(403, "H3_WORKFLOW_DIGEST_MISMATCH"));
     }
     let graph = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
     H3Clip::new(

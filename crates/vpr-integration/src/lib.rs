@@ -1,6 +1,6 @@
 mod avatar;
 mod native_clip;
-pub use native_clip::{MAX_NATIVE_CLIP_BYTES, NativeClip, NativeClipPort};
+pub use native_clip::{MAX_NATIVE_CLIP_BYTES, NativeClip, NativeClipPort, has_native_av_tracks};
 mod provider_http;
 mod provider_http_async;
 mod transport;
