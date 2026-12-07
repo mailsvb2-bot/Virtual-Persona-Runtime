@@ -33,7 +33,12 @@ impl Rt1WorkspaceService {
             ) {
                 if let Some(budget) = &workspace.session_budget {
                     pending.extend(budget.pending_contexts().map(|(id, maximum, context)| {
-                        (workspace.owner_id.clone(), id.to_owned(), maximum, context.clone())
+                        (
+                            workspace.owner_id.clone(),
+                            id.to_owned(),
+                            maximum,
+                            context.clone(),
+                        )
                     }));
                 }
             }

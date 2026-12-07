@@ -13,10 +13,10 @@ use crate::rt1_visitor_session_manager::{PendingVisitorRevocations, VisitorSessi
 use crate::rt1_workspace::OwnerWorkspaceRecord;
 #[path = "rt1_workspace_accounts.rs"]
 mod accounts;
-#[path = "rt1_workspace_controls.rs"]
-mod controls;
 #[path = "rt1_budget_recovery.rs"]
 mod budget_recovery;
+#[path = "rt1_workspace_controls.rs"]
+mod controls;
 pub use budget_recovery::BudgetRecoveryReport;
 pub use controls::{VerifiedProviderPricing, VerifiedProviderQuote};
 
