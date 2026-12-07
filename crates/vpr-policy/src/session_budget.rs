@@ -197,6 +197,15 @@ impl SessionBudget {
         Ok(())
     }
 
+    /// Count legacy unresolved reservations that lack recoverable correlation.
+    #[must_use]
+    pub fn unbound_pending_count(&self) -> usize {
+        self.operations
+            .values()
+            .filter(|entry| entry.confirmed.is_none() && entry.context.is_none())
+            .count()
+    }
+
     /// Enumerate recoverable reservations without releasing any held funds.
     pub fn pending_contexts(&self) -> impl Iterator<Item = (&str, u64, &ReservationContext)> {
         self.operations.iter().filter_map(|(id, entry)| {

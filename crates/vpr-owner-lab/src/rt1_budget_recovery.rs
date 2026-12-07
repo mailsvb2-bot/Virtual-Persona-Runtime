@@ -19,12 +19,13 @@ impl Rt1WorkspaceService {
         verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<u64>,
     ) -> Result<BudgetRecoveryReport, String> {
         crate::persona_store_lease::require_live_runtime_owner()?;
-        let pending = {
+        let (pending, unbound) = {
             let _transaction = persona_transaction::begin_workspace(self.transaction)?;
             let Some(record) = load_current_record()? else {
                 return Ok(BudgetRecoveryReport::default());
             };
             let mut pending = Vec::new();
+            let mut unbound = 0_usize;
             for workspace in record.workspace.iter().chain(
                 record
                     .additional_owner_personas
@@ -32,6 +33,7 @@ impl Rt1WorkspaceService {
                     .map(|entry| &entry.workspace),
             ) {
                 if let Some(budget) = &workspace.session_budget {
+                    unbound = unbound.saturating_add(budget.unbound_pending_count());
                     pending.extend(budget.pending_contexts().map(|(id, maximum, context)| {
                         (
                             workspace.owner_id.clone(),
@@ -42,9 +44,12 @@ impl Rt1WorkspaceService {
                     }));
                 }
             }
-            pending
+            (pending, unbound)
         };
-        let mut report = BudgetRecoveryReport::default();
+        let mut report = BudgetRecoveryReport {
+            settled: 0,
+            unresolved: unbound,
+        };
         for (owner, operation, maximum, context) in pending {
             if let Some(amount) = verify(&owner, &operation, maximum, &context)
                 && amount <= maximum
