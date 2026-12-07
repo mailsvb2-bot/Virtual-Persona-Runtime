@@ -27,6 +27,9 @@ struct Contract {
     territory: Option<String>,
     evidence_ref: String,
     expires_at_millis: u64,
+    // Explicit contract term, not inferred from a public tariff.
+    #[serde(default)]
+    local_no_provider_fee: bool,
 }
 
 #[derive(Debug)]
@@ -148,6 +151,23 @@ impl VerifiedProviderPricing for ServerPricing {
         currency: Currency,
         evidence: &UsageEvidence,
     ) -> Result<u64, RuntimeDenyReason> {
+        if operation == ProviderOperation::Tts {
+            let mut matching = self.contracts.iter().filter(|contract| {
+                contract.operation == "tts"
+                    && contract.provider == provider.provider
+                    && contract.model == provider.model
+                    && contract.representation == provider.representation
+                    && contract.currency == currency
+            });
+            if let Some(contract) = matching.next()
+                && matching.next().is_none()
+                && contract.local_no_provider_fee
+                && matches!(provider.provider.as_str(), "piper" | "windows-sapi")
+                && evidence.provider_charge_microunits == Some(0)
+            {
+                return Ok(0);
+            }
+        }
         receipts::confirmed_charge(
             self,
             operation_id,
