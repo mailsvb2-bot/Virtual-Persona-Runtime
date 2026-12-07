@@ -32,11 +32,11 @@ impl ActiveSession {
         if let Some(reservation) = &handle.reservation {
             // Transport closure alone cannot settle billing. On receipt or
             // ledger failure retain the handle for a settlement-only retry.
-            reservation.confirm_avatar_stop()?;
             if reservation.confirmed_charge()?.is_none() {
                 let evidence = port
                     .closed_session_usage(&handle.provider_session)
                     .map_err(ProviderExecutionError::from)?;
+                reservation.confirm_avatar_stop()?;
                 reservation.settle(&evidence)?;
                 // A successfully persisted pending receipt remains reserved.
                 // The independent ledger reconciler owns final settlement.
@@ -59,13 +59,12 @@ pub(super) fn compensate_cancelled_create(
         return;
     }
     if let Some(reservation) = &permit.reservation {
-        let _settlement = reservation
-            .confirm_avatar_stop()
+        let _settlement = port
+            .closed_session_usage(session)
             .map_err(ProviderExecutionError::from)
-            .and_then(|()| {
-                port.closed_session_usage(session)
-                    .map_err(ProviderExecutionError::from)
-            })
-            .and_then(|evidence| permit.settle(&evidence));
+            .and_then(|evidence| {
+                reservation.confirm_avatar_stop()?;
+                permit.settle(&evidence)
+            });
     }
 }

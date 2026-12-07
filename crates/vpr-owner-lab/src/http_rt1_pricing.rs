@@ -51,6 +51,7 @@ struct Contract {
 struct AvatarTariff {
     maximum_session_millis: u64,
     maximum_total_charge: u64,
+    stop_tail_millis: u64,
     includes_create_stop_and_billing_tail: bool,
 }
 
@@ -60,6 +61,7 @@ pub(super) struct ServerPricing {
     owner_id: String,
     persona_id: String,
     persona_version: u64,
+    worker_operation_id: String,
 }
 
 fn now() -> Result<u64, RuntimeDenyReason> {
@@ -70,7 +72,15 @@ fn now() -> Result<u64, RuntimeDenyReason> {
 }
 
 impl ServerPricing {
-    pub(super) fn load(owner: &VisitorOwnerBinding) -> Result<Self, RuntimeDenyReason> {
+    pub(super) fn load(
+        owner: &VisitorOwnerBinding,
+        worker_operation_id: &str,
+    ) -> Result<Self, RuntimeDenyReason> {
+        if worker_operation_id.len() != 32
+            || !worker_operation_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
         let raw = std::env::var("VPR_RT1_VERIFIED_PROVIDER_CONTRACTS")
             .map_err(|_| RuntimeDenyReason::EgressDenied)?;
         let contracts: Vec<Contract> =
@@ -91,6 +101,7 @@ impl ServerPricing {
             owner_id: owner.owner_id.clone(),
             persona_id: owner.persona_id.clone(),
             persona_version: owner.persona_version,
+            worker_operation_id: worker_operation_id.to_owned(),
         })
     }
 }
@@ -105,6 +116,10 @@ fn operation_name(operation: ProviderOperation) -> &'static str {
 }
 
 impl VerifiedProviderPricing for ServerPricing {
+    fn avatar_operation_id(&self) -> Option<&str> {
+        Some(&self.worker_operation_id)
+    }
+
     fn dispatch_limit(
         &self,
         operation: ProviderOperation,
@@ -117,11 +132,12 @@ impl VerifiedProviderPricing for ServerPricing {
                 && contract.representation == provider.representation
         })?;
         if operation == ProviderOperation::Avatar {
-            return contract.avatar_tariff.as_ref().map(|tariff| {
-                vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(
-                    tariff.maximum_session_millis,
-                )
-            });
+            let tariff = contract.avatar_tariff.as_ref()?;
+            return tariff
+                .maximum_session_millis
+                .checked_sub(tariff.stop_tail_millis)
+                .filter(|duration| *duration > 0)
+                .map(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis);
         }
         if let Some(tariff) = &contract.stt_tariff {
             return Some(tariff.dispatch_limit());
@@ -176,8 +192,13 @@ impl VerifiedProviderPricing for ServerPricing {
             return Err(RuntimeDenyReason::EgressDenied);
         }
         if operation == "avatar" {
-            let tariff = contract.avatar_tariff.as_ref().ok_or(RuntimeDenyReason::EgressDenied)?;
+            let tariff = contract
+                .avatar_tariff
+                .as_ref()
+                .ok_or(RuntimeDenyReason::EgressDenied)?;
             if !(1..=86_400_000).contains(&tariff.maximum_session_millis)
+                || tariff.stop_tail_millis < 5_000
+                || tariff.stop_tail_millis >= tariff.maximum_session_millis
                 || tariff.maximum_total_charge == 0
                 || tariff.maximum_total_charge > contract.maximum_charge
                 || !tariff.includes_create_stop_and_billing_tail

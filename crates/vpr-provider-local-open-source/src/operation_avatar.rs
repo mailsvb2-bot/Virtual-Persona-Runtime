@@ -28,6 +28,7 @@ type CreatedSessionObserver = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sy
 type RemoteStopObserver = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 type RemoteAnswerObserver = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 type ConfirmedStopObserver = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+type FinancialDeadlineObserver = Arc<dyn Fn(u64) -> Result<(), String> + Send + Sync>;
 
 pub struct OperationWorkerAvatar {
     client: RemoteOperationClient,
@@ -39,6 +40,7 @@ pub struct OperationWorkerAvatar {
     remote_stop_observer: Option<RemoteStopObserver>,
     remote_answer_observer: Option<RemoteAnswerObserver>,
     confirmed_stop_observer: Option<ConfirmedStopObserver>,
+    financial_deadline_observer: Option<FinancialDeadlineObserver>,
 }
 
 impl OperationWorkerAvatar {
@@ -100,6 +102,7 @@ impl OperationWorkerAvatar {
             remote_stop_observer,
             remote_answer_observer: None,
             confirmed_stop_observer: None,
+            financial_deadline_observer: None,
         })
     }
 
@@ -120,6 +123,16 @@ impl OperationWorkerAvatar {
         confirmed: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> Self {
         self.confirmed_stop_observer = Some(Arc::new(confirmed));
+        self
+    }
+
+    /// Bind the owner-side deadline to the registered STOP coordinator.
+    #[must_use]
+    pub fn with_financial_deadline(
+        mut self,
+        observer: impl Fn(u64) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.financial_deadline_observer = Some(Arc::new(observer));
         self
     }
 
@@ -199,15 +212,20 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         &self,
         cancellation: &dyn CancellationProbe,
     ) -> Result<RealtimeAvatarSession, ProviderError> {
-        if cancellation.accounting_operation_id().is_some()
-            && (!self.supports_accounted_session()
-                || !matches!(
-                    cancellation.financial_dispatch_limit(),
-                    Some(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(value))
-                        if (1..=86_400_000).contains(&value)
-                ))
-        {
-            return Err(denied());
+        if let Some(id) = cancellation.accounting_operation_id() {
+            if id != self.operation_id || !self.supports_accounted_session() {
+                return Err(denied());
+            }
+            let Some(vpr_integration::FinancialDispatchLimit::AvatarSessionMillis(value)) =
+                cancellation.financial_dispatch_limit()
+            else {
+                return Err(denied());
+            };
+            if !(1..=86_400_000).contains(&value) {
+                return Err(denied());
+            }
+            let observer = self.financial_deadline_observer.as_ref().ok_or_else(denied)?;
+            observer(value).map_err(|_| denied())?;
         }
         if cancellation.is_cancelled() || self.create_attempted.swap(true, Ordering::AcqRel) {
             return Err(denied());
@@ -344,6 +362,7 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         self.created_session_observer.is_some()
             && self.remote_stop_observer.is_some()
             && self.confirmed_stop_observer.is_some()
+            && self.financial_deadline_observer.is_some()
     }
 
     fn closed_session_usage(

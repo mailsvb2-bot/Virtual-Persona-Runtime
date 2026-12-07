@@ -2,6 +2,7 @@
 //! operation-id STOP protocol. No independent authority or media session owner.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use vpr_provider_local_open_source::operation_client::RemoteOperationClient;
@@ -15,6 +16,7 @@ pub struct Rt1RemoteMediaRevocation {
     operation_id: String,
     generation: u64,
     revoked: AtomicBool,
+    financial_deadline: Mutex<Option<Instant>>,
     confirmed: AtomicBool,
     stop_gate: Mutex<()>,
     /// Short identity-only fence. Never held across worker network I/O.
@@ -51,6 +53,7 @@ impl Rt1RemoteMediaRevocation {
             operation_id,
             generation,
             revoked: AtomicBool::new(false),
+            financial_deadline: Mutex::new(None),
             confirmed: AtomicBool::new(false),
             stop_gate: Mutex::new(()),
             identity_gate: Mutex::new(()),
@@ -124,7 +127,7 @@ impl Rt1RemoteMediaRevocation {
                 return Err("RT1_REMOTE_SESSION_ID_CONFLICT".into());
             }
             *created = Some(session_id.to_owned());
-            self.revoked.load(Ordering::Acquire)
+            self.is_revoked()
         };
         if revoked {
             // CREATE may finish while the engine mutex is held. Bind the late
@@ -220,7 +223,7 @@ impl Rt1RemoteMediaRevocation {
     /// Denies revoked operations and remote signaling failures.
     pub fn submit_answer(&self, sdp: &str) -> Result<(), String> {
         let _serial = self.stop_gate.lock();
-        if self.revoked.load(Ordering::Acquire) {
+        if self.is_revoked() {
             return Err("RT1_VISITOR_REVOKED".into());
         }
         if self.worker.answer(&self.operation_id, sdp).is_err() {
@@ -234,7 +237,7 @@ impl Rt1RemoteMediaRevocation {
         // Owner revoke marks this flag before acquiring stop_gate. If it
         // arrived during the in-flight HTTP request, a late provider ACK must
         // not be exposed to the visitor as successful authorization.
-        if self.revoked.load(Ordering::Acquire) {
+        if self.is_revoked() {
             // The owner may have revoked authority while the provider was
             // accepting SDP. Complete the compensating STOP *before* the
             // signaling caller returns: a delayed owner callback must not be
@@ -246,9 +249,31 @@ impl Rt1RemoteMediaRevocation {
         Ok(())
     }
 
+    /// Install one non-renewable deadline before the exact worker CREATE.
+    /// # Errors
+    /// Denies invalid durations, repeated binding or revoked operations.
+    pub fn bind_financial_deadline(&self, millis: u64) -> Result<(), String> {
+        if !(1..=86_400_000).contains(&millis) || self.is_revoked() {
+            return Err("RT1_FINANCIAL_DEADLINE_DENIED".into());
+        }
+        let mut deadline = self.financial_deadline.lock();
+        if deadline.is_some() {
+            return Err("RT1_FINANCIAL_DEADLINE_ALREADY_BOUND".into());
+        }
+        *deadline = Instant::now().checked_add(Duration::from_millis(millis));
+        if deadline.is_none() {
+            return Err("RT1_FINANCIAL_DEADLINE_DENIED".into());
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn is_revoked(&self) -> bool {
         self.revoked.load(Ordering::Acquire)
+            || self
+                .financial_deadline
+                .lock()
+                .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// Exact dual-track STOP evidence from the existing revocation owner.

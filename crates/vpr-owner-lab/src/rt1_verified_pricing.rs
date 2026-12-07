@@ -2,6 +2,11 @@ use super::VerifiedProviderQuote;
 
 /// Provider-specific pricing and receipt verification, without owning balances.
 pub trait VerifiedProviderPricing: std::fmt::Debug + Send + Sync {
+    /// Exact preallocated media operation identity for the financial hold.
+    fn avatar_operation_id(&self) -> Option<&str> {
+        None
+    }
+
     fn dispatch_limit(
         &self,
         _operation: vpr_runtime::ProviderOperation,

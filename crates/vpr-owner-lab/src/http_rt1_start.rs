@@ -193,6 +193,7 @@ fn bind_required_accounting(
     visitor_token: &str,
     owner: &VisitorOwnerBinding,
     worker_available: bool,
+    worker_operation_id: &str,
 ) -> Result<(), HttpResponse> {
     let controller = Rt1OwnerController::new();
     if controller
@@ -202,7 +203,7 @@ fn bind_required_accounting(
         if !worker_available {
             return Err(error_response(503, "RT1_ACCOUNTED_WORKER_REQUIRED"));
         }
-        let pricing = pricing::ServerPricing::load(owner)
+        let pricing = pricing::ServerPricing::load(owner, worker_operation_id)
             .map_err(|_| error_response(503, "RT1_PROVIDER_PRICING_UNVERIFIED"))?;
         controller
             .bind_visitor_accounting(engine, visitor_token, Arc::new(pricing))
@@ -221,13 +222,32 @@ pub(super) fn visitor_start(
     }
     let (manager, owner, scoped) = admitted_visitor_manager(&body.visitor_token)?;
     let (session_id, _reservation) = reserve_session_identity(state)?;
-    let (providers, worker) = selected_provider_bundle(&session_id, &owner, scoped.as_ref())?;
+    let accounted = Rt1OwnerController::new()
+        .visitor_requires_accounting(&body.visitor_token)
+        .map_err(|_| error_response(409, "RT1_VISITOR_ACCESS_DENIED"))?;
+    // Separate financial correlation from the browser's bearer session id.
+    let worker_operation_id = if accounted {
+        let mut nonce = [0_u8; 16];
+        getrandom::fill(&mut nonce)
+            .map_err(|_| error_response(503, "RT1_SESSION_ENTROPY_UNAVAILABLE"))?;
+        format!("{:032x}", u128::from_be_bytes(nonce))
+    } else {
+        session_id.clone()
+    };
+    let (providers, worker) =
+        selected_provider_bundle(&worker_operation_id, &owner, scoped.as_ref())?;
     let mut engine = super::super::engine_bootstrap::assemble(providers, true)
         .map_err(|_| error_response(503, "RT1_ENGINE_UNAVAILABLE"))?;
     restore_reviewed_persona_for_visitor(&mut engine, &body.visitor_token)
         .map_err(|_| error_response(409, "RT1_PERSONA_NOT_REVIEWED"))?;
     bind_optional_memory_on_start(&mut engine, body.memory_token.as_deref())?;
-    bind_required_accounting(&mut engine, &body.visitor_token, &owner, worker.is_some())?;
+    bind_required_accounting(
+        &mut engine,
+        &body.visitor_token,
+        &owner,
+        worker.is_some(),
+        &worker_operation_id,
+    )?;
     let started = if let Some(worker) = worker {
         let retry_id = session_id.clone();
         Rt1VisitorConversation::start_with_verified_worker(

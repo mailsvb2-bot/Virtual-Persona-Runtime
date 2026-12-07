@@ -42,6 +42,20 @@ impl Rt1HttpState {
             .collect();
         for (id, remote) in pending {
             if remote.is_stop_confirmed() || remote.revoke_confirmed().is_ok() {
+                // Expiry must also close local authority and accounting.
+                let conversation = self.conversations.lock().get(&id).cloned();
+                if let Some(conversation) = conversation
+                    && super::finalize_registered_stop(
+                        &self.conversations,
+                        &id,
+                        &conversation,
+                        conversation.close(),
+                        conversation.has_remote_video_stop_receipt_path(),
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
                 let mut registry = self.remote_cleanup.lock();
                 if registry
                     .get(&id)
