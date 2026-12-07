@@ -4,6 +4,8 @@ use serde::Deserialize;
 
 #[path = "http_rt1_pricing_receipts.rs"]
 mod receipts;
+#[path = "http_rt1_token_tariff.rs"]
+mod token_tariff;
 pub(crate) use receipts::recover_charge;
 use vpr_integration::{ProviderDescriptor, UsageEvidence};
 use vpr_owner_lab::{VerifiedProviderPricing, VerifiedProviderQuote, VisitorOwnerBinding};
@@ -30,6 +32,8 @@ struct Contract {
     // Explicit contract term, not inferred from a public tariff.
     #[serde(default)]
     local_no_provider_fee: bool,
+    #[serde(default)]
+    final_token_tariff: Option<token_tariff::TokenTariff>,
 }
 
 #[derive(Debug)]
@@ -151,6 +155,12 @@ impl VerifiedProviderPricing for ServerPricing {
         currency: Currency,
         evidence: &UsageEvidence,
     ) -> Result<u64, RuntimeDenyReason> {
+        if operation == ProviderOperation::Llm
+            && let Some(amount) =
+                token_tariff::confirmed_charge(self, provider, currency, evidence)?
+        {
+            return Ok(amount);
+        }
         if operation == ProviderOperation::Tts {
             let mut matching = self.contracts.iter().filter(|contract| {
                 contract.operation == "tts"
