@@ -87,12 +87,22 @@ impl AnthropicLlm {
         if cancellation.is_cancelled() {
             return Err(cancelled());
         }
+        let max_tokens = match cancellation.financial_dispatch_limit() {
+            None => self.config.max_tokens,
+            Some(vpr_integration::FinancialDispatchLimit::LlmTokens {
+                maximum_output_tokens,
+                ..
+            }) if maximum_output_tokens > 0 => {
+                self.config.max_tokens.min(maximum_output_tokens)
+            }
+            Some(_) => return Err(invalid_response()),
+        };
         let body = MessageRequest {
             metadata: cancellation
                 .accounting_operation_id()
                 .map(|user_id| MessageMetadata { user_id }),
             model: &self.config.model,
-            max_tokens: self.config.max_tokens,
+            max_tokens,
             system: request.instructions.as_deref(),
             messages: [MessageInput {
                 role: "user",

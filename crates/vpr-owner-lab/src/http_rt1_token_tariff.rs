@@ -31,8 +31,12 @@ pub(super) fn validate_quote(contract: &Contract) -> Result<(), RuntimeDenyReaso
         || u32::try_from(tariff.maximum_output_tokens).is_err()
         || tariff.input_microunits_per_million == 0
         || tariff.output_microunits_per_million == 0
-        || charge(tariff, tariff.maximum_input_tokens, tariff.maximum_output_tokens)
-            .is_none_or(|amount| amount > contract.maximum_charge)
+        || charge(
+            tariff,
+            tariff.maximum_input_tokens,
+            tariff.maximum_output_tokens,
+        )
+        .is_none_or(|amount| amount > contract.maximum_charge)
     {
         return Err(RuntimeDenyReason::EgressDenied);
     }

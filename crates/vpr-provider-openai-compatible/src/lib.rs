@@ -183,6 +183,19 @@ impl OpenAiCompatibleLlm {
             role: "user",
             content: &request.user_input,
         });
+        let max_tokens = match cancellation.financial_dispatch_limit() {
+            None => self.config.max_tokens,
+            Some(vpr_integration::FinancialDispatchLimit::LlmTokens {
+                maximum_output_tokens,
+                ..
+            }) if maximum_output_tokens > 0 && self.config.include_stream_usage => Some(
+                self.config
+                    .max_tokens
+                    .unwrap_or(maximum_output_tokens)
+                    .min(maximum_output_tokens),
+            ),
+            Some(_) => return Err(invalid_response()),
+        };
         let body = ChatRequest {
             model: &self.config.model,
             messages,
@@ -190,7 +203,7 @@ impl OpenAiCompatibleLlm {
             stream_options: self.config.include_stream_usage.then_some(StreamOptions {
                 include_usage: true,
             }),
-            max_tokens: self.config.max_tokens,
+            max_tokens,
             reasoning_effort: self.config.reasoning_effort.as_deref(),
             thinking: self.config.thinking,
         };
