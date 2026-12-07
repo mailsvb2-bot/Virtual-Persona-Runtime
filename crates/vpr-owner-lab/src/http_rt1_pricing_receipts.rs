@@ -26,14 +26,14 @@ struct Receipt {
     final_charge: bool,
 }
 
-pub(super) fn confirmed_charge(
+pub(super) fn charge_or_pending(
     pricing: &ServerPricing,
     operation_id: &str,
     operation: &str,
     provider: &ProviderDescriptor,
     currency: Currency,
     evidence: &UsageEvidence,
-) -> Result<u64, RuntimeDenyReason> {
+) -> Result<Option<u64>, RuntimeDenyReason> {
     let deny = RuntimeDenyReason::EgressDenied;
     let mut matching = pricing.contracts.iter().filter(|contract| {
         contract.operation == operation
@@ -56,20 +56,43 @@ pub(super) fn confirmed_charge(
         currency,
         contract_evidence_ref: contract.evidence_ref.clone(),
     };
-    let amount = inbox_charge(
+    let Some(amount) = inbox_charge(
         &pricing.owner_id,
         operation_id,
         contract.maximum_charge,
         &context,
-    )
-    .ok_or(deny)?;
+    ) else {
+        if evidence.provider_charge_microunits.is_none()
+            && operation == "stt"
+            && provider.provider == "deepgram"
+            && deepgram_billing::has_binding(&pricing.owner_id, &context)
+            && receipt_absent(operation_id)
+        {
+            return Ok(None);
+        }
+        return Err(deny);
+    };
     if evidence
         .provider_charge_microunits
         .is_some_and(|charge| charge != amount)
     {
         return Err(deny);
     }
-    Ok(amount)
+    Ok(Some(amount))
+}
+
+// An existing malformed, inaccessible or conflicting receipt is not pending.
+fn receipt_absent(operation: &str) -> bool {
+    if operation.len() != 32 || !operation.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let Some(dir) = std::env::var_os("VPR_RT1_RECONCILED_RECEIPT_DIR") else {
+        return true;
+    };
+    matches!(
+        std::fs::symlink_metadata(std::path::Path::new(&dir).join(format!("{operation}.json"))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// Validate a final receipt against the original durable tariff, not today's quote.

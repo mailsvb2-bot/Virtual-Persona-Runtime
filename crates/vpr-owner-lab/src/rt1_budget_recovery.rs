@@ -36,6 +36,33 @@ impl Rt1WorkspaceService {
             .map_err(|_| "RT1_BUDGET_SETTLEMENT_DENIED".into())
     }
 
+    pub(super) fn require_recoverable_budget_hold(
+        &self,
+        owner: &str,
+        operation: &str,
+    ) -> Result<(), String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let record = super::required_persona()?;
+        let workspace = record
+            .workspace
+            .iter()
+            .chain(
+                record
+                    .additional_owner_personas
+                    .values()
+                    .map(|entry| &entry.workspace),
+            )
+            .find(|workspace| workspace.owner_id == owner)
+            .ok_or("provider owner not found")?;
+        workspace
+            .session_budget
+            .as_ref()
+            .ok_or("RT1_BUDGET_REQUIRED")?
+            .require_recoverable_hold(operation)
+            .map_err(|_| "RT1_BUDGET_RECOVERY_DENIED".into())
+    }
+
     /// Recover exact reservations using a trusted final-receipt verifier.
     /// No provider calls occur while the canonical transaction is held.
     ///

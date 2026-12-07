@@ -236,6 +236,22 @@ impl SessionBudget {
         Ok(())
     }
 
+    /// Validate that pending billing is tied to durable recovery metadata.
+    /// # Errors
+    /// Denies missing reservations, invalid ledgers or absent correlation.
+    pub fn require_recoverable_hold(&self, operation: &str) -> Result<(), BudgetDenial> {
+        self.remaining()?;
+        let entry = self
+            .operations
+            .get(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if entry.confirmed.is_some() || entry.context.is_some() {
+            Ok(())
+        } else {
+            Err(BudgetDenial::InvalidOperation)
+        }
+    }
+
     /// Read a previously confirmed charge for settlement-only retry.
     /// No outstanding reservation is released by this query.
     ///

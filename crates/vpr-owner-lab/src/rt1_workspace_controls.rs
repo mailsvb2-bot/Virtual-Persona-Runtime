@@ -364,56 +364,9 @@ pub struct VerifiedProviderQuote {
     pub territory: Option<String>,
 }
 
-/// Provider-specific pricing and receipt verification, without owning balances.
-pub trait VerifiedProviderPricing: std::fmt::Debug + Send + Sync {
-    /// Stable evidence reference of the verified tariff used for recovery.
-    fn contract_evidence_ref(
-        &self,
-        _operation: vpr_runtime::ProviderOperation,
-        _provider: &vpr_integration::ProviderDescriptor,
-    ) -> Option<&str> {
-        None
-    }
-
-    /// Return a verified upper bound for the complete operation.
-    ///
-    /// # Errors
-    /// Denies unknown pricing or unbounded operations.
-    fn quote(
-        &self,
-        operation: vpr_runtime::ProviderOperation,
-        provider: &vpr_integration::ProviderDescriptor,
-    ) -> Result<VerifiedProviderQuote, vpr_runtime::RuntimeDenyReason>;
-
-    /// Authenticate and convert the final charge to ledger units.
-    ///
-    /// # Errors
-    /// Denies unverified or inconsistent receipts.
-    fn confirmed_charge(
-        &self,
-        operation_id: &str,
-        provider: &vpr_integration::ProviderDescriptor,
-        evidence: &vpr_integration::UsageEvidence,
-    ) -> Result<u64, vpr_runtime::RuntimeDenyReason>;
-
-    /// Confirm the exact reserved operation, including its original currency.
-    ///
-    /// # Errors
-    /// Denies absent or inconsistent provider evidence.
-    fn confirmed_reserved_charge(
-        &self,
-        operation_id: &str,
-        _operation: vpr_runtime::ProviderOperation,
-        provider: &vpr_integration::ProviderDescriptor,
-        _currency: vpr_policy::tariffs::Currency,
-        evidence: &vpr_integration::UsageEvidence,
-    ) -> Result<u64, vpr_runtime::RuntimeDenyReason> {
-        if evidence.provider_charge_microunits.is_none() {
-            return Err(vpr_runtime::RuntimeDenyReason::EgressDenied);
-        }
-        self.confirmed_charge(operation_id, provider, evidence)
-    }
-}
+#[path = "rt1_verified_pricing.rs"]
+mod verified_pricing;
+pub use verified_pricing::VerifiedProviderPricing;
 
 struct OwnerProviderAccounting {
     workspace: std::sync::Arc<Rt1WorkspaceService>,
@@ -537,13 +490,20 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
             }
             return Ok(());
         }
-        let amount = self.pricing.confirmed_reserved_charge(
+        let Some(amount) = self.pricing.final_charge_or_pending(
             &self.operation_id,
             self.operation,
             &self.provider,
             self.quote.currency,
             evidence,
-        )?;
+        )?
+        else {
+            // The original durable upper bound stays fully reserved.
+            return self
+                .workspace
+                .require_recoverable_budget_hold(&self.owner_id, &self.operation_id)
+                .map_err(|_| RuntimeDenyReason::EgressDenied);
+        };
         if amount > self.quote.maximum_charge {
             return Err(RuntimeDenyReason::EgressDenied);
         }
