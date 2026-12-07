@@ -168,7 +168,31 @@ impl VerifiedProviderPricing for ServerPricing {
                 return Ok(0);
             }
         }
-        receipts::confirmed_charge(
+        receipts::charge_or_pending(
+            self,
+            operation_id,
+            operation_name(operation),
+            provider,
+            currency,
+            evidence,
+        )?
+        .ok_or(RuntimeDenyReason::EgressDenied)
+    }
+
+    fn final_charge_or_pending(
+        &self,
+        operation_id: &str,
+        operation: ProviderOperation,
+        provider: &ProviderDescriptor,
+        currency: Currency,
+        evidence: &UsageEvidence,
+    ) -> Result<Option<u64>, RuntimeDenyReason> {
+        if operation != ProviderOperation::Stt || provider.provider != "deepgram" {
+            return self
+                .confirmed_reserved_charge(operation_id, operation, provider, currency, evidence)
+                .map(Some);
+        }
+        receipts::charge_or_pending(
             self,
             operation_id,
             operation_name(operation),
