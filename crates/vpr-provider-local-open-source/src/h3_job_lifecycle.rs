@@ -109,6 +109,19 @@ impl H3Clip {
         })
     }
 
+    pub(super) fn completed_job_is_quiescent(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if self.job_is_terminal(&self.job_id) && self.queue_excludes_job(&self.job_id) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
     pub(super) fn cancel_and_confirm(&self) -> bool {
         // Only the exact job may be cancelled; a 2xx alone proves nothing.
         let acknowledged = self
@@ -121,8 +134,11 @@ impl H3Clip {
             .is_some_and(|body| body["cancelled"] == true);
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
-            if self.job_is_terminal(&self.job_id)
-                || (acknowledged && self.queue_excludes_job(&self.job_id))
+            // History can be published before the running queue is drained.
+            // Require both terminal evidence (or targeted cancel ACK) and
+            // absence from both queues before releasing the durable hold.
+            if (self.job_is_terminal(&self.job_id) || acknowledged)
+                && self.queue_excludes_job(&self.job_id)
             {
                 return true;
             }

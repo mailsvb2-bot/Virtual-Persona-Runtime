@@ -218,7 +218,15 @@ impl NativeClipPort for H3Clip {
             return Err(error);
         }
         let result = self.run(prompt, cancellation);
-        if result.is_ok() || self.cancel_and_confirm() {
+        if result.is_ok() {
+            // Successful output is not proof that the dedicated GPU worker
+            // has released its queue slot. Do not admit another generation
+            // until the exact job is terminal and absent from both queues.
+            if !self.completed_job_is_quiescent() {
+                return Err(unavailable());
+            }
+            job.release()?;
+        } else if self.cancel_and_confirm() {
             job.release()?;
         }
         result
