@@ -15,6 +15,9 @@ use crate::rt1_workspace::OwnerWorkspaceRecord;
 mod accounts;
 #[path = "rt1_workspace_controls.rs"]
 mod controls;
+#[path = "rt1_budget_recovery.rs"]
+mod budget_recovery;
+pub use budget_recovery::BudgetRecoveryReport;
 pub use controls::{VerifiedProviderPricing, VerifiedProviderQuote};
 
 #[derive(Serialize)]

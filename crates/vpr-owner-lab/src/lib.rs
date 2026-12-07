@@ -53,6 +53,7 @@ pub use rt1_visitor_conversation::{Rt1BrowserDeliveryGuard, Rt1VisitorConversati
 pub use rt1_visitor_session::Rt1VisitorSession;
 pub use rt1_visitor_session_manager::VisitorSessionManager;
 pub use rt1_workspace_service::{
+    BudgetRecoveryReport,
     Rt1WorkspaceService, VerifiedProviderPricing, VerifiedProviderQuote, VisitorOwnerBinding,
     WorkspaceStatus,
 };

@@ -9,7 +9,7 @@ use super::{
 use std::sync::Arc;
 
 #[path = "http_rt1_pricing.rs"]
-mod pricing;
+pub(crate) mod pricing;
 use vpr_owner_lab::{OwnerProviderProfile, VisitorOwnerBinding};
 
 fn selected_provider_bundle(

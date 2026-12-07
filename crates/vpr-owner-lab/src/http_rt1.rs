@@ -65,7 +65,7 @@ pub(super) struct Rt1HttpState {
 mod cleanup;
 pub(super) use cleanup::spawn_cleanup_reconciler;
 #[path = "http_rt1_start.rs"]
-mod start;
+pub(crate) mod start;
 #[path = "http_rt1_start_errors.rs"]
 mod startup_errors;
 #[path = "http_rt1_verified_worker.rs"]

@@ -69,6 +69,36 @@ pub(super) fn confirmed_charge(
     Ok(receipt.charge_microunits)
 }
 
+/// Validate a final receipt against the original durable tariff, not today's quote.
+pub(super) fn recover_charge(
+    owner: &str,
+    operation: &str,
+    maximum: u64,
+    context: &vpr_policy::session_budget::ReservationContext,
+) -> Option<u64> {
+    if operation.len() != 32 || !operation.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let receipt: Receipt = serde_json::from_slice(&read_receipt(operation).ok()?).ok()?;
+    if receipt.operation_id != operation
+        || receipt.owner_id != owner
+        || receipt.persona_id != context.persona_id
+        || receipt.persona_version != context.persona_version
+        || receipt.operation != context.operation_kind
+        || receipt.provider != context.provider
+        || receipt.model != context.model
+        || receipt.representation != context.representation
+        || receipt.currency != context.currency
+        || receipt.contract_evidence_ref != context.contract_evidence_ref
+        || receipt.provider_receipt_ref.trim().is_empty()
+        || !receipt.final_charge
+        || receipt.charge_microunits > maximum
+    {
+        return None;
+    }
+    Some(receipt.charge_microunits)
+}
+
 #[cfg(unix)]
 fn read_receipt(operation_id: &str) -> Result<Vec<u8>, RuntimeDenyReason> {
     use std::fs::{File, symlink_metadata};

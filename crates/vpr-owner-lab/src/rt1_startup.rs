@@ -24,7 +24,19 @@ pub(super) fn recover_before_listener() -> Result<(), String> {
     // or the worker's verified audio/video STOP remains unresolved.
     let worker = recover_worker_before_listener();
     publication?;
-    worker
+    worker?;
+    if recovery_required(
+        cfg!(windows),
+        env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH").as_deref(),
+    ) {
+        let report = vpr_owner_lab::Rt1WorkspaceService::new()
+            .reconcile_pending_budget(crate::http_rt1::start::pricing::recover_charge)?;
+        eprintln!(
+            "RT1 budget recovery: settled={} unresolved={}",
+            report.settled, report.unresolved
+        );
+    }
+    Ok(())
 }
 
 /// Reconcile the worker's durable operation inventory after Owner Lab loses

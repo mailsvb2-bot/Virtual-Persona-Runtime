@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 #[path = "http_rt1_pricing_receipts.rs"]
 mod receipts;
+pub(crate) use receipts::recover_charge;
 use vpr_integration::{ProviderDescriptor, UsageEvidence};
 use vpr_owner_lab::{VerifiedProviderPricing, VerifiedProviderQuote, VisitorOwnerBinding};
 use vpr_policy::{representation_rights::RepresentationKind, tariffs::Currency};
