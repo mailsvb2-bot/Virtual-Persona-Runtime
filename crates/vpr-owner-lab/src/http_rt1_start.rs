@@ -226,6 +226,31 @@ fn worker_operation_identity(token: &str, session_id: &str) -> Result<String, Ht
     Ok(format!("{:032x}", u128::from_be_bytes(nonce)))
 }
 
+fn ensure_registered_start_active(
+    state: &AppState,
+    session_id: &str,
+    conversation: &Arc<Rt1VisitorConversation>,
+) -> Result<(), HttpResponse> {
+    // Authorization can change after registration or during capability
+    // discovery. Never lose the retry handle when that late check fails.
+    if !conversation.is_active() {
+        let receipt_path = conversation.has_remote_video_stop_receipt_path();
+        if finalize_registered_stop(
+            &state.rt1.conversations,
+            session_id,
+            conversation,
+            conversation.close(),
+            receipt_path,
+        )
+        .is_err()
+        {
+            return Err(error_response(502, "RT1_REMOTE_MEDIA_STOP_UNCONFIRMED"));
+        }
+        return Err(error_response(409, "RT1_VISITOR_REVOKED_DURING_START"));
+    }
+    Ok(())
+}
+
 pub(super) fn visitor_start(
     request: &mut tiny_http::Request,
     state: &AppState,
@@ -317,24 +342,8 @@ pub(super) fn visitor_start(
             return Err(error_response(409, "RT1_VISITOR_REVOKED_DURING_START"));
         }
     }
-    // Authorization can change after registration or during capability
-    // discovery. Never lose the retry handle when that late check fails.
     let voice_enabled = conversation.supports_private_voice();
-    if !conversation.is_active() {
-        let receipt_path = conversation.has_remote_video_stop_receipt_path();
-        if finalize_registered_stop(
-            &state.rt1.conversations,
-            &session_id,
-            &conversation,
-            conversation.close(),
-            receipt_path,
-        )
-        .is_err()
-        {
-            return Err(error_response(502, "RT1_REMOTE_MEDIA_STOP_UNCONFIRMED"));
-        }
-        return Err(error_response(409, "RT1_VISITOR_REVOKED_DURING_START"));
-    }
+    ensure_registered_start_active(state, &session_id, &conversation)?;
     Ok(visitor_start_grant(
         &session_id,
         bundle,

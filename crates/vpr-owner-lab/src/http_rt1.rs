@@ -19,6 +19,7 @@ mod enrollment;
 mod memory;
 #[path = "http_rt1_owner_controls.rs"]
 mod owner_controls;
+use owner_controls::{owner_provision, owner_revoke, owner_status};
 #[path = "http_rt1_public_origin.rs"]
 mod public_origin;
 #[path = "http_rt1_transport.rs"]
@@ -231,35 +232,6 @@ pub(super) fn route_post(
 
 type Rt1HttpResult = Result<HttpResponse, HttpResponse>;
 
-fn owner_provision(request: &mut tiny_http::Request) -> Rt1HttpResult {
-    let _: serde_json::Value = parse_json(request)?;
-    let (owner_id, owner_token) = Rt1OwnerController::new()
-        .provision_owner()
-        .map_err(|_| error_response(409, "RT1_OWNER_PROVISION_DENIED"))?;
-    Ok(json_response(
-        200,
-        &serde_json::json!({
-            "owner_id": owner_id,
-            "owner_token": owner_token,
-        }),
-    ))
-}
-
-/// Authenticated canonical owner status; never returns a visitor bearer.
-fn owner_status(request: &mut tiny_http::Request) -> Rt1HttpResult {
-    let body: OwnerToken = parse_json(request)?;
-    let status = Rt1OwnerController::new()
-        .status(&body.owner_token)
-        .map_err(|_| error_response(403, "RT1_OWNER_STATUS_DENIED"))?;
-    // The server controls the public origin; it never trusts the browser.
-    let public_origin = public_origin::configured()
-        .map_err(|()| error_response(503, "RT1_PUBLIC_VISITOR_ORIGIN_INVALID"))?;
-    let mut snapshot =
-        serde_json::to_value(status).map_err(|_| error_response(500, "INTERNAL_ERROR"))?;
-    snapshot["public_visitor_origin"] = serde_json::json!(public_origin);
-    Ok(json_response(200, &snapshot))
-}
-
 fn owner_publish(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpResult {
     let body: OwnerPublish = parse_json(request)?;
     public_origin::publication_qualification()
@@ -300,26 +272,6 @@ fn owner_publish(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpR
     Ok(json_response(
         200,
         &serde_json::json!({"visitor_token": visitor_token}),
-    ))
-}
-
-fn owner_revoke(request: &mut tiny_http::Request, unpublish: bool) -> Rt1HttpResult {
-    let body: OwnerToken = parse_json(request)?;
-    let controller = Rt1OwnerController::new();
-    if unpublish {
-        controller.unpublish(&body.owner_token)
-    } else {
-        controller.pause(&body.owner_token)
-    }
-    .map_err(|_| error_response(403, "RT1_OWNER_ACTION_DENIED"))?;
-    // Publication revoke alone is not an authenticated remote STOP receipt.
-    Ok(json_response(
-        200,
-        &serde_json::json!({
-            "ok": true,
-            "publication_revoked": true,
-            "remote_stop_confirmed": false,
-        }),
     ))
 }
 
