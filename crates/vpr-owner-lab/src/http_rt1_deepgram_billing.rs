@@ -30,10 +30,8 @@ pub(super) fn confirmed_charge(
     {
         return None;
     }
-    let bindings: Vec<Binding> = serde_json::from_str(
-        &std::env::var("VPR_RT1_DEEPGRAM_BILLING_BINDINGS").ok()?,
-    )
-    .ok()?;
+    let bindings: Vec<Binding> =
+        serde_json::from_str(&std::env::var("VPR_RT1_DEEPGRAM_BILLING_BINDINGS").ok()?).ok()?;
     let mut matches = bindings.iter().filter(|binding| {
         binding.owner_id == owner
             && binding.persona_id == context.persona_id
@@ -41,7 +39,8 @@ pub(super) fn confirmed_charge(
             && binding.contract_evidence_ref == context.contract_evidence_ref
     });
     let binding = matches.next()?;
-    if matches.next().is_some() || !valid_id(&binding.project_id) || !valid_id(&binding.api_key_id) {
+    if matches.next().is_some() || !valid_id(&binding.project_id) || !valid_id(&binding.api_key_id)
+    {
         return None;
     }
     let key = std::env::var(&binding.management_key_env).ok()?;
@@ -93,9 +92,7 @@ pub(super) fn confirmed_charge(
         return None;
     }
     let response = request.get("response")?;
-    if response.get("code")?.as_u64()? != 200
-        || response.get("completed")?.as_str()?.is_empty()
-    {
+    if response.get("code")?.as_u64()? != 200 || response.get("completed")?.as_str()?.is_empty() {
         return None;
     }
     let amount = usd_microunits(response.get("details")?.get("usd")?)?;
@@ -105,7 +102,9 @@ pub(super) fn confirmed_charge(
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
-        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 fn matches_path(path: &str, operation: &str, model: &str) -> bool {
