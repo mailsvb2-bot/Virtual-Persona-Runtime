@@ -3,9 +3,9 @@ mod evidence_provenance;
 mod http_avatar_input;
 mod http_client_control;
 mod http_evidence;
+mod http_h3_clip;
 mod http_interrupt;
 mod http_json;
-mod http_h3_clip;
 mod http_owner_capture;
 mod http_proxy;
 mod http_references;
@@ -208,7 +208,8 @@ fn route_request(
                 status["voice_profile"] = http_tts::voice_profile_public(profile);
             }
             status["h3_clip"] = http_h3_clip::status(engine);
-            status["session_sequence"] = serde_json::json!(state.active_session_sequence.load(Ordering::Acquire));
+            status["session_sequence"] =
+                serde_json::json!(state.active_session_sequence.load(Ordering::Acquire));
             json_response(200, &status)
         }),
         (&Method::Get, "/api/persona/capture") => http_owner_capture::snapshot(state),

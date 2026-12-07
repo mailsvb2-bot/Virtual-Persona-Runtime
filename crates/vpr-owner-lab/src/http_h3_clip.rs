@@ -1,10 +1,12 @@
 //! Owner-only experimental H3 preview, not a visitor publishing route.
-use std::{io::Read, sync::atomic::Ordering};
 use serde::Deserialize;
+use std::{io::Read, sync::atomic::Ordering};
 use vpr_owner_lab::OwnerLabEngine;
 use vpr_provider_local_open_source::h3_clip::H3Clip;
 
-use super::{AppState, HttpResponse, error_response, http_evidence, lab_error_response, parse_json};
+use super::{
+    AppState, HttpResponse, error_response, http_evidence, lab_error_response, parse_json,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,7 +26,8 @@ struct Preview {
 }
 
 fn binding(engine: &OwnerLabEngine) -> Option<Binding> {
-    let config: Binding = serde_json::from_str(&std::env::var("VPR_H3_OWNER_PREVIEW").ok()?).ok()?;
+    let config: Binding =
+        serde_json::from_str(&std::env::var("VPR_H3_OWNER_PREVIEW").ok()?).ok()?;
     (engine.reviewed_persona_binding() == Some((&config.persona_id, config.persona_version)))
         .then_some(config)
 }
@@ -44,20 +47,34 @@ fn new_job_id() -> Result<String, HttpResponse> {
     bytes[6] = (bytes[6] & 15) | 64;
     bytes[8] = (bytes[8] & 63) | 128;
     let hex = format!("{:032x}", u128::from_be_bytes(bytes));
-    Ok(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
 }
 
 fn provider(config: &Binding) -> Result<H3Clip, HttpResponse> {
     let unavailable = || error_response(503, "H3_WORKFLOW_UNAVAILABLE");
     let file = std::fs::File::open(&config.workflow_path).map_err(|_| unavailable())?;
     let mut bytes = Vec::new();
-    file.take(1_048_577).read_to_end(&mut bytes).map_err(|_| unavailable())?;
+    file.take(1_048_577)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unavailable())?;
     if bytes.len() > 1_048_576 {
         return Err(unavailable());
     }
     let graph = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-    H3Clip::new(&config.endpoint, graph, config.representation.clone(), new_job_id()?)
-        .map_err(|_| unavailable())
+    H3Clip::new(
+        &config.endpoint,
+        graph,
+        config.representation.clone(),
+        new_job_id()?,
+    )
+    .map_err(|_| unavailable())
 }
 
 pub(super) fn preview(
@@ -69,13 +86,22 @@ pub(super) fn preview(
     if !body.consent || body.prompt.trim().is_empty() || body.prompt.chars().count() > 2_000 {
         return Err(error_response(400, "H3_PREVIEW_INPUT_DENIED"));
     }
-    if state.voice_busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+    if state
+        .voice_busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
         return Err(error_response(409, "INVALID_STATE_TRANSITION"));
     }
-    let mut busy = http_evidence::VoiceBusyGuard::new(&state.voice_busy, &state.voice_cancel_requested);
-    let mut engine = state.engine.lock().map_err(|_| error_response(500, "INTERNAL_ERROR"))?;
+    let mut busy =
+        http_evidence::VoiceBusyGuard::new(&state.voice_busy, &state.voice_cancel_requested);
+    let mut engine = state
+        .engine
+        .lock()
+        .map_err(|_| error_response(500, "INTERNAL_ERROR"))?;
     http_evidence::require_voice_session_sequence(state, sequence)?;
-    let config = binding(&engine).ok_or_else(|| error_response(403, "H3_OWNER_BINDING_REQUIRED"))?;
+    let config =
+        binding(&engine).ok_or_else(|| error_response(403, "H3_OWNER_BINDING_REQUIRED"))?;
     let provider = provider(&config)?;
     let generated = engine.native_clip_preview(
         &provider,

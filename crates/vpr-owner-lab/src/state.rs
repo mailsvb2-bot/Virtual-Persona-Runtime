@@ -566,9 +566,9 @@ const fn map_owner_context_error(error: OwnerContextError) -> LabError {
 
 pub mod browser_audio;
 mod client_control;
+mod native_clip;
 mod persistence;
 mod provider_accounting;
-mod native_clip;
 mod readiness;
 mod session_revocation;
 mod signaling;

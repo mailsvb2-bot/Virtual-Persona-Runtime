@@ -5,7 +5,8 @@ use reqwest::{Url, blocking::Client};
 use serde_json::{Value, json};
 use vpr_integration::{
     CancellationProbe, MAX_NATIVE_CLIP_BYTES, NativeClip, NativeClipPort, ProviderDescriptor,
-    ProviderError, ProviderErrorKind, UsageEvidence, build_direct_provider_http_client, read_bounded_provider_body,
+    ProviderError, ProviderErrorKind, UsageEvidence, build_direct_provider_http_client,
+    read_bounded_provider_body,
 };
 
 const MAX_JSON: usize = 2 * 1024 * 1024;
@@ -46,16 +47,28 @@ impl H3Clip {
             return Err(invalid());
         }
         let nodes = graph.as_object().ok_or_else(invalid)?;
-        let prompt_node = unique_node(nodes, "PrimitiveStringMultiline", "value", "__VPR_SCRIPT__")?;
-        let output_node = unique_node(nodes, "SaveVideo", "filename_prefix", "__VPR_OUTPUT_PREFIX__")?;
-        if !["MiniMaxH3ImageToVideo", "MiniMaxH3RefModsLoader", "MiniMaxH3RefModApply", "VAEDecodeAudio", "CreateVideo"]
-            .iter()
-            .all(|kind| nodes.values().any(|node| node["class_type"] == *kind))
+        let prompt_node =
+            unique_node(nodes, "PrimitiveStringMultiline", "value", "__VPR_SCRIPT__")?;
+        let output_node = unique_node(
+            nodes,
+            "SaveVideo",
+            "filename_prefix",
+            "__VPR_OUTPUT_PREFIX__",
+        )?;
+        if ![
+            "MiniMaxH3ImageToVideo",
+            "MiniMaxH3RefModsLoader",
+            "MiniMaxH3RefModApply",
+            "VAEDecodeAudio",
+            "CreateVideo",
+        ]
+        .iter()
+        .all(|kind| nodes.values().any(|node| node["class_type"] == *kind))
         {
             return Err(invalid());
         }
-        let client = build_direct_provider_http_client(Duration::from_secs(2))
-            .map_err(|_| unavailable())?;
+        let client =
+            build_direct_provider_http_client(Duration::from_secs(2)).map_err(|_| unavailable())?;
         Ok(Self {
             client,
             endpoint,
@@ -114,7 +127,8 @@ impl H3Clip {
                 });
             }
             let history = Self::request_json(
-                self.client.get(self.url(&format!("history/{}", self.job_id))?),
+                self.client
+                    .get(self.url(&format!("history/{}", self.job_id))?),
                 cancellation,
             )?;
             if let Some(record) = history.get(&self.job_id) {
@@ -130,9 +144,7 @@ impl H3Clip {
         prefix: &str,
         cancellation: &dyn CancellationProbe,
     ) -> Result<NativeClip, ProviderError> {
-        if record["status"]["completed"] != true
-            || record["status"]["status_str"] != "success"
-        {
+        if record["status"]["completed"] != true || record["status"]["status_str"] != "success" {
             return Err(invalid());
         }
         let output = &record["outputs"][&self.output_node];
@@ -149,16 +161,18 @@ impl H3Clip {
             || !std::path::Path::new(filename)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
-            || !filename.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-            })
+            || !filename
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
             || file["subfolder"] != ""
             || file["type"] != "output"
         {
             return Err(invalid());
         }
         check(cancellation)?;
-        let response = self.client.get(self.url("view")?)
+        let response = self
+            .client
+            .get(self.url("view")?)
             .query(&[("filename", filename), ("type", "output")])
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
@@ -211,9 +225,9 @@ fn unique_node(
     input: &str,
     marker: &str,
 ) -> Result<String, ProviderError> {
-    let mut matching = nodes.iter().filter(|(_, node)| {
-        node["class_type"] == kind && node["inputs"][input] == marker
-    });
+    let mut matching = nodes
+        .iter()
+        .filter(|(_, node)| node["class_type"] == kind && node["inputs"][input] == marker);
     let (id, _) = matching.next().ok_or_else(invalid)?;
     if matching.next().is_some() {
         return Err(invalid());
@@ -222,13 +236,14 @@ fn unique_node(
 }
 
 fn valid_job_id(id: &str) -> bool {
-    id.len() == 36 && id.bytes().enumerate().all(|(index, byte)| {
-        if matches!(index, 8 | 13 | 18 | 23) {
-            byte == b'-'
-        } else {
-            byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()
-        }
-    })
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()
+            }
+        })
 }
 
 fn check(cancellation: &dyn CancellationProbe) -> Result<(), ProviderError> {

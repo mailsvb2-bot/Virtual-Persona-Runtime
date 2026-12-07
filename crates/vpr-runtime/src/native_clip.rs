@@ -14,14 +14,13 @@ impl ActiveTurn {
         if prompt.trim().is_empty() || prompt.chars().count() > 2_000 {
             return Err(RuntimeDenyReason::EgressDenied.into());
         }
-        let permit = self.issue_provider_operation(ProviderOperation::Avatar, &provider.descriptor())?;
+        let permit =
+            self.issue_provider_operation(ProviderOperation::Avatar, &provider.descriptor())?;
         let clip = permit.dispatch_accounted(
             |cancellation| provider.generate(prompt, cancellation),
             |clip| &clip.usage,
         )?;
-        if clip.mp4.len() > MAX_NATIVE_CLIP_BYTES
-            || clip.mp4.get(4..8) != Some(b"ftyp")
-        {
+        if clip.mp4.len() > MAX_NATIVE_CLIP_BYTES || clip.mp4.get(4..8) != Some(b"ftyp") {
             return Err(RuntimeDenyReason::EgressDenied.into());
         }
         Ok(clip)

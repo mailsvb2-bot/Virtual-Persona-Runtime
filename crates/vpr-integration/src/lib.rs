@@ -1,6 +1,6 @@
 mod avatar;
 mod native_clip;
-pub use native_clip::{NativeClip, NativeClipPort, MAX_NATIVE_CLIP_BYTES};
+pub use native_clip::{MAX_NATIVE_CLIP_BYTES, NativeClip, NativeClipPort};
 mod provider_http;
 mod provider_http_async;
 mod transport;
@@ -8,8 +8,8 @@ mod transport;
 pub use provider_http::{
     BoundedProviderLineReader, MAX_PROVIDER_BINARY_BODY_BYTES, MAX_PROVIDER_JSON_BODY_BYTES,
     MAX_PROVIDER_STREAM_LINE_BYTES, build_direct_provider_http_client,
-    build_provider_async_http_client, build_provider_http_client,
-    read_bounded_provider_body, read_bounded_provider_stream,
+    build_provider_async_http_client, build_provider_http_client, read_bounded_provider_body,
+    read_bounded_provider_stream,
 };
 
 pub use provider_http_async::CancellableProviderHttp;

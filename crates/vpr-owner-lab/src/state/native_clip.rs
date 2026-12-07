@@ -22,7 +22,9 @@ impl OwnerLabEngine {
         }
         let turn = self.new_turn()?;
         register_interrupt(turn.interrupt_handle());
-        let clip = turn.execute_native_clip(provider, prompt).map_err(map_provider_execution)?;
+        let clip = turn
+            .execute_native_clip(provider, prompt)
+            .map_err(map_provider_execution)?;
         turn.begin_output().map_err(LabError::Runtime)?;
         turn.complete().map_err(LabError::Runtime)?;
         Ok(clip)
