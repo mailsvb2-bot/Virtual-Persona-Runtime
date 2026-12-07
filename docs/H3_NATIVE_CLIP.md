@@ -26,6 +26,20 @@ This is operator-attested configuration for one reviewed identity, not a new
 identity registry. Enable existing provider egress and open an owner session.
 The existing Owner Lab page exposes the H3 panel when that identity matches.
 
+## Read-only preflight
+
+Run from the repository root after installing the dedicated worker:
+
+```sh
+python scripts/h3_owner_preflight.py --workflow /path/to/approved-api.json \
+  --persona-id YOUR_PERSONA_ID --persona-version 1 --representation YOUR_APPROVED_REPRESENTATION
+```
+
+The command verifies worker reachability, installed workflow classes, literal
+dropdown assets, CUDA visibility and exact workflow digest. It does not submit
+a GPU job or modify the Persona. Copy the reviewed output's owner_binding JSON
+into VPR_H3_OWNER_PREVIEW. GPU presence is not a memory sufficiency guarantee.
+
 ## Acceptance and limits
 
 - Submit one short Russian utterance, verify actual audiovisual tracks, likeness,
