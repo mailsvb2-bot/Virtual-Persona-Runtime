@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    Rt1WorkspaceService, VerifiedProviderPricing, VerifiedProviderQuote, VerifiedProviderScope,
+    VisitorPermit, commit_current_record, persona_transaction, published_visitor_workspace,
+    require_representation_rights_for_use, required_persona, reserve_for_use, server_now_millis,
+};
 use vpr_policy::representation_rights::RightsUse;
 
 #[derive(Clone)]
@@ -24,15 +28,29 @@ impl AccountingAuthority {
         record: &'a crate::persona_persistence::PersistedPersonaV2,
         token: &str,
         now: u64,
-    ) -> Result<(&'a crate::rt1_workspace::OwnerWorkspaceRecord, String, RightsUse), String> {
+    ) -> Result<
+        (
+            &'a crate::rt1_workspace::OwnerWorkspaceRecord,
+            String,
+            RightsUse,
+        ),
+        String,
+    > {
         match self {
             Self::Visitor(permit) => {
                 let (workspace, id, version) = published_visitor_workspace(record, permit)?;
                 workspace.authorize_visitor(token, permit, id, version, now)?;
                 Ok((workspace, id.to_owned(), RightsUse::PublicInteraction))
             }
-            Self::Private { owner_id, persona_id, version } => {
-                let workspace = record.workspace.as_ref().ok_or("owner workspace required")?;
+            Self::Private {
+                owner_id,
+                persona_id,
+                version,
+            } => {
+                let workspace = record
+                    .workspace
+                    .as_ref()
+                    .ok_or("owner workspace required")?;
                 if workspace.owner_id != *owner_id
                     || !workspace.authenticate_owner(token)
                     || record.snapshot.persona_id != *persona_id
@@ -53,7 +71,13 @@ impl AccountingAuthority {
         context: Option<(&str, &vpr_integration::ProviderDescriptor, &str)>,
     ) -> Result<(), String> {
         if let Self::Visitor(permit) = self {
-            return service.admit_provider_with_context(token, permit, Some(scope), context, || Ok(()));
+            return service.admit_provider_with_context(
+                token,
+                permit,
+                Some(scope),
+                context,
+                || Ok(()),
+            );
         }
         crate::persona_store_lease::require_live_runtime_owner()?;
         let _transaction = persona_transaction::begin_workspace(service.transaction)?;
@@ -61,20 +85,29 @@ impl AccountingAuthority {
         let now = server_now_millis()?;
         let (_, persona_id, usage) = self.authorize(&record, token, now)?;
         let version = record.snapshot.persona_version;
-        let workspace = record.workspace.as_mut().ok_or("owner workspace required")?;
+        let workspace = record
+            .workspace
+            .as_mut()
+            .ok_or("owner workspace required")?;
         reserve_for_use(workspace, &persona_id, now, scope, usage)?;
         let (kind, provider, contract) = context.ok_or("RT1_PROVIDER_CONTEXT_REQUIRED")?;
-        workspace.session_budget.as_mut().ok_or("RT1_BUDGET_REQUIRED")?
-            .bind_context(scope.operation, vpr_policy::session_budget::ReservationContext {
-                operation_kind: kind.to_owned(),
-                provider: provider.provider.clone(),
-                model: provider.model.clone(),
-                representation: provider.representation.clone(),
-                persona_id,
-                persona_version: version,
-                currency: scope.currency,
-                contract_evidence_ref: contract.to_owned(),
-            })
+        workspace
+            .session_budget
+            .as_mut()
+            .ok_or("RT1_BUDGET_REQUIRED")?
+            .bind_context(
+                scope.operation,
+                vpr_policy::session_budget::ReservationContext {
+                    operation_kind: kind.to_owned(),
+                    provider: provider.provider.clone(),
+                    model: provider.model.clone(),
+                    representation: provider.representation.clone(),
+                    persona_id,
+                    persona_version: version,
+                    currency: scope.currency,
+                    contract_evidence_ref: contract.to_owned(),
+                },
+            )
             .map_err(|_| "RT1_BUDGET_CONTEXT_DENIED")?;
         commit_current_record(&record)
     }

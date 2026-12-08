@@ -170,7 +170,10 @@ impl Rt1WorkspaceService {
         crate::persona_store_lease::require_live_runtime_owner()?;
         let _tx = persona_transaction::begin_workspace(self.transaction)?;
         let record = super::required_persona()?;
-        let workspace = record.workspace.as_ref().ok_or("owner workspace required")?;
+        let workspace = record
+            .workspace
+            .as_ref()
+            .ok_or("owner workspace required")?;
         if !workspace.authenticate_owner(owner_token) {
             return Err("owner authorization denied".into());
         }
