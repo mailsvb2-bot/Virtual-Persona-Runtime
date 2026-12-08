@@ -181,31 +181,4 @@ impl H3Clip {
             std::thread::sleep(Duration::from_millis(250));
         }
     }
-
-    pub(super) fn cancel_and_confirm(&self) -> bool {
-        // Only the exact job may be cancelled; a 2xx alone proves nothing.
-        let acknowledged = self
-            .url(&format!("api/jobs/{}/cancel", self.job_id))
-            .ok()
-            .and_then(|url| self.client.post(url).send().ok())
-            .and_then(|response| response.error_for_status().ok())
-            .and_then(|response| read_bounded_provider_body(response, MAX_JSON, None).ok())
-            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-            .is_some_and(|body| body["cancelled"] == true);
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            // History can be published before the running queue is drained.
-            // Require both terminal evidence (or targeted cancel ACK) and
-            // absence from both queues before releasing the durable hold.
-            if (self.job_is_terminal(&self.job_id) || acknowledged)
-                && self.queue_excludes_job(&self.job_id)
-            {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    }
 }

@@ -128,9 +128,30 @@ impl H3Clip {
         &self,
         prompt: &str,
         cancellation: &dyn CancellationProbe,
+        deadline: Instant,
     ) -> Result<NativeClip, ProviderError> {
+        loop {
+            check(cancellation)?;
+            if Instant::now() >= deadline {
+                return Err(ProviderError {
+                    kind: ProviderErrorKind::Timeout,
+                    retryable: false,
+                });
+            }
+            if self
+                .client
+                .get(self.url("queue")?)
+                .send()
+                .is_ok_and(|response| response.status().is_success())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
         check(cancellation)?;
-        let deadline = Instant::now() + MAX_WAIT.min(Self::financial_duration(cancellation)?);
+        if Instant::now() >= deadline {
+            return Err(unavailable());
+        }
         let mut graph = self.graph.clone();
         let prefix = format!("vpr-h3-{}", self.job_id);
         graph[&self.prompt_node]["inputs"]["value"] = json!(prompt);
@@ -247,14 +268,21 @@ impl NativeClipPort for H3Clip {
             job.release()?;
             return Err(error);
         }
+        let started = Instant::now();
         self.supervisor_command("arm", duration)?;
-        let result = self.run(prompt, cancellation);
+        let deadline = started + duration;
+        let result = self.run(prompt, cancellation, deadline);
         // Always stop the dedicated process, even on cancellation or failed cleanup.
-        let cleanup = if result.is_ok() && self.completed_job_is_quiescent() {
-            self.purge_completed_job(&self.job_id)
+        let cleanup = if result.is_ok() {
+            if self.completed_job_is_quiescent() {
+                self.purge_completed_job(&self.job_id)
+            } else {
+                Err(unavailable())
+            }
         } else {
-            let _ = self.cancel_and_confirm();
-            Err(unavailable())
+            // Do not wait for a hung worker's HTTP cancellation endpoint.
+            // The dedicated process supervisor is the STOP authority.
+            Ok(())
         };
         self.supervisor_command("stop", Duration::ZERO)?;
         self.remove_job_outputs(&self.job_id)?;

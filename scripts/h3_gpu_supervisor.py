@@ -25,6 +25,7 @@ class Supervisor:
         self.lock = threading.Lock()
         self.active = None
         self.deadline = 0.0
+        self.stopped = None
 
     def stop_worker(self):
         systemctl("stop", UNIT)
@@ -44,9 +45,12 @@ class Supervisor:
             # Arm before dispatch. RuntimeMaxSec is a second, OS-owned deadline
             # even if this supervisor itself dies. Restart is never automatic.
             self.stop_worker()
+            if systemctl("show", UNIT, "--property=Restart", "--value").strip() != "no":
+                raise ValueError("automatic worker restart forbidden")
             systemctl("set-property", "--runtime", UNIT,
                       f"RuntimeMaxSec={millis}ms", "KillMode=control-group",
                       "TimeoutStopSec=1s", "SendSIGKILL=yes")
+            self.stopped = None
             self.active = job
             self.deadline = time.monotonic() + millis / 1000
             try:
@@ -58,9 +62,13 @@ class Supervisor:
 
     def stop(self, job):
         with self.lock:
+            if self.active is None and self.stopped == job:
+                self.stop_worker()
+                return
             if self.active != job:
                 raise ValueError("lease mismatch")
             self.stop_worker()
+            self.stopped = job
             self.active = None
 
     def watchdog(self):
@@ -76,6 +84,7 @@ class Supervisor:
                 if not owner_present or time.monotonic() >= self.deadline:
                     try:
                         self.stop_worker()
+                        self.stopped = self.active
                         self.active = None
                     except Exception:
                         # Keep quarantine; systemd still owns the hard deadline.

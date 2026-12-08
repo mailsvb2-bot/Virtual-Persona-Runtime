@@ -1,5 +1,5 @@
 //! Optional dedicated Linux GPU process control; never treats HTTP STOP as OS evidence.
-use super::{H3Clip, ProviderError, MAX_JSON, invalid, unavailable};
+use super::{H3Clip, MAX_JSON, ProviderError, invalid, unavailable};
 use serde_json::{Value, json};
 use std::time::Duration;
 use vpr_integration::{build_direct_provider_http_client, read_bounded_provider_body};
