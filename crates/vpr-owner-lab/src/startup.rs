@@ -79,17 +79,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         csrf_token: generate_csrf_token()?,
         port,
     });
-    vpr_owner_lab::prune_owner_dialogue_store()?;
-    thread::Builder::new()
-        .name("persona-dialogue-expiry".into())
-        .spawn(|| {
-            loop {
-                thread::sleep(std::time::Duration::from_secs(60));
-                if vpr_owner_lab::prune_owner_dialogue_store().is_err() {
-                    eprintln!("VPR owner dialogue expiry unavailable");
-                }
-            }
-        })?;
+    start_dialogue_expiry()?;
     let address = format!("127.0.0.1:{port}");
     // Own the public socket before tiny_http can hide it inside Request::respond.
     // The existing tiny_http application remains the single parser and router.
@@ -141,4 +131,19 @@ fn assemble_owner_engine(
         println!("Restored reviewed Persona from persistent store.");
     }
     Ok(engine)
+}
+
+fn start_dialogue_expiry() -> Result<(), Box<dyn Error + Send + Sync>> {
+    vpr_owner_lab::prune_owner_dialogue_store()?;
+    thread::Builder::new()
+        .name("persona-dialogue-expiry".into())
+        .spawn(|| {
+            loop {
+                thread::sleep(std::time::Duration::from_secs(60));
+                if vpr_owner_lab::prune_owner_dialogue_store().is_err() {
+                    eprintln!("VPR owner dialogue expiry unavailable");
+                }
+            }
+        })?;
+    Ok(())
 }

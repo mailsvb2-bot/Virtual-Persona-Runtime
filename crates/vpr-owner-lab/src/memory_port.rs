@@ -83,8 +83,8 @@ fn dialogue_now() -> Result<u64, LabError> {
 fn durable_dialogue_supported() -> bool {
     #[cfg(target_os = "linux")]
     {
-        return crate::persona_linux_crypto::configured()
-            && std::env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH").is_some();
+        crate::persona_linux_crypto::configured()
+            && std::env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH").is_some()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -234,24 +234,26 @@ impl OwnerLabEngine {
             return;
         };
         let identity = (id.to_owned(), version);
-        if durable_dialogue_supported()
-            && let Ok(now) = dialogue_now()
-            && dialogue_transaction((&identity.0, identity.1), |record| {
-                if let Some(record) = record {
-                    record.prune(now);
-                    record.turns.push_back(DialogueExchange {
-                        created_at: now,
-                        question: input.chars().take(2000).collect(),
-                        reply: reply.chars().take(2000).collect(),
-                    });
-                    while record.turns.len() > 32 {
-                        record.turns.pop_front();
+        if durable_dialogue_supported() {
+            if let Ok(now) = dialogue_now()
+                && dialogue_transaction((&identity.0, identity.1), |record| {
+                    if let Some(record) = record {
+                        record.prune(now);
+                        record.turns.push_back(DialogueExchange {
+                            created_at: now,
+                            question: input.chars().take(2000).collect(),
+                            reply: reply.chars().take(2000).collect(),
+                        });
+                        while record.turns.len() > 32 {
+                            record.turns.pop_front();
+                        }
                     }
-                }
-            })
-            .is_err()
-        {
-            eprintln!("VPR owner dialogue persistence unavailable");
+                })
+                .is_err()
+            {
+                eprintln!("VPR owner dialogue persistence unavailable");
+            }
+            return;
         }
         let history = &mut self.owner_dialogue;
         if history.identity.as_ref() != Some(&identity) {
