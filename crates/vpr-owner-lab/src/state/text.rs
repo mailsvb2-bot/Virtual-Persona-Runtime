@@ -82,11 +82,14 @@ impl OwnerLabEngine {
             return Err(terminalize_failed_turn(turn, LabError::InvalidInput));
         }
         let mut generated = TimedGeneratedTextBuffer::start();
-        let instructions = self.memory_instructions(input)
+        let instructions = self
+            .memory_instructions(input)
             .map_err(|error| terminalize_failed_turn(turn, error))?;
-        let user_input = self.memory_user_input(input)
+        let user_input = self
+            .memory_user_input(input)
             .map_err(|error| terminalize_failed_turn(turn, error))?;
-        let _memory_egress = self.memory_provider_guard()
+        let _memory_egress = self
+            .memory_provider_guard()
             .map_err(|error| terminalize_failed_turn(turn, error))?;
         let llm = self
             .llm
