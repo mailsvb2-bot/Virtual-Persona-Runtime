@@ -1786,7 +1786,7 @@ const connectLiveKitTransport = async (transport) => {
     sessionState.setRealtimeReadiness({ control: true });
     updateControls();
 };
-const connectAvatar = async (textOnly = false, voiceOnly = false) => {
+export const connectAvatar = async (textOnly = false, voiceOnly = false) => {
     if (!consent.checked) {
         setStatus("Нужно явное согласие", "error");
         return;
@@ -2810,7 +2810,7 @@ const resumeInterruptedAnswer = async () => {
         updateControls();
     }
 };
-const endSession = async (kind) => {
+export const endSession = async (kind) => {
     if (!sessionEndRequest().expected_session_sequence) {
         closePeerTransport();
         setStatus("SESSION_GENERATION_UNKNOWN: завершение отклонено для защиты другой сессии", "error");
