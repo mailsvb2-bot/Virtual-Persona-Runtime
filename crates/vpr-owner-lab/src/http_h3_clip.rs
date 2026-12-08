@@ -227,31 +227,18 @@ pub(super) fn preview(
             let _ = handle.interrupt();
         }
     };
-    let identity = (config.persona_id.as_str(), config.persona_version);
-    let question = match body.pcm {
-        Some(pcm) => engine.native_clip_transcribe(identity, pcm, register),
-        None => Ok(body.prompt),
+    let input = match body.pcm {
+        Some(pcm) => vpr_owner_lab::NativeClipInput::Voice(pcm),
+        None if body.dialogue => vpr_owner_lab::NativeClipInput::Dialogue(&body.prompt),
+        None => vpr_owner_lab::NativeClipInput::Preview(&body.prompt),
     };
-    let generated = question.and_then(|question| {
-        if body.dialogue {
-            engine.native_clip_dialogue(
-                &provider,
-                (&config.persona_id, config.persona_version),
-                &question,
-                accounting.as_ref(),
-                register,
-            )
-        } else {
-            engine.native_clip_preview(
-                &provider,
-                &config.persona_id,
-                config.persona_version,
-                &question,
-                accounting.as_ref(),
-                register,
-            )
-        }
-    });
+    let generated = engine.native_clip_turn(
+        &provider,
+        (&config.persona_id, config.persona_version),
+        input,
+        accounting.as_ref(),
+        register,
+    );
     *state.active_voice_interrupt.lock() = None;
     let _revocation = state.session_revocation.lock();
     let current = http_evidence::require_voice_session_sequence(state, sequence);

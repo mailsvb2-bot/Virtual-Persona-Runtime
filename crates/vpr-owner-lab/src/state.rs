@@ -570,6 +570,7 @@ const fn map_owner_context_error(error: OwnerContextError) -> LabError {
 pub mod browser_audio;
 mod client_control;
 mod native_clip;
+pub use native_clip::NativeClipInput;
 mod persistence;
 mod provider_accounting;
 mod readiness;

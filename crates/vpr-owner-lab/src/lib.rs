@@ -23,6 +23,7 @@ mod rt1_visitor_session_manager;
 mod rt1_workspace;
 mod rt1_workspace_service;
 mod state;
+pub use state::NativeClipInput;
 mod voice_diagnostic;
 mod voice_profile;
 #[cfg(windows)]

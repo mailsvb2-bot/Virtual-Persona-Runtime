@@ -73,6 +73,40 @@ impl RealtimeOutputPort for OwnerLabTextOutputPort {
 }
 
 impl OwnerLabEngine {
+    pub(super) fn generate_text_on_turn(
+        &self,
+        turn: &vpr_runtime::ActiveTurn,
+        input: &str,
+    ) -> Result<(String, u64, vpr_integration::UsageEvidence), LabError> {
+        if input.trim().is_empty() || input.chars().count() > MAX_TEXT_CHARS {
+            return Err(terminalize_failed_turn(turn, LabError::InvalidInput));
+        }
+        let mut generated = TimedGeneratedTextBuffer::start();
+        let instructions = self.memory_instructions(input)?;
+        let user_input = self.memory_user_input(input)?;
+        let _memory_egress = self.memory_provider_guard()?;
+        let llm = self.llm.as_ref().ok_or(LabError::InvalidState)?;
+        let llm_usage = turn
+            .execute_llm(
+                llm.as_ref(),
+                &LlmRequest {
+                    locale: "ru-RU".to_owned(),
+                    instructions: Some(instructions),
+                    user_input,
+                },
+                &mut generated,
+            )
+            .map_err(|error| terminalize_provider_error(turn, error))?;
+        let (reply, first_meaningful_response_millis) = generated.into_parts();
+        let first_meaningful_response_millis = first_meaningful_response_millis
+            .ok_or_else(|| terminalize_failed_turn(turn, LabError::InvalidInput))?;
+        if reply.trim().is_empty() {
+            return Err(terminalize_failed_turn(turn, LabError::InvalidInput));
+        }
+
+        Ok((reply, first_meaningful_response_millis, llm_usage))
+    }
+
     /// Runs one user text message through the canonical LLM turn without conflating it with the
     /// separate direct-avatar speak operation.
     ///
@@ -97,31 +131,11 @@ impl OwnerLabEngine {
         }
 
         let total_started = Instant::now();
-        let mut generated = TimedGeneratedTextBuffer::start();
         let turn = self.new_turn()?;
         let evidence_turn_sequence = self.turn_counter;
         register_interrupt(turn.interrupt_handle());
-        let instructions = self.memory_instructions(input)?;
-        let user_input = self.memory_user_input(input)?;
-        let _memory_egress = self.memory_provider_guard()?;
-        let llm = self.llm.as_ref().ok_or(LabError::InvalidState)?;
-        let llm_usage = turn
-            .execute_llm(
-                llm.as_ref(),
-                &LlmRequest {
-                    locale: "ru-RU".to_owned(),
-                    instructions: Some(instructions),
-                    user_input,
-                },
-                &mut generated,
-            )
-            .map_err(|error| terminalize_provider_error(&turn, error))?;
-        let (reply, first_meaningful_response_millis) = generated.into_parts();
-        let first_meaningful_response_millis = first_meaningful_response_millis
-            .ok_or_else(|| terminalize_failed_turn(&turn, LabError::InvalidInput))?;
-        if reply.trim().is_empty() {
-            return Err(terminalize_failed_turn(&turn, LabError::InvalidInput));
-        }
+        let (reply, first_meaningful_response_millis, llm_usage) =
+            self.generate_text_on_turn(&turn, input)?;
 
         turn.begin_output().map_err(LabError::Runtime)?;
         let output = OwnerLabTextOutputPort::default();
