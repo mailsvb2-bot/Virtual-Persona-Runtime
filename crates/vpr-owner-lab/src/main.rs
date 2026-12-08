@@ -208,6 +208,9 @@ fn route_request(
                 status["voice_profile"] = http_tts::voice_profile_public(profile);
             }
             status["h3_clip"] = http_h3_clip::status(engine);
+            status["owner_dialogue"] = engine.owner_dialogue_status().unwrap_or_else(|_| {
+                serde_json::json!({"supported": false})
+            });
             status["session_sequence"] =
                 serde_json::json!(state.active_session_sequence.load(Ordering::Acquire));
             json_response(200, &status)
@@ -336,6 +339,9 @@ fn start_owner_lab_session(
 }
 
 fn route_post(path: &str, request: &mut Request, state: &Arc<AppState>) -> HttpResponse {
+    if path == "/api/owner/dialogue/settings" {
+        return http_h3_clip::dialogue_settings(request, state).unwrap_or_else(|response| response);
+    }
     if path == "/api/h3/preview" {
         return http_h3_clip::preview(request, state).unwrap_or_else(|response| response);
     }

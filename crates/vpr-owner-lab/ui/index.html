@@ -177,6 +177,20 @@
       </div>
     </section>
 
+    <section id="owner-dialogue-panel" class="panel" hidden>
+      <h2>Память разговора</h2>
+      <p class="hint">Хранение только в защищённом хранилище Persona. Изменения доступны после закрытия сессии. Сохраняется до 32 последних пар вопрос–ответ; для нового ответа используются до четырёх.</p>
+      <label for="owner-dialogue-days">Срок хранения</label>
+      <select id="owner-dialogue-days">
+        <option value="0">Не сохранять после перезапуска</option>
+        <option value="1">1 день</option><option value="7">7 дней</option>
+        <option value="30">30 дней</option><option value="90">90 дней</option>
+      </select>
+      <button id="owner-dialogue-save" type="button">Сохранить настройки</button>
+      <button id="owner-dialogue-erase" type="button">Удалить историю</button>
+      <p id="owner-dialogue-status" role="status"></p>
+    </section>
+
     <section id="h3-clip-panel" class="panel" hidden>
       <h2>MiniMax H3 — видеоролик с голосом</h2>
       <p class="hint">Экспериментальная генерация клипа, не видеозвонок. Используются утверждённые референсы этой Persona.</p>

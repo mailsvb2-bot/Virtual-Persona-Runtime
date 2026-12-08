@@ -54,6 +54,8 @@ pub(crate) struct PersistedPersonaV2 {
     schema_version: String,
     pub(crate) snapshot: DurableReviewedOwnerContextSnapshot,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owner_dialogue: Option<crate::memory_port::DurableOwnerDialogue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) workspace: Option<OwnerWorkspaceRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) additional_owner_personas: BTreeMap<String, AdditionalOwnerPersona>,
@@ -64,6 +66,7 @@ impl PersistedPersonaV2 {
         Self {
             schema_version: STORE_SCHEMA_V2.into(),
             snapshot,
+            owner_dialogue: None,
             workspace: None,
             additional_owner_personas: BTreeMap::new(),
         }
@@ -93,6 +96,9 @@ impl PersistedPersonaV2 {
                 {
                     return Err("canonical Persona same-version write conflict".into());
                 }
+                if old.snapshot.persona_version == next.snapshot.persona_version {
+                    next.owner_dialogue = old.owner_dialogue;
+                }
                 next.workspace = old.workspace;
                 next.additional_owner_personas = old.additional_owner_personas;
                 if old.snapshot.persona_version < next.snapshot.persona_version {
@@ -111,6 +117,9 @@ impl PersistedPersonaV2 {
     pub(crate) fn validate(self) -> Result<DurableReviewedOwnerContextSnapshot, String> {
         if self.schema_version != STORE_SCHEMA_V2 {
             return Err("reviewed Persona store schema is unsupported".into());
+        }
+        if let Some(dialogue) = &self.owner_dialogue {
+            dialogue.validate(&self.snapshot.persona_id, self.snapshot.persona_version)?;
         }
         let mut known_owner_ids = HashSet::new();
         let mut known_persona_ids = HashSet::new();
