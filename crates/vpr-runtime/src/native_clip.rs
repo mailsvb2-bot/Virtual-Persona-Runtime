@@ -19,27 +19,29 @@ impl ActiveTurn {
         if permit.reservation.is_none() {
             return Err(RuntimeDenyReason::EgressDenied.into());
         }
-        let clip = permit.dispatch(|cancellation| {
-            let clip = provider.generate(prompt, cancellation)?;
-            // Native generation returns success only after exact worker
-            // quiescence. Persist closure before independent receipt lookup.
-            let reservation =
-                permit
-                    .reservation
-                    .as_ref()
-                    .ok_or(vpr_integration::ProviderError {
+        let clip = permit.dispatch_accounted(
+            |cancellation| {
+                let clip = provider.generate(prompt, cancellation)?;
+                // Native generation returns success only after exact worker
+                // quiescence. Persist closure before independent receipt lookup.
+                let reservation =
+                    permit
+                        .reservation
+                        .as_ref()
+                        .ok_or(vpr_integration::ProviderError {
+                            kind: vpr_integration::ProviderErrorKind::PolicyDenied,
+                            retryable: false,
+                        })?;
+                reservation
+                    .confirm_avatar_stop()
+                    .map_err(|_| vpr_integration::ProviderError {
                         kind: vpr_integration::ProviderErrorKind::PolicyDenied,
                         retryable: false,
                     })?;
-            reservation
-                .confirm_avatar_stop()
-                .map_err(|_| vpr_integration::ProviderError {
-                    kind: vpr_integration::ProviderErrorKind::PolicyDenied,
-                    retryable: false,
-                })?;
-            Ok(clip)
-        })?;
-        permit.settle(&clip.usage)?;
+                Ok(clip)
+            },
+            |clip| &clip.usage,
+        )?;
         if !has_native_av_tracks(&clip.mp4) {
             return Err(RuntimeDenyReason::EgressDenied.into());
         }

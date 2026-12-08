@@ -41,7 +41,10 @@ impl OwnerLabEngine {
                 if pcm.is_empty() || pcm.len() > 960_000 || pcm.len() % 2 != 0 {
                     return Err(terminalize_failed_turn(&turn, LabError::InvalidInput));
                 }
-                let stt = self.stt.as_ref().ok_or(LabError::InvalidState)?;
+                let stt = self
+                    .stt
+                    .as_ref()
+                    .ok_or_else(|| terminalize_failed_turn(&turn, LabError::InvalidState))?;
                 let (transcript, _) = super::voice_stt::transcribe_voice_audio(
                     &turn,
                     stt.as_ref(),
@@ -72,6 +75,7 @@ impl OwnerLabEngine {
         turn.begin_output().map_err(LabError::Runtime)?;
         turn.complete().map_err(LabError::Runtime)?;
         if dialogue {
+            self.memory_after_success(&question, self.turn_counter);
             self.remember_owner_exchange(&question, &reply);
         }
         Ok(clip)
