@@ -50,7 +50,10 @@ impl OwnerLabEngine {
                     },
                 )?;
                 if transcript.text.trim().is_empty() {
-                    return Err(terminalize_failed_turn(&turn, LabError::SpeechNotRecognized));
+                    return Err(terminalize_failed_turn(
+                        &turn,
+                        LabError::SpeechNotRecognized,
+                    ));
                 }
                 (transcript.text, true)
             }
