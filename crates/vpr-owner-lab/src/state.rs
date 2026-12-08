@@ -323,7 +323,6 @@ impl OwnerLabEngine {
             return Err(LabError::InvalidState);
         }
         self.voice_playback.clear();
-
         self.session_counter = self
             .session_counter
             .checked_add(1)
@@ -431,6 +430,7 @@ impl OwnerLabEngine {
             RealtimeSessionState::Created => return Err(LabError::InvalidState),
         }
         self.session_audience = None;
+        self.owner_dialogue = Default::default();
         if self.session_mode == SessionMode::Voice {
             self.voice_playback.clear();
         }

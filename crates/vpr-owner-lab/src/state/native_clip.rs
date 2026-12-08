@@ -64,11 +64,14 @@ impl OwnerLabEngine {
                 (transcript.text, true)
             }
         };
-        let reply = if dialogue {
-            self.generate_text_on_turn(&turn, &question)?.0
+        let generated = if dialogue {
+            Some(self.generate_text_on_turn(&turn, &question)?)
         } else {
-            question.clone()
+            None
         };
+        let reply = generated
+            .as_ref()
+            .map_or_else(|| question.clone(), |text| text.reply.clone());
         let clip = turn
             .execute_native_clip(provider, &reply)
             .map_err(|error| terminalize_provider_error(&turn, error))?;

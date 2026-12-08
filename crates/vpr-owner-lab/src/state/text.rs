@@ -72,12 +72,19 @@ impl RealtimeOutputPort for OwnerLabTextOutputPort {
     }
 }
 
+pub(super) struct GeneratedOwnerText {
+    pub(super) reply: String,
+    first_meaningful_response_millis: u64,
+    usage: vpr_integration::UsageEvidence,
+    pub(super) _memory_egress: Option<Box<dyn Send>>,
+}
+
 impl OwnerLabEngine {
     pub(super) fn generate_text_on_turn(
         &self,
         turn: &vpr_runtime::ActiveTurn,
         input: &str,
-    ) -> Result<(String, u64, vpr_integration::UsageEvidence), LabError> {
+    ) -> Result<GeneratedOwnerText, LabError> {
         if input.trim().is_empty() || input.chars().count() > MAX_TEXT_CHARS {
             return Err(terminalize_failed_turn(turn, LabError::InvalidInput));
         }
@@ -113,7 +120,12 @@ impl OwnerLabEngine {
             return Err(terminalize_failed_turn(turn, LabError::InvalidInput));
         }
 
-        Ok((reply, first_meaningful_response_millis, llm_usage))
+        Ok(GeneratedOwnerText {
+            reply,
+            first_meaningful_response_millis,
+            usage: llm_usage,
+            _memory_egress,
+        })
     }
 
     /// Runs one user text message through the canonical LLM turn without conflating it with the
@@ -143,8 +155,12 @@ impl OwnerLabEngine {
         let turn = self.new_turn()?;
         let evidence_turn_sequence = self.turn_counter;
         register_interrupt(turn.interrupt_handle());
-        let (reply, first_meaningful_response_millis, llm_usage) =
-            self.generate_text_on_turn(&turn, input)?;
+        let GeneratedOwnerText {
+            reply,
+            first_meaningful_response_millis,
+            usage: llm_usage,
+            _memory_egress,
+        } = self.generate_text_on_turn(&turn, input)?;
 
         turn.begin_output().map_err(LabError::Runtime)?;
         let output = OwnerLabTextOutputPort::default();
