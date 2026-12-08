@@ -71,9 +71,9 @@ https://github.com/Comfy-Org/ComfyUI/blob/master/openapi.yaml
 ## Retention and financial admission
 
 Configure output_directory as the absolute dedicated ComfyUI output directory
-and VPR_H3_ACCOUNTING_VISITOR_TOKEN as an operator-only canonical scoped
+and VPR_H3_ACCOUNTING_OWNER_TOKEN as an operator-only canonical owner
 credential for the same reviewed Persona. The existing verified Avatar contract,
-rights and owner budget are mandatory. The job UUID without hyphens correlates
+private-preview rights and owner budget are mandatory. Visitor credentials are rejected. The job UUID without hyphens correlates
 the financial reservation. Deadline includes the submission request; late
 downloads are rejected. Unconfirmed charges retain the canonical hold.
 

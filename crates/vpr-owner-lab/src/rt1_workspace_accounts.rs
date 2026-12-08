@@ -160,6 +160,28 @@ impl Rt1WorkspaceService {
         })
     }
 
+    /// Authenticate the primary local owner independently of publication.
+    /// # Errors
+    /// Denies non-primary credentials or unavailable canonical storage.
+    pub fn private_owner_binding(
+        &self,
+        owner_token: &str,
+    ) -> Result<super::VisitorOwnerBinding, String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _tx = persona_transaction::begin_workspace(self.transaction)?;
+        let record = super::required_persona()?;
+        let workspace = record.workspace.as_ref().ok_or("owner workspace required")?;
+        if !workspace.authenticate_owner(owner_token) {
+            return Err("owner authorization denied".into());
+        }
+        Ok(super::VisitorOwnerBinding {
+            owner_id: workspace.owner_id.clone(),
+            persona_id: record.snapshot.persona_id,
+            persona_version: record.snapshot.persona_version,
+            is_primary: true,
+        })
+    }
+
     /// Existing single-owner route now understands exactly authenticated
     /// additional owners, without treating browser identity as authority.
     pub(super) fn status_for_authenticated_owner(

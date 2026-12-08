@@ -53,9 +53,9 @@ fn verified_avatar_quote(
 ) -> Option<serde_json::Value> {
     use vpr_owner_lab::VerifiedProviderPricing;
     use vpr_runtime::ProviderOperation;
-    let bearer = std::env::var("VPR_H3_ACCOUNTING_VISITOR_TOKEN").ok()?;
+    let bearer = std::env::var("VPR_H3_ACCOUNTING_OWNER_TOKEN").ok()?;
     let workspace = vpr_owner_lab::Rt1WorkspaceService::new();
-    let owner = workspace.owner_binding_for_visitor(&bearer).ok()?;
+    let owner = workspace.private_owner_binding(&bearer).ok()?;
     if owner.persona_id != config.persona_id || owner.persona_version != config.persona_version {
         return None;
     }
@@ -196,11 +196,11 @@ pub(super) fn preview(
     let job_id = new_job_id()?;
     let operation = job_id.replace('-', "");
     // Operator-only scoped credential; never accepted from the browser.
-    let bearer = std::env::var("VPR_H3_ACCOUNTING_VISITOR_TOKEN")
+    let bearer = std::env::var("VPR_H3_ACCOUNTING_OWNER_TOKEN")
         .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
     let workspace = std::sync::Arc::new(vpr_owner_lab::Rt1WorkspaceService::new());
     let owner = workspace
-        .owner_binding_for_visitor(&bearer)
+        .private_owner_binding(&bearer)
         .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
     if owner.persona_id != config.persona_id || owner.persona_version != config.persona_version {
         return Err(error_response(403, "H3_ACCOUNTING_IDENTITY_MISMATCH"));
@@ -208,7 +208,11 @@ pub(super) fn preview(
     let pricing = super::http_rt1::start::pricing::ServerPricing::load(&owner, &operation)
         .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
     let accounting = workspace
-        .provider_accounting(bearer, std::sync::Arc::new(pricing))
+        .private_provider_accounting(
+            bearer,
+            (&config.persona_id, config.persona_version),
+            std::sync::Arc::new(pricing),
+        )
         .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
     let provider = provider(&config, job_id)?;
     let register = |handle: vpr_runtime::TurnInterruptHandle| {

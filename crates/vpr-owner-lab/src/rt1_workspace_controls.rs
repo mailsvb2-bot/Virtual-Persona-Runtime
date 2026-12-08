@@ -23,7 +23,32 @@ impl Rt1WorkspaceService {
         Ok(std::sync::Arc::new(OwnerProviderAccounting {
             workspace: std::sync::Arc::clone(self),
             bearer_token,
-            permit,
+            authority: AccountingAuthority::Visitor(permit),
+            pricing,
+        }))
+    }
+
+    /// Authorize an owner-only private preview with the existing owner credential.
+    /// # Errors
+    /// Denies mismatched primary Persona, invalid credentials or unavailable storage.
+    pub fn private_provider_accounting(
+        self: &std::sync::Arc<Self>,
+        owner_token: String,
+        identity: (&str, u64),
+        pricing: std::sync::Arc<dyn VerifiedProviderPricing>,
+    ) -> Result<std::sync::Arc<dyn vpr_runtime::ProviderAccounting>, String> {
+        let binding = self.private_owner_binding(&owner_token)?;
+        if binding.persona_id != identity.0 || binding.persona_version != identity.1 {
+            return Err("private owner identity mismatch".into());
+        }
+        Ok(std::sync::Arc::new(OwnerProviderAccounting {
+            workspace: std::sync::Arc::clone(self),
+            bearer_token: owner_token,
+            authority: AccountingAuthority::Private {
+                owner_id: binding.owner_id,
+                persona_id: binding.persona_id,
+                version: binding.persona_version,
+            },
             pricing,
         }))
     }
@@ -295,11 +320,27 @@ pub(super) fn require_verified_provider_scope(
     now: u64,
     scope: Option<&VerifiedProviderScope<'_>>,
 ) -> Result<(), String> {
+    let scope = scope.ok_or("RT1_PROVIDER_COST_AND_REPRESENTATION_UNVERIFIED")?;
+    reserve_for_use(
+        workspace,
+        persona_id,
+        now,
+        scope,
+        vpr_policy::representation_rights::RightsUse::PublicInteraction,
+    )
+}
+
+fn reserve_for_use(
+    workspace: &mut crate::rt1_workspace::OwnerWorkspaceRecord,
+    persona_id: &str,
+    now: u64,
+    scope: &VerifiedProviderScope<'_>,
+    usage: vpr_policy::representation_rights::RightsUse,
+) -> Result<(), String> {
     if workspace.representation_rights.is_empty() {
         return Err("RT1_REPRESENTATION_RIGHTS_REQUIRED".into());
     }
-    let scope = scope.ok_or("RT1_PROVIDER_COST_AND_REPRESENTATION_UNVERIFIED")?;
-    require_representation_rights(workspace, persona_id, now, scope)?;
+    require_representation_rights_for_use(workspace, persona_id, now, scope, usage)?;
     let budget = workspace
         .session_budget
         .as_mut()
@@ -320,13 +361,14 @@ pub(super) fn require_verified_provider_scope(
         })
 }
 
-fn require_representation_rights(
+fn require_representation_rights_for_use(
     workspace: &crate::rt1_workspace::OwnerWorkspaceRecord,
     persona_id: &str,
     now: u64,
     scope: &VerifiedProviderScope<'_>,
+    usage: vpr_policy::representation_rights::RightsUse,
 ) -> Result<(), String> {
-    use vpr_policy::representation_rights::{RightsRequest, RightsUse};
+    use vpr_policy::representation_rights::RightsRequest;
     if scope.representations.is_empty() {
         return Err("RT1_REPRESENTATION_SCOPE_REQUIRED".into());
     }
@@ -336,7 +378,7 @@ fn require_representation_rights(
             persona_id,
             representation_id,
             kind,
-            usage: RightsUse::PublicInteraction,
+            usage,
             commercial: scope.commercial,
             territory: scope.territory,
             now_millis: now,
@@ -368,211 +410,6 @@ pub struct VerifiedProviderQuote {
 mod verified_pricing;
 pub use verified_pricing::VerifiedProviderPricing;
 
-struct OwnerProviderAccounting {
-    workspace: std::sync::Arc<Rt1WorkspaceService>,
-    bearer_token: String,
-    permit: VisitorPermit,
-    pricing: std::sync::Arc<dyn VerifiedProviderPricing>,
-}
-
-impl std::fmt::Debug for OwnerProviderAccounting {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("OwnerProviderAccounting")
-            .finish_non_exhaustive()
-    }
-}
-
-struct OwnerProviderReservation {
-    workspace: std::sync::Arc<Rt1WorkspaceService>,
-    owner_id: String,
-    bearer_token: String,
-    permit: VisitorPermit,
-    quote: VerifiedProviderQuote,
-    operation_id: String,
-    operation: vpr_runtime::ProviderOperation,
-    provider: vpr_integration::ProviderDescriptor,
-    pricing: std::sync::Arc<dyn VerifiedProviderPricing>,
-}
-
-impl std::fmt::Debug for OwnerProviderReservation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("OwnerProviderReservation")
-            .finish_non_exhaustive()
-    }
-}
-
-impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
-    fn reserve(
-        &self,
-        operation: vpr_runtime::ProviderOperation,
-        provider: &vpr_integration::ProviderDescriptor,
-    ) -> Result<Box<dyn vpr_runtime::ProviderReservation>, vpr_runtime::RuntimeDenyReason> {
-        use vpr_runtime::RuntimeDenyReason;
-        let quote = self.pricing.quote(operation, provider)?;
-        if operation == vpr_runtime::ProviderOperation::Avatar
-            && self
-                .pricing
-                .contract_evidence_ref(operation, provider)
-                .is_none()
-        {
-            return Err(RuntimeDenyReason::EgressDenied);
-        }
-        let operation_id = if operation == vpr_runtime::ProviderOperation::Avatar {
-            let id = self
-                .pricing
-                .avatar_operation_id()
-                .ok_or(RuntimeDenyReason::EgressDenied)?;
-            if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Err(RuntimeDenyReason::EgressDenied);
-            }
-            id.to_owned()
-        } else {
-            let mut nonce = [0_u8; 16];
-            getrandom::fill(&mut nonce).map_err(|_| RuntimeDenyReason::InternalError)?;
-            format!("{:032x}", u128::from_be_bytes(nonce))
-        };
-        let representations = quote
-            .representations
-            .iter()
-            .map(|(id, kind)| (id.as_str(), *kind))
-            .collect::<Vec<_>>();
-        let scope = VerifiedProviderScope {
-            operation: &operation_id,
-            maximum_charge: quote.maximum_charge,
-            currency: quote.currency,
-            representations: &representations,
-            commercial: quote.commercial,
-            territory: quote.territory.as_deref(),
-        };
-        let kind = match operation {
-            vpr_runtime::ProviderOperation::Llm => "llm",
-            vpr_runtime::ProviderOperation::Stt => "stt",
-            vpr_runtime::ProviderOperation::Tts => "tts",
-            vpr_runtime::ProviderOperation::Avatar => "avatar",
-        };
-        let context = self
-            .pricing
-            .contract_evidence_ref(operation, provider)
-            .map(|reference| (kind, provider, reference));
-        self.workspace
-            .admit_provider_with_context(
-                &self.bearer_token,
-                &self.permit,
-                Some(&scope),
-                context,
-                || Ok(()),
-            )
-            .map_err(|_| RuntimeDenyReason::EgressDenied)?;
-        Ok(Box::new(OwnerProviderReservation {
-            workspace: std::sync::Arc::clone(&self.workspace),
-            owner_id: self.permit.owner_id().to_owned(),
-            bearer_token: self.bearer_token.clone(),
-            permit: self.permit.clone(),
-            quote,
-            operation_id,
-            operation,
-            provider: provider.clone(),
-            pricing: std::sync::Arc::clone(&self.pricing),
-        }))
-    }
-}
-
-impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
-    fn dispatch_limit(&self) -> Option<vpr_integration::FinancialDispatchLimit> {
-        self.pricing.dispatch_limit(self.operation, &self.provider)
-    }
-
-    fn operation_id(&self) -> Option<&str> {
-        Some(&self.operation_id)
-    }
-
-    fn confirmed_charge(&self) -> Result<Option<u64>, vpr_runtime::RuntimeDenyReason> {
-        self.workspace
-            .confirmed_budget_charge(&self.owner_id, &self.operation_id)
-            .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
-    }
-
-    fn authorize_continuation(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
-        self.check_continuation()
-            .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
-    }
-
-    fn confirm_avatar_stop(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
-        if self.operation != vpr_runtime::ProviderOperation::Avatar {
-            return Err(vpr_runtime::RuntimeDenyReason::EgressDenied);
-        }
-        self.workspace
-            .confirm_avatar_budget_stop(&self.owner_id, &self.operation_id)
-            .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
-    }
-
-    fn settle(
-        &self,
-        evidence: &vpr_integration::UsageEvidence,
-    ) -> Result<(), vpr_runtime::RuntimeDenyReason> {
-        use vpr_runtime::RuntimeDenyReason;
-        if let Some(amount) = self.confirmed_charge()? {
-            if evidence
-                .provider_charge_microunits
-                .is_some_and(|charge| charge != amount)
-            {
-                return Err(RuntimeDenyReason::EgressDenied);
-            }
-            return Ok(());
-        }
-        let Some(amount) = self.pricing.final_charge_or_pending(
-            &self.operation_id,
-            self.operation,
-            &self.provider,
-            self.quote.currency,
-            evidence,
-        )?
-        else {
-            // The original durable upper bound stays fully reserved.
-            return self
-                .workspace
-                .require_recoverable_budget_hold(&self.owner_id, &self.operation_id)
-                .map_err(|_| RuntimeDenyReason::EgressDenied);
-        };
-        if amount > self.quote.maximum_charge {
-            return Err(RuntimeDenyReason::EgressDenied);
-        }
-        self.workspace
-            .settle_provider_charge(&self.owner_id, &self.operation_id, amount)
-            .map_err(|_| RuntimeDenyReason::EgressDenied)
-    }
-}
-
-impl OwnerProviderReservation {
-    fn check_continuation(&self) -> Result<(), String> {
-        crate::persona_store_lease::require_live_runtime_owner()?;
-        let _transaction = persona_transaction::begin_workspace(self.workspace.transaction)?;
-        let record = required_persona()?;
-        let (workspace, persona_id, version) = published_visitor_workspace(&record, &self.permit)?;
-        let now = server_now_millis()?;
-        workspace.authorize_visitor(&self.bearer_token, &self.permit, persona_id, version, now)?;
-        let representations = self
-            .quote
-            .representations
-            .iter()
-            .map(|(id, kind)| (id.as_str(), *kind))
-            .collect::<Vec<_>>();
-        let scope = VerifiedProviderScope {
-            operation: &self.operation_id,
-            maximum_charge: self.quote.maximum_charge,
-            currency: self.quote.currency,
-            representations: &representations,
-            commercial: self.quote.commercial,
-            territory: self.quote.territory.as_deref(),
-        };
-        require_representation_rights(workspace, persona_id, now, &scope)?;
-        workspace
-            .session_budget
-            .as_ref()
-            .ok_or("RT1_BUDGET_REQUIRED")?
-            .require_outstanding(&self.operation_id)
-            .map_err(|_| "RT1_BUDGET_RESERVATION_DENIED".into())
-    }
-}
+#[path = "rt1_provider_accounting.rs"]
+mod accounting;
+use accounting::{AccountingAuthority, OwnerProviderAccounting};
