@@ -49,6 +49,12 @@ impl super::OwnerLabEngine {
         }
     }
 
+    /// Descriptor of the configured realtime avatar, not a readiness receipt.
+    #[must_use]
+    pub fn realtime_avatar_descriptor(&self) -> vpr_integration::ProviderDescriptor {
+        self.provider.descriptor()
+    }
+
     /// The reviewed identity used for all subsequent runtime turn snapshots.
     #[must_use]
     pub fn reviewed_persona_binding(&self) -> Option<(&str, u64)> {

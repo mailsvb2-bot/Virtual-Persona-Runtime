@@ -63,11 +63,14 @@ impl OwnerLabEngine {
 
     fn owner_dialogue_input(&self, input: String) -> String {
         if self.status().session_audience != Some(crate::state::LabSessionAudience::Owner)
-            || !self.reviewed_persona_binding().is_some_and(|(id, version)| {
-                self.owner_dialogue.identity.as_ref().is_some_and(|(saved, revision)| {
-                    saved == id && *revision == version
+            || !self
+                .reviewed_persona_binding()
+                .is_some_and(|(id, version)| {
+                    self.owner_dialogue
+                        .identity
+                        .as_ref()
+                        .is_some_and(|(saved, revision)| saved == id && *revision == version)
                 })
-            })
             || self.owner_dialogue.turns.is_empty()
         {
             return input;

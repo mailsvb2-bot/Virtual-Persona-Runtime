@@ -47,7 +47,10 @@ fn binding(engine: &OwnerLabEngine) -> Option<Binding> {
         .then_some(config)
 }
 
-fn verified_clip_quote(config: &Binding) -> Option<serde_json::Value> {
+fn verified_avatar_quote(
+    config: &Binding,
+    descriptor: &vpr_integration::ProviderDescriptor,
+) -> Option<serde_json::Value> {
     use vpr_owner_lab::VerifiedProviderPricing;
     use vpr_runtime::ProviderOperation;
     let bearer = std::env::var("VPR_H3_ACCOUNTING_VISITOR_TOKEN").ok()?;
@@ -61,12 +64,7 @@ fn verified_clip_quote(config: &Binding) -> Option<serde_json::Value> {
         "00000000000000000000000000000000",
     )
     .ok()?;
-    let descriptor = vpr_integration::ProviderDescriptor {
-        provider: "minimax-h3-comfyui".to_owned(),
-        model: "h3-ref2va".to_owned(),
-        representation: Some(config.representation.clone()),
-    };
-    let quote = pricing.quote(ProviderOperation::Avatar, &descriptor).ok()?;
+    let quote = pricing.quote(ProviderOperation::Avatar, descriptor).ok()?;
     Some(serde_json::json!({
         "maximum_charge_microunits": quote.maximum_charge,
         "currency": quote.currency,
@@ -82,7 +80,16 @@ pub(super) fn status(engine: &OwnerLabEngine) -> serde_json::Value {
         "engines": if binding(engine).is_some() { vec!["h3"] } else { vec![] },
         "realtime": false,
         "provider_ready_verified": false,
-        "quote": binding(engine).as_ref().and_then(verified_clip_quote),
+        "quote": binding(engine).as_ref().and_then(|config| {
+            verified_avatar_quote(config, &vpr_integration::ProviderDescriptor {
+                provider: "minimax-h3-comfyui".to_owned(),
+                model: "h3-ref2va".to_owned(),
+                representation: Some(config.representation.clone()),
+            })
+        }),
+        "realtime_quote": binding(engine).as_ref().and_then(|config| {
+            verified_avatar_quote(config, &engine.realtime_avatar_descriptor())
+        }),
     })
 }
 

@@ -205,10 +205,15 @@ impl LlmPort for VoiceLlm {
             return Err(cancelled());
         }
         // The RT1 typed-text journey must use genuine provider pull streaming.
-        assert!(matches!(
-            request.user_input.as_str(),
-            "Ответьте на вопрос посетителя" | "Как дела?"
-        ));
+        let context = serde_json::from_str::<serde_json::Value>(&request.user_input).ok();
+        let current = context
+            .as_ref()
+            .and_then(|value| {
+                assert!(value["prior_generated_exchanges"].is_array());
+                value["current_user_input"].as_str()
+            })
+            .unwrap_or(&request.user_input);
+        assert!(matches!(current, "Ответьте на вопрос посетителя" | "Как дела?"));
         self.stats.llm.fetch_add(1, Ordering::SeqCst);
         self.stats
             .contexts
