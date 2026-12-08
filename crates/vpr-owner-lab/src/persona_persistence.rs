@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -308,10 +307,8 @@ fn load_file(path: &Path) -> Result<Option<DurableReviewedOwnerContextSnapshot>,
     // A legacy migration is a read-modify-commit and must not race a
     // workspace publication from another process.
     let _transaction = persona_transaction::begin_for_path(path)?;
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err("reviewed Persona file store read failed".into()),
+    let Some(raw) = persona_file_io::read_raw(path)? else {
+        return Ok(None);
     };
     let decoded = decode_persisted(&raw)?;
     if decoded.migrated_legacy {

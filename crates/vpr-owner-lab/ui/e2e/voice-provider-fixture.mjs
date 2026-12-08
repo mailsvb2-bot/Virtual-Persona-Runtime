@@ -232,7 +232,15 @@ const server = http.createServer(async (request, response) => {
   if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
     llmSequence += 1;
     record("llm", request, url, body);
-    const prompt = body.toString("utf8");
+    const payload = JSON.parse(body.toString("utf8"));
+    const user = payload.messages?.findLast(message => message.role === "user")?.content;
+    let prompt = typeof user === "string" ? user : body.toString("utf8");
+    try {
+      const contextual = JSON.parse(prompt);
+      if (typeof contextual.current_user_input === "string") {
+        prompt = contextual.current_user_input;
+      }
+    } catch { /* ordinary user message */ }
     if (prompt.includes("Спровоцируй отказ провайдера")) {
       return sendJson(response, 503, { error: { message: "fixture unavailable" } });
     }

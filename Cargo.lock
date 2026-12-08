@@ -1877,6 +1877,7 @@ dependencies = [
  "keyring",
  "parking_lot",
  "reqwest",
+ "ring",
  "rpassword",
  "serde",
  "serde_json",

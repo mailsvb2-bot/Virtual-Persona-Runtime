@@ -32,7 +32,7 @@ pub trait MemoryContextPort: Send + Sync {
 }
 
 /// Durable private owner dialogue, part of the existing Persona envelope.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DurableOwnerDialogue {
     persona_id: String,
@@ -41,7 +41,7 @@ pub(crate) struct DurableOwnerDialogue {
     turns: std::collections::VecDeque<DialogueExchange>,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DialogueExchange {
     created_at: u64,
@@ -66,9 +66,8 @@ impl DurableOwnerDialogue {
 
     fn prune(&mut self, now: u64) {
         let age = u64::from(self.retention_days) * 86_400;
-        self.turns.retain(|entry| {
-            entry.created_at <= now && now - entry.created_at < age
-        });
+        self.turns
+            .retain(|entry| entry.created_at <= now && now - entry.created_at < age);
     }
 }
 
@@ -82,7 +81,15 @@ fn dialogue_now() -> Result<u64, LabError> {
 // Do not add private dialogue to a plaintext explicit-path Persona store.
 // Windows Credential Manager already supplies the protected canonical envelope.
 fn durable_dialogue_supported() -> bool {
-    cfg!(windows) && std::env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH").is_none()
+    #[cfg(target_os = "linux")]
+    {
+        return crate::persona_linux_crypto::configured()
+            && std::env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH").is_some();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(windows) && std::env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH").is_none()
+    }
 }
 
 fn dialogue_transaction<T>(
@@ -92,7 +99,7 @@ fn dialogue_transaction<T>(
     if !durable_dialogue_supported() {
         return Err(LabError::InvalidState);
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         crate::persona_store_lease::require_live_runtime_owner()
             .map_err(|_| LabError::InvalidState)?;
@@ -103,16 +110,41 @@ fn dialogue_transaction<T>(
         if record.snapshot.persona_id != identity.0 || record.snapshot.persona_version != identity.1 {
             return Err(LabError::InvalidState);
         }
+        let previous = record.owner_dialogue.clone();
         let result = change(&mut record.owner_dialogue);
-        crate::persona_persistence::commit_current_record(&record)
-            .map_err(|_| LabError::Internal)?;
+        if previous != record.owner_dialogue {
+            crate::persona_persistence::commit_current_record(&record)
+                .map_err(|_| LabError::Internal)?;
+        }
         Ok(result)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (identity, change);
         Err(LabError::InvalidState)
     }
+}
+
+/// Periodic expiry through the same canonical storage transaction.
+pub fn prune_owner_dialogue_store() -> Result<(), String> {
+    if !durable_dialogue_supported() {
+        return Ok(());
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _guard = crate::persona_transaction::begin()?;
+        if let Some(mut record) = crate::persona_persistence::load_current_record()? {
+            let previous = record.owner_dialogue.clone();
+            if let Some(dialogue) = &mut record.owner_dialogue {
+                dialogue.prune(dialogue_now().map_err(|_| "Persona clock unavailable")?);
+            }
+            if previous != record.owner_dialogue {
+                crate::persona_persistence::commit_current_record(&record)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Bounded volatile owner context, never a visitor or second durable memory ledger.
@@ -133,7 +165,9 @@ impl OwnerLabEngine {
         if !durable_dialogue_supported() {
             return Ok(serde_json::json!({"supported": false, "retention_days": 0}));
         }
-        let identity = self.reviewed_persona_binding().ok_or(LabError::InvalidState)?;
+        let identity = self
+            .reviewed_persona_binding()
+            .ok_or(LabError::InvalidState)?;
         let now = dialogue_now()?;
         dialogue_transaction(identity, |record| {
             if let Some(record) = record {
@@ -164,7 +198,9 @@ impl OwnerLabEngine {
         {
             return Err(LabError::InvalidState);
         }
-        let identity = self.reviewed_persona_binding().ok_or(LabError::InvalidState)?;
+        let identity = self
+            .reviewed_persona_binding()
+            .ok_or(LabError::InvalidState)?;
         let now = dialogue_now()?;
         dialogue_transaction(identity, |record| {
             if retention_days == 0 {
@@ -209,7 +245,8 @@ impl OwnerLabEngine {
                         record.turns.pop_front();
                     }
                 }
-            }).is_err()
+            })
+            .is_err()
         {
             eprintln!("VPR owner dialogue persistence unavailable");
         }
@@ -237,7 +274,12 @@ impl OwnerLabEngine {
             && let Ok(Some(turns)) = dialogue_transaction(identity, |record| {
                 record.as_mut().map(|record| {
                     record.prune(now);
-                    record.turns.iter().rev().take(4).rev()
+                    record
+                        .turns
+                        .iter()
+                        .rev()
+                        .take(4)
+                        .rev()
                         .map(|entry| (&entry.question, &entry.reply))
                         .map(|(question, reply)| (question.clone(), reply.clone()))
                         .collect::<Vec<_>>()
@@ -247,16 +289,20 @@ impl OwnerLabEngine {
             return serde_json::json!({
                 "prior_generated_exchanges": turns,
                 "current_user_input": input,
-            }).to_string();
+            })
+            .to_string();
+        }
+        if durable_dialogue_supported() {
+            return input;
         }
         if !self
-                .reviewed_persona_binding()
-                .is_some_and(|(id, version)| {
-                    self.owner_dialogue
-                        .identity
-                        .as_ref()
-                        .is_some_and(|(saved, revision)| saved == id && *revision == version)
-                })
+            .reviewed_persona_binding()
+            .is_some_and(|(id, version)| {
+                self.owner_dialogue
+                    .identity
+                    .as_ref()
+                    .is_some_and(|(saved, revision)| saved == id && *revision == version)
+            })
             || self.owner_dialogue.turns.is_empty()
         {
             return input;

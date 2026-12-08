@@ -208,9 +208,9 @@ fn route_request(
                 status["voice_profile"] = http_tts::voice_profile_public(profile);
             }
             status["h3_clip"] = http_h3_clip::status(engine);
-            status["owner_dialogue"] = engine.owner_dialogue_status().unwrap_or_else(|_| {
-                serde_json::json!({"supported": false})
-            });
+            status["owner_dialogue"] = engine
+                .owner_dialogue_status()
+                .unwrap_or_else(|_| serde_json::json!({"supported": false}));
             status["session_sequence"] =
                 serde_json::json!(state.active_session_sequence.load(Ordering::Acquire));
             json_response(200, &status)

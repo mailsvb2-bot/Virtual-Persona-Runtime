@@ -1,8 +1,11 @@
 mod evidence;
 mod memory_port;
+pub use memory_port::prune_owner_dialogue_store;
 mod owner_capture;
 mod owner_context;
 mod persona_file_io;
+#[cfg(target_os = "linux")]
+mod persona_linux_crypto;
 mod persona_persistence;
 mod persona_store_lease;
 mod persona_transaction;

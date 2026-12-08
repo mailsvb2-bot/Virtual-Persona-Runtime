@@ -213,7 +213,10 @@ impl LlmPort for VoiceLlm {
                 value["current_user_input"].as_str()
             })
             .unwrap_or(&request.user_input);
-        assert!(matches!(current, "Ответьте на вопрос посетителя" | "Как дела?"));
+        assert!(matches!(
+            current,
+            "Ответьте на вопрос посетителя" | "Как дела?"
+        ));
         self.stats.llm.fetch_add(1, Ordering::SeqCst);
         self.stats
             .contexts

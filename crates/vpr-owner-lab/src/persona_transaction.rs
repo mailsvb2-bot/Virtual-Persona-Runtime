@@ -17,7 +17,7 @@ pub(crate) struct PersonaTransaction {
 
 /// A short, read-modify-commit transaction on the currently selected Persona.
 /// The caller must NOT perform network/provider I/O while holding this guard.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn begin() -> Result<PersonaTransaction, String> {
     let path = crate::persona_store_lease::lock_target()?;
     begin_optional(path.as_deref())

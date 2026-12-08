@@ -6,13 +6,28 @@ use std::path::Path;
 
 pub(crate) fn read_raw(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
-        Ok(raw) => Ok(Some(raw)),
+        Ok(raw) => {
+            #[cfg(target_os = "linux")]
+            if crate::persona_linux_crypto::configured() {
+                return crate::persona_linux_crypto::open(&raw).map(Some);
+            }
+            Ok(Some(raw))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err("reviewed Persona file store read failed".into()),
     }
 }
 
 pub(crate) fn commit_raw(path: &Path, raw: &[u8]) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let encrypted;
+    #[cfg(target_os = "linux")]
+    let raw = if crate::persona_linux_crypto::configured() {
+        encrypted = crate::persona_linux_crypto::seal(raw)?;
+        encrypted.as_slice()
+    } else {
+        raw
+    };
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
