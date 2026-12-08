@@ -151,6 +151,31 @@ fn provider(config: &Binding, job_id: String) -> Result<H3Clip, HttpResponse> {
     .map_err(|_| unavailable())
 }
 
+fn private_accounting(
+    config: &Binding,
+    operation: &str,
+) -> Result<std::sync::Arc<dyn vpr_runtime::ProviderAccounting>, HttpResponse> {
+    // Operator-only scoped credential; never accepted from the browser.
+    let bearer = std::env::var("VPR_H3_ACCOUNTING_OWNER_TOKEN")
+        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
+    let workspace = std::sync::Arc::new(vpr_owner_lab::Rt1WorkspaceService::new());
+    let owner = workspace
+        .private_owner_binding(&bearer)
+        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
+    if owner.persona_id != config.persona_id || owner.persona_version != config.persona_version {
+        return Err(error_response(403, "H3_ACCOUNTING_IDENTITY_MISMATCH"));
+    }
+    let pricing = super::http_rt1::start::pricing::ServerPricing::load(&owner, operation)
+        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
+    workspace
+        .private_provider_accounting(
+            bearer,
+            (&config.persona_id, config.persona_version),
+            std::sync::Arc::new(pricing),
+        )
+        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))
+}
+
 pub(super) fn preview(
     request: &mut tiny_http::Request,
     state: &AppState,
@@ -195,25 +220,7 @@ pub(super) fn preview(
         binding(&engine).ok_or_else(|| error_response(403, "H3_OWNER_BINDING_REQUIRED"))?;
     let job_id = new_job_id()?;
     let operation = job_id.replace('-', "");
-    // Operator-only scoped credential; never accepted from the browser.
-    let bearer = std::env::var("VPR_H3_ACCOUNTING_OWNER_TOKEN")
-        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
-    let workspace = std::sync::Arc::new(vpr_owner_lab::Rt1WorkspaceService::new());
-    let owner = workspace
-        .private_owner_binding(&bearer)
-        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
-    if owner.persona_id != config.persona_id || owner.persona_version != config.persona_version {
-        return Err(error_response(403, "H3_ACCOUNTING_IDENTITY_MISMATCH"));
-    }
-    let pricing = super::http_rt1::start::pricing::ServerPricing::load(&owner, &operation)
-        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
-    let accounting = workspace
-        .private_provider_accounting(
-            bearer,
-            (&config.persona_id, config.persona_version),
-            std::sync::Arc::new(pricing),
-        )
-        .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
+    let accounting = private_accounting(&config, &operation)?;
     let provider = provider(&config, job_id)?;
     let register = |handle: vpr_runtime::TurnInterruptHandle| {
         *state.active_voice_interrupt.lock() = Some(handle.clone());
