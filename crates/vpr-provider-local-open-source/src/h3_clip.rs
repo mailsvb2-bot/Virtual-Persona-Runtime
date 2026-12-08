@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 #[path = "h3_job_lifecycle.rs"]
 mod lifecycle;
+#[path = "h3_supervisor.rs"]
+mod supervisor;
 
 use reqwest::{Url, blocking::Client};
 use serde_json::{Value, json};
@@ -236,7 +238,7 @@ impl NativeClipPort for H3Clip {
         cancellation: &dyn CancellationProbe,
     ) -> Result<NativeClip, ProviderError> {
         check(cancellation)?;
-        Self::financial_duration(cancellation)?;
+        let duration = MAX_WAIT.min(Self::financial_duration(cancellation)?);
         if cancellation.accounting_operation_id() != Some(self.job_id.replace('-', "").as_str()) {
             return Err(invalid());
         }
@@ -245,20 +247,19 @@ impl NativeClipPort for H3Clip {
             job.release()?;
             return Err(error);
         }
+        self.supervisor_command("arm", duration)?;
         let result = self.run(prompt, cancellation);
-        if result.is_ok() {
-            // Successful output is not proof that the dedicated GPU worker
-            // has released its queue slot. Do not admit another generation
-            // until the exact job is terminal and absent from both queues.
-            if !self.completed_job_is_quiescent() {
-                return Err(unavailable());
-            }
-            self.purge_completed_job(&self.job_id)?;
-            job.release()?;
-        } else if self.cancel_and_confirm() {
-            self.purge_completed_job(&self.job_id)?;
-            job.release()?;
-        }
+        // Always stop the dedicated process, even on cancellation or failed cleanup.
+        let cleanup = if result.is_ok() && self.completed_job_is_quiescent() {
+            self.purge_completed_job(&self.job_id)
+        } else {
+            let _ = self.cancel_and_confirm();
+            Err(unavailable())
+        };
+        self.supervisor_command("stop", Duration::ZERO)?;
+        self.remove_job_outputs(&self.job_id)?;
+        job.release()?;
+        cleanup?;
         result
     }
 }

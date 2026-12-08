@@ -96,3 +96,16 @@ required by this route. This is sequential typed question/video response, not
 microphone input, full-duplex media, or measured realtime latency. GPU and
 LLM accounting remain distinct operations; the existing owner text policy
 applies to the LLM stage. No new memory or budget registry is created.
+
+## Dedicated Linux GPU supervisor (experimental)
+
+Generation now requires VPR_H3_SUPERVISOR_ENDPOINT and VPR_H3_SUPERVISOR_TOKEN.
+Run scripts/h3_gpu_supervisor.py with the same private journal and a separate
+loopback port, as the user owning a dedicated systemd user unit named
+vpr-h3-private-worker.service. Configure that unit with Restart=no, a foreground
+ComfyUI ExecStart, no other workload, and the reviewed output directory. The
+supervisor arms RuntimeMaxSec and control-group STOP before dispatch and stops
+the entire dedicated unit after generation. Unknown STOP retains the journal.
+This Linux-only integration needs real service/GPU acceptance; it is not a
+Windows process supervisor. The unit must become HTTP-ready within the existing
+adapter timeout; otherwise generation fails closed. No charge is fabricated.
