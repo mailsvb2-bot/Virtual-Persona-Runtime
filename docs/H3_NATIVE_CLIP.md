@@ -84,3 +84,15 @@ and queue emptiness. An HTTP free acknowledgement is NOT evidence of physical
 GPU memory release. A crash between history deletion and hold release requires
 operator recovery; do not clear a journal merely because history is missing.
 No live GPU acceptance or independent crash-kill guarantee is claimed.
+
+## Typed audiovisual dialogue
+
+The owner selects dialogue or literal preview in the existing panel. Dialogue
+uses the canonical text turn and Persona memory, followed by the same budgeted
+NativeClipPort preview in the same owner session and voice admission. STOP
+tracks each active turn and fences late media. The text turn can complete before
+video rendering fails; this is not evidence that video was played. No D-ID is
+required by this route. This is sequential typed question/video response, not
+microphone input, full-duplex media, or measured realtime latency. GPU and
+LLM accounting remain distinct operations; the existing owner text policy
+applies to the LLM stage. No new memory or budget registry is created.

@@ -27,6 +27,8 @@ struct Binding {
 struct Preview {
     prompt: String,
     consent: bool,
+    #[serde(default)]
+    dialogue: bool,
 }
 
 fn binding(engine: &OwnerLabEngine) -> Option<Binding> {
@@ -40,6 +42,7 @@ pub(super) fn status(engine: &OwnerLabEngine) -> serde_json::Value {
     serde_json::json!({
         "configured": binding(engine).is_some(),
         "mode": "owner_preview",
+        "typed_dialogue": binding(engine).is_some(),
         "realtime": false,
         "provider_ready_verified": false,
     })
@@ -134,19 +137,30 @@ pub(super) fn preview(
         .provider_accounting(bearer, std::sync::Arc::new(pricing))
         .map_err(|_| error_response(403, "H3_ACCOUNTING_REQUIRED"))?;
     let provider = provider(&config, job_id)?;
-    let generated = engine.native_clip_preview(
-        &provider,
-        &config.persona_id,
-        config.persona_version,
-        &body.prompt,
-        accounting.as_ref(),
-        |handle| {
-            *state.active_voice_interrupt.lock() = Some(handle.clone());
-            if state.voice_cancel_requested.load(Ordering::Acquire) {
-                let _ = handle.interrupt();
-            }
-        },
-    );
+    let register = |handle: vpr_runtime::TurnInterruptHandle| {
+        *state.active_voice_interrupt.lock() = Some(handle.clone());
+        if state.voice_cancel_requested.load(Ordering::Acquire) {
+            let _ = handle.interrupt();
+        }
+    };
+    let generated = if body.dialogue {
+        engine.native_clip_dialogue(
+            &provider,
+            (&config.persona_id, config.persona_version),
+            &body.prompt,
+            accounting.as_ref(),
+            register,
+        )
+    } else {
+        engine.native_clip_preview(
+            &provider,
+            &config.persona_id,
+            config.persona_version,
+            &body.prompt,
+            accounting.as_ref(),
+            register,
+        )
+    };
     *state.active_voice_interrupt.lock() = None;
     let _revocation = state.session_revocation.lock();
     let current = http_evidence::require_voice_session_sequence(state, sequence);

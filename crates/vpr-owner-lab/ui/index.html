@@ -180,7 +180,12 @@
     <section id="h3-clip-panel" class="panel" hidden>
       <h2>MiniMax H3 — видеоролик с голосом</h2>
       <p class="hint">Экспериментальная генерация клипа, не видеозвонок. Используются утверждённые референсы этой Persona.</p>
-      <label for="h3-clip-prompt">Описание сцены и реплика</label>
+      <label for="h3-clip-mode">Режим</label>
+      <select id="h3-clip-mode">
+        <option value="dialogue">Диалог с Persona (видеоответ)</option>
+        <option value="preview">Проверка реплики и внешности</option>
+      </select>
+      <label for="h3-clip-prompt">Вопрос Persona или текст реплики</label>
       <textarea id="h3-clip-prompt" rows="3" maxlength="2000"></textarea>
       <label><input id="h3-clip-consent" type="checkbox"> Разрешаю генерацию с использованием моих референсов.</label>
       <div class="row"><button id="h3-clip-generate" type="button">Создать видео</button><button id="h3-clip-cancel" type="button" disabled>Остановить</button><button id="h3-clip-clear" type="button">Удалить предпросмотр</button></div>

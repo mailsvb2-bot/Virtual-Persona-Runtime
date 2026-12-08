@@ -68,7 +68,8 @@ button.addEventListener("click", async () => {
     }
     activeSequence = state.session_sequence;
     cancel.disabled = false;
-    status.textContent = "Генерация аудио и видео…";
+    const dialogue = document.getElementById("h3-clip-mode").value === "dialogue";
+    status.textContent = dialogue ? "Формирование ответа и генерация видео…" : "Генерация аудио и видео…";
     const response = await fetch("/api/h3/preview", {
       method: "POST",
       headers: {
@@ -78,7 +79,8 @@ button.addEventListener("click", async () => {
       },
       body: JSON.stringify({
         prompt: document.getElementById("h3-clip-prompt").value,
-        consent: true
+        consent: true,
+        dialogue
       })
     });
     if (!response.ok) throw new Error((await response.json()).code || "H3_PREVIEW_FAILED");
@@ -90,7 +92,7 @@ button.addEventListener("click", async () => {
     objectUrl = URL.createObjectURL(clip);
     video.src = objectUrl;
     video.hidden = false;
-    status.textContent = "Видео получено. Проверьте голос, внешность и синхронизацию.";
+    status.textContent = dialogue ? "Ответ Persona готов. Можно задать следующий вопрос." : "Видео получено. Проверьте голос, внешность и синхронизацию.";
   } catch (error) {
     status.textContent = error.message || "H3_PREVIEW_FAILED";
   } finally {
