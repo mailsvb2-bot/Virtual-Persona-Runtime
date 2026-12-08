@@ -19,7 +19,7 @@ impl OwnerLabEngine {
         provider: &dyn NativeClipPort,
         identity: (&str, u64),
         input: NativeClipInput<'_>,
-        accounting: &dyn vpr_runtime::ProviderAccounting,
+        accounting: std::sync::Arc<dyn vpr_runtime::ProviderAccounting>,
         register_interrupt: impl FnOnce(TurnInterruptHandle),
     ) -> Result<NativeClip, LabError> {
         if self.session_audience != Some(LabSessionAudience::Owner)
@@ -29,7 +29,10 @@ impl OwnerLabEngine {
         {
             return Err(LabError::InvalidState);
         }
-        let turn = self.new_turn()?;
+        let turn = self
+            .new_turn()?
+            .with_turn_accounting(accounting)
+            .map_err(|reason| LabError::Runtime(reason.reason_code()))?;
         register_interrupt(turn.interrupt_handle());
         let (question, dialogue) = match input {
             NativeClipInput::Preview(text) => (text.to_owned(), false),
@@ -64,7 +67,7 @@ impl OwnerLabEngine {
             question.clone()
         };
         let clip = turn
-            .execute_native_clip(provider, &reply, accounting)
+            .execute_native_clip(provider, &reply)
             .map_err(|error| terminalize_provider_error(&turn, error))?;
         turn.begin_output().map_err(LabError::Runtime)?;
         turn.complete().map_err(LabError::Runtime)?;

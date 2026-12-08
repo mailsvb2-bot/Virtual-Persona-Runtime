@@ -109,12 +109,26 @@ impl ProviderOperation {
 
 // One provider admission path for session-bound and scoped accounting.
 impl crate::ActiveTurn {
+    /// Bind one immutable accounting capability before any provider operation.
+    /// # Errors
+    /// Rejects overlapping session or turn accounting authorities.
+    pub fn with_turn_accounting(
+        mut self,
+        accounting: std::sync::Arc<dyn crate::ProviderAccounting>,
+    ) -> Result<Self, RuntimeDenyReason> {
+        if self.turn_accounting.is_some() || self.gate.has_accounting() {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
+        self.turn_accounting = Some(accounting);
+        Ok(self)
+    }
+
     pub(crate) fn issue_provider_operation_with_accounting(
         &self,
         operation: ProviderOperation,
         provider: &vpr_integration::ProviderDescriptor,
-        scoped: Option<&dyn crate::ProviderAccounting>,
     ) -> Result<ProviderExecutionPermit, RuntimeDenyReason> {
+        let scoped = self.turn_accounting.as_deref();
         if scoped.is_some() && self.gate.has_accounting() {
             return Err(RuntimeDenyReason::EgressDenied);
         }

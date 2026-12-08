@@ -145,6 +145,7 @@ pub struct ActiveTurn {
     pub(crate) cancellation: TurnCancellation,
     pub(crate) media_timeline: MediaTimeline,
     pub(crate) session_id: SessionId,
+    pub(crate) turn_accounting: Option<Arc<dyn crate::ProviderAccounting>>,
 }
 
 impl ActiveTurn {
@@ -198,6 +199,7 @@ impl ActiveTurn {
             cancellation,
             media_timeline: session.media_timeline.clone(),
             session_id: session.id().clone(),
+            turn_accounting: None,
         })
     }
 
@@ -290,7 +292,7 @@ impl ActiveTurn {
         operation: ProviderOperation,
         provider: &vpr_integration::ProviderDescriptor,
     ) -> Result<ProviderExecutionPermit, RuntimeDenyReason> {
-        self.issue_provider_operation_with_accounting(operation, provider, None)
+        self.issue_provider_operation_with_accounting(operation, provider)
     }
 
     /// Opens one pull-based LLM stream through the canonical provider enforcement boundary.

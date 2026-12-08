@@ -236,7 +236,7 @@ pub(super) fn preview(
         &provider,
         (&config.persona_id, config.persona_version),
         input,
-        accounting.as_ref(),
+        accounting,
         register,
     );
     *state.active_voice_interrupt.lock() = None;
