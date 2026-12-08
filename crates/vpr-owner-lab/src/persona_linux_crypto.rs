@@ -41,7 +41,7 @@ fn seal_with_key(raw: &[u8], key: &LessSafeKey) -> Result<Vec<u8>, String> {
         Aad::from(AAD),
         &mut body,
     )
-        .map_err(|_| "Persona encryption failed")?;
+    .map_err(|_| "Persona encryption failed")?;
     let mut result = PREFIX.to_owned();
     for byte in nonce.iter().chain(&body) {
         use std::fmt::Write as _;
@@ -66,7 +66,9 @@ fn open_with_key(raw: &str, key: &LessSafeKey) -> Result<String, String> {
         .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "Persona encrypted record invalid")?;
-    let nonce: [u8; 12] = bytes[..12].try_into().map_err(|_| "Persona nonce invalid")?;
+    let nonce: [u8; 12] = bytes[..12]
+        .try_into()
+        .map_err(|_| "Persona nonce invalid")?;
     let plain = key
         .open_in_place(
             Nonce::assume_unique_for_key(nonce),

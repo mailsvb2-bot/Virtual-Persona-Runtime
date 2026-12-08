@@ -4,10 +4,10 @@ mod http_avatar_input;
 mod http_client_control;
 mod http_evidence;
 mod http_h3_clip;
-mod http_owner_dialogue;
 mod http_interrupt;
 mod http_json;
 mod http_owner_capture;
+mod http_owner_dialogue;
 mod http_proxy;
 mod http_references;
 mod http_rt1;
@@ -342,7 +342,8 @@ fn start_owner_lab_session(
 
 fn route_post(path: &str, request: &mut Request, state: &Arc<AppState>) -> HttpResponse {
     if path == "/api/owner/dialogue/settings" {
-        return http_owner_dialogue::dialogue_settings(request, state).unwrap_or_else(|response| response);
+        return http_owner_dialogue::dialogue_settings(request, state)
+            .unwrap_or_else(|response| response);
     }
     if path == "/api/h3/preview" {
         return http_h3_clip::preview(request, state).unwrap_or_else(|response| response);

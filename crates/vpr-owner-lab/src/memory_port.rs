@@ -107,7 +107,8 @@ fn dialogue_transaction<T>(
         let mut record = crate::persona_persistence::load_current_record()
             .map_err(|_| LabError::Internal)?
             .ok_or(LabError::InvalidState)?;
-        if record.snapshot.persona_id != identity.0 || record.snapshot.persona_version != identity.1 {
+        if record.snapshot.persona_id != identity.0 || record.snapshot.persona_version != identity.1
+        {
             return Err(LabError::InvalidState);
         }
         let previous = record.owner_dialogue.clone();
@@ -126,6 +127,8 @@ fn dialogue_transaction<T>(
 }
 
 /// Periodic expiry through the same canonical storage transaction.
+/// # Errors
+/// Returns an error when the owner lease, clock or protected store is unavailable.
 pub fn prune_owner_dialogue_store() -> Result<(), String> {
     if !durable_dialogue_supported() {
         return Ok(());

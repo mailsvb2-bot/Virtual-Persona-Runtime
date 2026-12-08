@@ -82,10 +82,12 @@ pub(super) fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     vpr_owner_lab::prune_owner_dialogue_store()?;
     thread::Builder::new()
         .name("persona-dialogue-expiry".into())
-        .spawn(|| loop {
-            thread::sleep(std::time::Duration::from_secs(60));
-            if vpr_owner_lab::prune_owner_dialogue_store().is_err() {
-                eprintln!("VPR owner dialogue expiry unavailable");
+        .spawn(|| {
+            loop {
+                thread::sleep(std::time::Duration::from_secs(60));
+                if vpr_owner_lab::prune_owner_dialogue_store().is_err() {
+                    eprintln!("VPR owner dialogue expiry unavailable");
+                }
             }
         })?;
     let address = format!("127.0.0.1:{port}");
