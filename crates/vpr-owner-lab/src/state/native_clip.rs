@@ -14,6 +14,7 @@ impl OwnerLabEngine {
     ) -> Result<String, LabError> {
         if self.session_audience != Some(LabSessionAudience::Owner)
             || self.reviewed_persona_binding() != Some(identity)
+            || self.avatar.is_some()
             || !self.egress_enabled
             || self.stt.is_none()
         {
@@ -61,6 +62,7 @@ impl OwnerLabEngine {
     ) -> Result<NativeClip, LabError> {
         if self.session_audience != Some(LabSessionAudience::Owner)
             || self.reviewed_persona_binding() != Some(identity)
+            || self.avatar.is_some()
             || !self.egress_enabled
         {
             return Err(LabError::InvalidState);
@@ -90,6 +92,7 @@ impl OwnerLabEngine {
     ) -> Result<NativeClip, LabError> {
         if self.session_audience != Some(LabSessionAudience::Owner)
             || self.reviewed_persona_binding() != Some((persona_id, persona_version))
+            || self.avatar.is_some()
             || !self.egress_enabled
         {
             return Err(LabError::InvalidState);

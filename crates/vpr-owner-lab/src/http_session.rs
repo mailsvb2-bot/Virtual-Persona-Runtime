@@ -165,6 +165,9 @@ fn complete_deferred_session(
     if state.active_session_sequence.load(Ordering::Acquire) != expected_generation {
         return Err(error_response(409, "INVALID_STATE_TRANSITION"));
     }
+    if close && !super::http_h3_clip::gpu_stop_confirmed() {
+        return Err(error_response(502, "H3_GPU_STOP_UNCONFIRMED"));
+    }
     if close {
         engine.close()
     } else {

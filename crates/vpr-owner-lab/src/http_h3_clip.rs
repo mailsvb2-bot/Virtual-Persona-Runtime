@@ -58,6 +58,18 @@ pub(super) fn status(engine: &OwnerLabEngine) -> serde_json::Value {
     })
 }
 
+// A leftover durable GPU hold is an unresolved STOP.
+pub(super) fn gpu_stop_confirmed() -> bool {
+    let Ok(raw) = std::env::var("VPR_H3_OWNER_PREVIEW") else {
+        return true;
+    };
+    let Ok(config) = serde_json::from_str::<Binding>(&raw) else {
+        return false;
+    };
+    std::fs::symlink_metadata(config.job_journal_path)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn new_job_id() -> Result<String, HttpResponse> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| error_response(500, "H3_ENTROPY_UNAVAILABLE"))?;
@@ -140,6 +152,10 @@ pub(super) fn preview(
         .lock()
         .map_err(|_| error_response(500, "INTERNAL_ERROR"))?;
     http_evidence::require_voice_session_sequence(state, sequence)?;
+    super::http_session::reject_if_session_ending(state)?;
+    if engine.status().avatar_open {
+        return Err(error_response(409, "CLOSE_PREVIOUS_AVATAR_FIRST"));
+    }
     let config =
         binding(&engine).ok_or_else(|| error_response(403, "H3_OWNER_BINDING_REQUIRED"))?;
     let job_id = new_job_id()?;

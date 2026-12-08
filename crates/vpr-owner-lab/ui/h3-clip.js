@@ -7,6 +7,8 @@ const video = document.getElementById("h3-clip-result");
 const cancel = document.getElementById("h3-clip-cancel");
 const mic = document.getElementById("h3-clip-mic");
 const engineSelect = document.getElementById("h3-clip-engine");
+const applyEngine = document.getElementById("h3-engine-apply");
+let switching = false;
 let recorded = null;
 let capture = null;
 let activeSequence = null;
@@ -35,6 +37,60 @@ try {
 } catch {
   panel.hidden = true;
 }
+const waitFor = async predicate => {
+  const deadline = performance.now() + 15000;
+  while (performance.now() < deadline) {
+    const current = await snapshot();
+    if (predicate(current)) return current;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error("Переход не подтверждён сервером. Новый движок не запускается.");
+};
+applyEngine.addEventListener("click", async () => {
+  if (switching || activeSequence || capture || button.disabled) return;
+  switching = true;
+  applyEngine.disabled = true;
+  engineSelect.disabled = true;
+  button.disabled = true;
+  mic.disabled = true;
+  const target = engineSelect.value;
+  try {
+    const current = await snapshot();
+    if (current.session_audience === "visitor" ||
+        document.getElementById("session-audience").value !== "owner") {
+      throw new Error("Выберите сессию владельца.");
+    }
+    if (!document.getElementById("consent").checked) throw new Error("Подтвердите согласие на сессию.");
+    if (!["none", "closed"].includes(current.session_state)) {
+      if (current.session_state === "active" && current.avatar_open === (target === "realtime")) {
+        status.textContent = "Выбранный режим уже активен.";
+        return;
+      }
+      const close = document.getElementById("close");
+      if (close.disabled) throw new Error("Завершение предыдущей сессии недоступно.");
+      close.click();
+      await waitFor(s => s.session_state === "closed" && !s.avatar_open);
+    }
+    const start = document.getElementById(target === "h3" ? "connect-text" : "connect");
+    if (start.disabled) throw new Error("Выбранный движок пока недоступен.");
+    start.click();
+    await waitFor(s => s.session_state === "active" && s.session_audience === "owner"
+      && s.avatar_open === (target === "realtime"));
+    recorded = null;
+    clear();
+    status.textContent = target === "h3"
+      ? "Локальный режим готов к запросу видеоответа."
+      : "Используйте обычные кнопки разговора с аватаром.";
+  } catch (error) {
+    status.textContent = error.message || "ENGINE_SWITCH_FAILED";
+  } finally {
+    switching = false;
+    applyEngine.disabled = false;
+    engineSelect.disabled = false;
+    button.disabled = false;
+    mic.disabled = false;
+  }
+});
 for (const id of ["close", "revoke", "interrupt"]) {
   document.getElementById(id)?.addEventListener("click", () => {
     generation += 1;
@@ -47,7 +103,7 @@ document.getElementById("h3-clip-clear").addEventListener("click", clear);
 window.addEventListener("pagehide", () => { stopCapture(); recorded = null; clear(); });
 mic.addEventListener("click", async () => {
   if (capture) { stopCapture(); return; }
-  if (button.disabled) return;
+  if (button.disabled || switching || engineSelect.value !== "h3") return;
   const epoch = generation;
   let stream;
   let context;
@@ -128,13 +184,14 @@ cancel.addEventListener("click", async () => {
   }
 });
 button.addEventListener("click", async () => {
+  if (switching || engineSelect.value !== "h3") return;
   clear();
   const attempt = ++generation;
   button.disabled = true;
   mic.disabled = true;
   try {
     const state = await snapshot();
-    if (!state.h3_clip?.configured || state.session_state !== "active" || !state.session_sequence) {
+    if (!state.h3_clip?.configured || state.session_state !== "active" || !state.session_sequence || state.avatar_open) {
       throw new Error("Сначала откройте сессию владельца.");
     }
     if (!document.getElementById("h3-clip-consent").checked) {

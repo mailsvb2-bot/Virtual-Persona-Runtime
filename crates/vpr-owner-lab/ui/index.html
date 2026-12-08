@@ -181,7 +181,12 @@
       <h2>MiniMax H3 — видеоролик с голосом</h2>
       <p class="hint">Экспериментальная генерация клипа, не видеозвонок. Используются утверждённые референсы этой Persona.</p>
       <label for="h3-clip-engine">Видеодвижок ответа</label>
-      <select id="h3-clip-engine"><option value="h3">MiniMax H3 (локальный)</option></select>
+      <select id="h3-clip-engine">
+        <option value="h3">MiniMax H3 — последовательные видеоответы</option>
+        <option value="realtime">Настроенный аватар — видеосвязь</option>
+      </select>
+      <button id="h3-engine-apply" type="button">Переключить движок</button>
+      <p class="hint">Переключение завершает текущую сессию. Сохранённая Persona не удаляется. Стоимость зависит от серверного тарифа.</p>
       <label for="h3-clip-mode">Режим</label>
       <select id="h3-clip-mode">
         <option value="dialogue">Диалог с Persona (видеоответ)</option>
