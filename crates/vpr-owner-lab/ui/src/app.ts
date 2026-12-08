@@ -1511,14 +1511,14 @@ const updateControls = (): void => {
   const strictPlaybackBlocked = rt0EvidenceMode && rt0PlaybackPending;
   const textSessionReady = localTextSession && sessionState.backend.session_state === "active"
     && locallyFencedSessionSequence !== evidenceSessionSequence;
-  speakButton.disabled = !(transportReady || textSessionReady) || !textReady || textRequestInFlight || voiceRequestInFlight || strictPlaybackBlocked || audioUnlockRequired;
+  speakButton.disabled = bufferedMicrophone !== null || !(transportReady || textSessionReady) || !textReady || textRequestInFlight || voiceRequestInFlight || strictPlaybackBlocked || audioUnlockRequired;
   const protectedServerStopReady = transportReady && serverEchoStopAvailable();
   interruptButton.disabled = manualInterruptActionInFlight || interruptOperation !== null
     || (!voiceRequestInFlight && !clientInterruptReady && !protectedServerStopReady && !(localVoiceSession && voiceCommandScheduler.hasPendingPlayback));
   resumeAnswerButton.disabled = resumeAnswerRow.hidden || !transportReady
     || voiceRequestInFlight || textRequestInFlight || recording || !liveKitRoom
     || resumeRequestInFlight;
-  voiceButton.disabled = microphoneStarting || (recording
+  voiceButton.disabled = bufferedMicrophone !== null || microphoneStarting || (recording
     ? false
     : !(transportReady || (localVoiceSession && textSessionReady)) || !voiceReady || textRequestInFlight || voiceRequestInFlight
       || (strictPlaybackBlocked && !greetingPlaybackPending) || audioUnlockRequired);
@@ -2668,7 +2668,7 @@ const startMicrophone = async (): Promise<void> => {
     microphoneLevelText.textContent = rms < 0.001
       ? "Сигнал почти нулевой — браузер не получает слышимый звук с выбранного микрофона."
       : `Сигнал есть · RMS ${rms.toFixed(4)}`;
-    const remaining = (bufferedMicrophone ? 160_000 : MAX_VOICE_SAMPLES) - micSamplesSent;
+    const remaining = Math.min(MAX_VOICE_SAMPLES - micSamplesSent, bufferedMicrophone ? 160_000 - micSamplesSent : MAX_VOICE_SAMPLES);
     if (remaining <= 0) {
       void finishMicrophoneTurn();
       return;
@@ -2687,7 +2687,7 @@ const startMicrophone = async (): Promise<void> => {
   micWorklet.connect(audioContext.destination);
   recordingTimer = window.setTimeout(() => void finishMicrophoneTurn(), bufferedMicrophone ? 10_000 : AUTO_STOP_MILLIS);
   setStatus(
-    "Слушаю… PCM передаётся в распознавание во время речи; нажмите ещё раз, чтобы закончить",
+    bufferedMicrophone ? "Записываю вопрос для видеоответа…" : "Слушаю… PCM передаётся в распознавание во время речи; нажмите ещё раз, чтобы закончить",
     "ready",
   );
   updateControls();
@@ -2996,7 +2996,7 @@ export const finishOwnerPcm = (): void => {
 };
 
 const toggleVoice = async (): Promise<void> => {
-  if (microphoneStarting) return;
+  if (bufferedMicrophone || microphoneStarting) return;
   microphoneStarting = true;
   updateControls();
   try {
