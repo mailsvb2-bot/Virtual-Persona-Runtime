@@ -47,6 +47,33 @@ fn binding(engine: &OwnerLabEngine) -> Option<Binding> {
         .then_some(config)
 }
 
+fn verified_clip_quote(config: &Binding) -> Option<serde_json::Value> {
+    use vpr_owner_lab::VerifiedProviderPricing;
+    use vpr_runtime::ProviderOperation;
+    let bearer = std::env::var("VPR_H3_ACCOUNTING_VISITOR_TOKEN").ok()?;
+    let workspace = vpr_owner_lab::Rt1WorkspaceService::new();
+    let owner = workspace.owner_binding_for_visitor(&bearer).ok()?;
+    if owner.persona_id != config.persona_id || owner.persona_version != config.persona_version {
+        return None;
+    }
+    let pricing = super::http_rt1::start::pricing::ServerPricing::load(
+        &owner,
+        "00000000000000000000000000000000",
+    )
+    .ok()?;
+    let descriptor = vpr_integration::ProviderDescriptor {
+        provider: "minimax-h3-comfyui".to_owned(),
+        model: "h3-ref2va".to_owned(),
+        representation: Some(config.representation.clone()),
+    };
+    let quote = pricing.quote(ProviderOperation::Avatar, &descriptor).ok()?;
+    Some(serde_json::json!({
+        "maximum_charge_microunits": quote.maximum_charge,
+        "currency": quote.currency,
+        "scope": "avatar_operation_only",
+    }))
+}
+
 pub(super) fn status(engine: &OwnerLabEngine) -> serde_json::Value {
     serde_json::json!({
         "configured": binding(engine).is_some(),
@@ -55,6 +82,7 @@ pub(super) fn status(engine: &OwnerLabEngine) -> serde_json::Value {
         "engines": if binding(engine).is_some() { vec!["h3"] } else { vec![] },
         "realtime": false,
         "provider_ready_verified": false,
+        "quote": binding(engine).as_ref().and_then(verified_clip_quote),
     })
 }
 

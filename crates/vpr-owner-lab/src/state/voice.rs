@@ -275,6 +275,7 @@ impl OwnerLabEngine {
         turn.complete().map_err(LabError::Runtime)?;
 
         self.memory_after_success(&transcript.text, evidence_turn_sequence);
+        self.remember_owner_exchange(&transcript.text, &generation.reply);
         Ok(LabVoiceResult {
             transcript: transcript.text,
             reply: generation.reply,
@@ -367,6 +368,7 @@ impl OwnerLabEngine {
         turn.complete().map_err(LabError::Runtime)?;
 
         self.memory_after_success(&transcript.text, evidence_turn_sequence);
+        self.remember_owner_exchange(&transcript.text, &generation.reply);
         Ok(LabVoiceResult {
             transcript: transcript.text,
             reply: generation.reply,

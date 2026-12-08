@@ -134,6 +134,7 @@ impl OwnerLabEngine {
             .map_err(|error| terminalize_failed_turn(&turn, error))?;
         turn.complete().map_err(LabError::Runtime)?;
         self.memory_after_success(input, evidence_turn_sequence);
+        self.remember_owner_exchange(input, &reply);
         Ok(LabTextResult {
             reply,
             locale: "ru-RU".to_owned(),

@@ -164,6 +164,7 @@ pub struct OwnerLabEngine {
     stt: Option<Box<dyn SttPort>>,
     llm: Option<Box<dyn LlmPort>>,
     pub(crate) memory_port: Option<Arc<dyn crate::memory_port::MemoryContextPort>>,
+    pub(crate) owner_dialogue: crate::memory_port::OwnerDialogue,
     tts: Option<Box<dyn TtsPort>>,
     tts_name: Option<String>,
     tts_fallback: Option<Box<dyn TtsPort>>,
@@ -198,6 +199,7 @@ impl OwnerLabEngine {
             stt: None,
             llm: None,
             memory_port: None,
+            owner_dialogue: crate::memory_port::OwnerDialogue::default(),
             tts: None,
             tts_name: None,
             tts_fallback: None,
@@ -238,6 +240,7 @@ impl OwnerLabEngine {
         }
         let context = ReviewedOwnerContext::new(profile).map_err(map_owner_context_error)?;
         self.readiness.reset_for_profile(context.profile())?;
+        self.owner_dialogue = crate::memory_port::OwnerDialogue::default();
         self.reviewed_owner_context = Some(context);
         Ok(())
     }

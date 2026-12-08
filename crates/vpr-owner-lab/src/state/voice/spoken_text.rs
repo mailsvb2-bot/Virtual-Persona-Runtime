@@ -59,6 +59,7 @@ impl OwnerLabEngine {
             .ok_or_else(|| terminalize_failed_turn(&turn, LabError::InvalidInput))?;
         turn.complete().map_err(LabError::Runtime)?;
         self.memory_after_success(input, evidence_turn_sequence);
+        self.remember_owner_exchange(input, &generation.reply);
         Ok(super::super::text::LabTextResult {
             reply: generation.reply,
             locale: "ru-RU".to_owned(),

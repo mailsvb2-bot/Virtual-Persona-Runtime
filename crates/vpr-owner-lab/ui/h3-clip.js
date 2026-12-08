@@ -26,10 +26,29 @@ const clear = () => {
 };
 
 const { csrfToken } = await whenBootstrap();
+const details = document.getElementById("h3-engine-details");
+let lastState = null;
+const renderEngineDetails = state => {
+  lastState = state;
+  if (engineSelect.value === "realtime") {
+    details.textContent = "Видеосвязь через настроенного провайдера. Подтверждённая стоимость здесь недоступна.";
+    return;
+  }
+  const quote = state.h3_clip?.quote;
+  const price = quote
+    ? " Максимальный резерв за операцию аватара: " +
+      (Number(quote.maximum_charge_microunits) / 1000000).toLocaleString("ru-RU", {maximumFractionDigits: 6}) +
+      " " + quote.currency + ". STT и LLM отдельно; итог по подтверждённому расходу."
+    : " Подтверждённый тариф недоступен; это не бесплатный режим.";
+  details.textContent = "Текст и голос → видеоответ, не видеозвонок." + price;
+};
+engineSelect.addEventListener("change", () => { if (lastState) renderEngineDetails(lastState); });
 const snapshot = async () => {
   const response = await fetch("/api/status", { cache: "no-store" });
   if (!response.ok) throw new Error("H3_STATUS_UNAVAILABLE");
-  return response.json();
+  const state = await response.json();
+  renderEngineDetails(state);
+  return state;
 };
 try {
   const state = await snapshot();
