@@ -104,7 +104,7 @@ def durable_claim_history(store_path: Path, claim_id: str):
     return claim
 
 
-def start_owner_lab(store_path: Path) -> subprocess.Popen:
+def start_owner_lab(store_path: Path, key_path: Path | None = None) -> subprocess.Popen:
     binary = ROOT / "target" / "debug" / ("vpr-owner-lab.exe" if os.name == "nt" else "vpr-owner-lab")
     if not binary.exists():
         raise RuntimeError(f"Owner Lab binary is missing: {binary}")
@@ -120,6 +120,10 @@ def start_owner_lab(store_path: Path) -> subprocess.Popen:
             "VPR_OWNER_LAB_PERSONA_STORE_PATH": str(store_path),
         }
     )
+    if key_path is not None:
+        env["VPR_PERSONA_ENCRYPTION_KEY_FILE"] = str(key_path)
+    else:
+        env.pop("VPR_PERSONA_ENCRYPTION_KEY_FILE", None)
     return subprocess.Popen(
         [str(binary)],
         cwd=ROOT,
@@ -342,7 +346,62 @@ def main() -> None:
         if revisions_after[-1]["kind"] != "preference":
             raise AssertionError(revisions_after[-1])
 
+        if os.name == "posix" and __import__("sys").platform.startswith("linux"):
+            verify_encrypted_restart(store_path, tracked_claim, history_after)
+
     print("Owner Lab Persona exact-history full process restart E2E passed.")
+
+
+def verify_encrypted_restart(store_path: Path, claim_id: str, original_history: dict):
+    # Exercise the actual startup migration and HTTP settings on the real binary,
+    # not a reimplementation of encryption or Persona storage.
+    key = store_path.parent / "persona.key"
+    key.write_bytes(os.urandom(32))
+    key.chmod(0o600)
+    prefix = b"vpr-persona-aes256gcm-v1:"
+    process = start_owner_lab(store_path, key)
+    try:
+        csrf = str(wait_ready(process)["csrf_token"])
+        status = request_json("GET", "/api/status")
+        assert status["owner_context_state"] == "reviewed", status
+        assert store_path.read_bytes().startswith(prefix)
+        assert b"Third correction after restart" not in store_path.read_bytes()
+        request_json("POST", "/api/owner/dialogue/settings",
+                     {"retention_days": 7, "erase": False}, csrf)
+    finally:
+        stop_owner_lab(process)
+
+    process = start_owner_lab(store_path, key)
+    try:
+        csrf = str(wait_ready(process)["csrf_token"])
+        request_json("POST", "/api/owner/dialogue/settings",
+                     {"retention_days": 0, "erase": True}, csrf)
+        assert request_json("GET", "/api/status")["owner_context_state"] == "reviewed"
+    finally:
+        stop_owner_lab(process)
+
+    protected = store_path.read_bytes()
+    wrong_key = store_path.parent / "wrong.key"
+    wrong_key.write_bytes(os.urandom(32))
+    wrong_key.chmod(0o600)
+    for candidate in (wrong_key, None):
+        denied = start_owner_lab(store_path, candidate)
+        try:
+            assert denied.wait(timeout=10) != 0, "unprotected or wrong-key startup accepted"
+        finally:
+            if denied.poll() is None:
+                stop_owner_lab(denied)
+        assert store_path.read_bytes() == protected, "failed startup changed protected store"
+
+    # The validated migration must preserve the identity and current reviewed claims.
+    process = start_owner_lab(store_path, key)
+    try:
+        csrf = str(wait_ready(process)["csrf_token"])
+        reviewed = request_json("POST", "/api/persona/reviewed", {}, csrf)
+        assert original_history["claim_id"] == claim_id
+        assert original_history["revisions"][-1]["statement"] in json.dumps(reviewed, ensure_ascii=False)
+    finally:
+        stop_owner_lab(process)
 
 
 if __name__ == "__main__":
