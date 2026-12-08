@@ -1,5 +1,6 @@
 //! Canonical Persona persistence regressions; keeps production module bounded.
 use super::*;
+use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn revision(

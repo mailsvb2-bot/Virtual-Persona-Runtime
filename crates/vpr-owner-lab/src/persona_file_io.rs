@@ -8,7 +8,9 @@ pub(crate) fn read_raw(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(raw) => {
             #[cfg(target_os = "linux")]
-            if crate::persona_linux_crypto::configured() {
+            if crate::persona_linux_crypto::configured()
+                || raw.starts_with(crate::persona_linux_crypto::PREFIX)
+            {
                 return crate::persona_linux_crypto::open(&raw).map(Some);
             }
             Ok(Some(raw))
@@ -28,6 +30,13 @@ pub(crate) fn commit_raw(path: &Path, raw: &[u8]) -> Result<(), String> {
     } else {
         raw
     };
+    #[cfg(target_os = "linux")]
+    if !crate::persona_linux_crypto::configured()
+        && serde_json::from_slice::<serde_json::Value>(raw)
+            .is_ok_and(|value| !value["owner_dialogue"].is_null())
+    {
+        return Err("protected Persona key required for dialogue".into());
+    }
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

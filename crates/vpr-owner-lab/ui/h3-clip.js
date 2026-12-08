@@ -28,41 +28,6 @@ const clear = () => {
 const { csrfToken } = await whenBootstrap();
 const details = document.getElementById("h3-engine-details");
 let lastState = null;
-const memoryPanel = document.getElementById("owner-dialogue-panel");
-const memoryDays = document.getElementById("owner-dialogue-days");
-const memoryStatus = document.getElementById("owner-dialogue-status");
-let memoryBusy = false;
-let memoryEdited = false;
-memoryDays.addEventListener("change", () => { memoryEdited = true; });
-const updateMemory = state => {
-  const memory = state.owner_dialogue;
-  memoryPanel.hidden = !memory?.supported;
-  if (!memory?.supported) return;
-  if (!memoryEdited) memoryDays.value = String(memory.retention_days);
-  memoryStatus.textContent = "Сохранено пар вопрос–ответ: " + memory.saved_exchanges;
-};
-const saveMemory = async erase => {
-  if (memoryBusy) return;
-  if (erase && !window.confirm("Удалить сохранённую историю разговора? Личность не изменится.")) return;
-  memoryBusy = true;
-  try {
-    const current = await snapshot();
-    if (!["none", "closed"].includes(current.session_state)) throw new Error("Сначала закройте сессию.");
-    const response = await fetch("/api/owner/dialogue/settings", {
-      method: "POST",
-      headers: {"Content-Type": "application/json", "X-VPR-CSRF": csrfToken},
-      body: JSON.stringify({retention_days: Number(memoryDays.value), erase})
-    });
-    if (!response.ok) throw new Error("Настройки не сохранены.");
-    memoryEdited = false;
-    await snapshot();
-    memoryStatus.textContent = erase ? "История удалена." : "Настройки сохранены.";
-  } catch (error) {
-    memoryStatus.textContent = error.message;
-  } finally { memoryBusy = false; }
-};
-document.getElementById("owner-dialogue-save").addEventListener("click", () => void saveMemory(false));
-document.getElementById("owner-dialogue-erase").addEventListener("click", () => void saveMemory(true));
 const renderEngineDetails = state => {
   lastState = state;
   const realtime = engineSelect.value === "realtime";
@@ -82,7 +47,6 @@ const snapshot = async () => {
   if (!response.ok) throw new Error("H3_STATUS_UNAVAILABLE");
   const state = await response.json();
   renderEngineDetails(state);
-  updateMemory(state);
   return state;
 };
 try {
