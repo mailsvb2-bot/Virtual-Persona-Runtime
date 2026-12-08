@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::time::Instant;
 
-const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 #[path = "http_proxy_rt1_response.rs"]
 mod rt1;
@@ -98,6 +98,13 @@ fn response_header_with_close(header: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn parse_response_framing(header: &[u8]) -> io::Result<(u16, ResponseFraming)> {
+    parse_response_framing_with_limit(header, MAX_RESPONSE_BODY_BYTES)
+}
+
+fn parse_response_framing_with_limit(
+    header: &[u8],
+    max_body: usize,
+) -> io::Result<(u16, ResponseFraming)> {
     let text = std::str::from_utf8(header)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP response header"))?;
     if !text.ends_with("\r\n\r\n") {
@@ -184,7 +191,7 @@ fn parse_response_framing(header: &[u8]) -> io::Result<(u16, ResponseFraming)> {
         return Ok((status_code, ResponseFraming::Chunked));
     }
     if let Some(length) = content_length {
-        if length > MAX_RESPONSE_BODY_BYTES {
+        if length > max_body {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "ordinary HTTP response body too large",

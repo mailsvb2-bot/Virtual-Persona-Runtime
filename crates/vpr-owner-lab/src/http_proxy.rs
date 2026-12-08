@@ -23,6 +23,8 @@ pub(super) const RT1_READ_POLL: Duration = Duration::from_millis(100);
 mod request_tests;
 #[path = "http_proxy_response.rs"]
 mod response;
+#[path = "http_proxy_h3.rs"]
+mod h3;
 #[cfg(test)]
 #[path = "http_proxy_rt1_response_tests.rs"]
 mod response_tests;
@@ -44,7 +46,7 @@ pub(super) fn serve(
                 let Ok(Ok(stream)) = next else {
                     break;
                 };
-                proxy_connection(stream, upstream, &state.rt1);
+                proxy_connection(stream, upstream, &state.rt1, Some(&state));
             }
         });
     }
@@ -61,7 +63,12 @@ pub(super) fn serve(
     Ok(())
 }
 
-fn proxy_connection(mut stream: TcpStream, upstream: SocketAddr, rt1: &Rt1HttpState) {
+fn proxy_connection(
+    mut stream: TcpStream,
+    upstream: SocketAddr,
+    rt1: &Rt1HttpState,
+    owner: Option<&AppState>,
+) {
     let _ = stream.set_read_timeout(Some(REQUEST_READ_TIMEOUT));
     let (raw_request, method, path) = match read_request(&mut stream) {
         Ok(request) => request,
@@ -74,6 +81,14 @@ fn proxy_connection(mut stream: TcpStream, upstream: SocketAddr, rt1: &Rt1HttpSt
             return;
         }
     };
+    if method == "POST" && path == "/api/h3/preview" {
+        if let Some(state) = owner {
+            h3::relay(stream, upstream, &raw_request, state);
+        } else {
+            write_error(&mut stream, 503, "H3_RESPONSE_WRITER_UNAVAILABLE");
+        }
+        return;
+    }
     let rt1_post = method == "POST"
         && path
             .split('?')
@@ -107,7 +122,14 @@ fn proxy_connection(mut stream: TcpStream, upstream: SocketAddr, rt1: &Rt1HttpSt
                 writer.write_all_bounded(&error_response(503, "RT1_RESPONSE_WRITER_UNAVAILABLE"));
             return;
         }
-        let delivery = relay_rt1_response(upstream, &forwarded, &mut writer, &cancellation);
+        let delivery = relay_revocable_response(
+            upstream,
+            &forwarded,
+            &mut writer,
+            &cancellation,
+            RESPONSE_DEADLINE,
+            response::MAX_RESPONSE_BODY_BYTES,
+        );
         let delivered = delivery.is_ok();
         if let Err(error) = delivery {
             log_proxy_error("RT1 response relay failed", &method, &path, &error);
@@ -325,11 +347,13 @@ fn rewrite_request(raw: &[u8], transport_id: Option<&str>) -> io::Result<Vec<u8>
     Ok(forwarded)
 }
 
-fn relay_rt1_response(
+fn relay_revocable_response(
     upstream_address: SocketAddr,
     request: &[u8],
     writer: &mut CancellableTcpWriter,
     cancellation: &vpr_runtime::TcpWriteRevocation,
+    timeout: Duration,
+    max_body: usize,
 ) -> io::Result<()> {
     let mut upstream = TcpStream::connect_timeout(&upstream_address, UPSTREAM_CONNECT_TIMEOUT)?;
     upstream.set_write_timeout(Some(UPSTREAM_WRITE_TIMEOUT))?;
@@ -341,7 +365,7 @@ fn relay_rt1_response(
     // its framing before treating the browser delivery as complete: EOF after
     // a partial Content-Length must trigger the existing revoke/STOP
     // compensation instead of being reported as a successful delivery.
-    let deadline = Instant::now() + RESPONSE_DEADLINE;
+    let deadline = Instant::now() + timeout;
     let mut header = Vec::with_capacity(1024);
     let mut byte = [0_u8; 1];
     loop {
@@ -362,6 +386,7 @@ fn relay_rt1_response(
         &header,
         deadline,
         cancellation,
+        max_body,
         |bytes| writer.write_all_bounded(bytes),
     )
 }
@@ -503,7 +528,7 @@ mod tests {
         let rt1 = Arc::new(Rt1HttpState::default());
         let worker_state = Arc::clone(&rt1);
         let proxy_thread =
-            thread::spawn(move || proxy_connection(public_socket, upstream_address, &worker_state));
+            thread::spawn(move || proxy_connection(public_socket, upstream_address, &worker_state, None));
 
         browser
             .write_all(
