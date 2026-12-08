@@ -1,6 +1,5 @@
 import { whenBootstrap } from "/bootstrap-context.js";
-import { connectAvatar, endSession, encodeS16Le, ownerMicrophoneConstraints } from "/app.js";
-import { runtimeMediaDevices, createRuntimeAudioContext, createRuntimeAudioWorkletNode } from "/media-runtime.js";
+import { connectAvatar, endSession, captureOwnerPcm, finishOwnerPcm } from "/app.js";
 
 const panel = document.getElementById("h3-clip-panel");
 const button = document.getElementById("h3-clip-generate");
@@ -15,7 +14,7 @@ let recorded = null;
 let capture = null;
 let activeSequence = null;
 const stopCapture = () => {
-  if (capture) capture();
+  if (capture) finishOwnerPcm();
 };
 let objectUrl = null;
 let generation = 0;
@@ -129,61 +128,24 @@ mic.addEventListener("click", async () => {
   if (capture) { stopCapture(); return; }
   if (button.disabled || switching || engineSelect.value !== "h3") return;
   const epoch = generation;
-  let stream;
-  let context;
-  let timer;
-  const samples = [];
-  let count = 0;
-  let stopped = false;
-  const finish = () => {
-    if (stopped) return;
-    stopped = true;
-    clearTimeout(timer);
-    stream?.getTracks().forEach(track => track.stop());
-    if (context) void context.close();
+  capture = true;
+  recorded = null;
+  button.disabled = true;
+  mic.textContent = "Завершить запись";
+  const complete = pcm => {
     capture = null;
     mic.textContent = "Записать вопрос (до 10 секунд)";
     button.disabled = false;
-    if (epoch !== generation || !count) return;
-    const pcm = new Uint8Array(count * 2);
-    let offset = 0;
-    for (const chunk of samples) {
-      const bytes = new Uint8Array(encodeS16Le(chunk));
-      pcm.set(bytes, offset);
-      offset += bytes.length;
-    }
-    recorded = Array.from(pcm);
+    if (epoch !== generation || !pcm) return;
+    recorded = pcm;
     document.getElementById("h3-clip-mode").value = "dialogue";
     document.getElementById("h3-clip-prompt").value = "";
     status.textContent = "Вопрос записан. Нажмите «Создать видео».";
   };
-  capture = finish;
-  recorded = null;
-  button.disabled = true;
-  mic.textContent = "Завершить запись";
   try {
-    stream = await runtimeMediaDevices().getUserMedia(ownerMicrophoneConstraints());
-    if (stopped || epoch !== generation) { stream.getTracks().forEach(track => track.stop()); finish(); return; }
-    context = createRuntimeAudioContext({sampleRate: 16000, latencyHint: "interactive"});
-    if (context.sampleRate !== 16000) throw new Error("MIC_SAMPLE_RATE_UNSUPPORTED");
-    await context.audioWorklet.addModule("/mic-worklet.js");
-    if (stopped || epoch !== generation) { finish(); return; }
-    const source = context.createMediaStreamSource(stream);
-    const node = createRuntimeAudioWorkletNode(context, "vpr-mic-capture");
-    const silent = context.createGain();
-    silent.gain.value = 0;
-    source.connect(node).connect(silent).connect(context.destination);
-    node.port.onmessage = event => {
-      if (stopped) return;
-      const chunk = new Float32Array(event.data).slice(0, 160000 - count);
-      samples.push(chunk);
-      count += chunk.length;
-      if (count >= 160000) finish();
-    };
-    await context.resume();
-    timer = setTimeout(finish, 10000);
+    await captureOwnerPcm(complete);
   } catch (error) {
-    finish();
+    complete(null);
     status.textContent = error.message || "MIC_UNAVAILABLE";
   }
 });

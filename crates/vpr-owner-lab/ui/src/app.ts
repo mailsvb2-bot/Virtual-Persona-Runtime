@@ -401,6 +401,8 @@ let micPendingPcm = new Uint8Array(0);
 let micChunkTail: Promise<void> = Promise.resolve();
 let micUploadFailure: Error | null = null;
 let recording = false;
+type BufferedMicrophone = { chunks: Uint8Array[]; complete: (pcm: number[] | null) => void };
+let bufferedMicrophone: BufferedMicrophone | null = null;
 let recordingTimer: number | null = null;
 let textRequestInFlight = false;
 let voiceRequestInFlight = false;
@@ -2382,6 +2384,9 @@ const stopMicrophoneCapture = (): void => {
   micStream = null;
   audioContext = null;
   recording = false;
+  const buffered = bufferedMicrophone;
+  bufferedMicrophone = null;
+  buffered?.complete(null);
   microphoneLevel.value = 0;
   microphoneLevelText.textContent = "Сигнал появится во время записи.";
   updateControls();
@@ -2628,26 +2633,29 @@ const startMicrophone = async (): Promise<void> => {
   micSource = audioContext.createMediaStreamSource(micStream);
   micWorklet = createRuntimeAudioWorkletNode(audioContext, "vpr-mic-capture");
 
-  nextVoiceRequestSequence += 1;
-  const requestSequence = nextVoiceRequestSequence;
-  const sessionSequence = evidenceSessionSequence;
-  if (sessionSequence === 0) throw new Error("VOICE_SESSION_UNAVAILABLE");
-  micRequestSequence = requestSequence;
-  micSessionSequence = sessionSequence;
   micSamplesSent = 0;
-  micPendingPcm = new Uint8Array(0);
-  micChunkTail = Promise.resolve();
-  micUploadFailure = null;
+  if (!bufferedMicrophone) {
+    nextVoiceRequestSequence += 1;
+    const requestSequence = nextVoiceRequestSequence;
+    const sessionSequence = evidenceSessionSequence;
+    if (sessionSequence === 0) throw new Error("VOICE_SESSION_UNAVAILABLE");
+    micRequestSequence = requestSequence;
+    micSessionSequence = sessionSequence;
+    micSamplesSent = 0;
+    micPendingPcm = new Uint8Array(0);
+    micChunkTail = Promise.resolve();
+    micUploadFailure = null;
 
-  const started = await apiEvidenceJson<VoiceStartAck>(
-    "/api/voice/input/start",
-    {},
-    requestSequence,
-    sessionSequence,
-  );
-  assertCurrent();
-  if (started.request_sequence !== requestSequence) {
-    throw new Error("VOICE_STREAM_SEQUENCE_MISMATCH");
+    const started = await apiEvidenceJson<VoiceStartAck>(
+      "/api/voice/input/start",
+      {},
+      requestSequence,
+      sessionSequence,
+    );
+    assertCurrent();
+    if (started.request_sequence !== requestSequence) {
+      throw new Error("VOICE_STREAM_SEQUENCE_MISMATCH");
+    }
   }
 
   micWorklet.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
@@ -2660,22 +2668,24 @@ const startMicrophone = async (): Promise<void> => {
     microphoneLevelText.textContent = rms < 0.001
       ? "Сигнал почти нулевой — браузер не получает слышимый звук с выбранного микрофона."
       : `Сигнал есть · RMS ${rms.toFixed(4)}`;
-    const remaining = MAX_VOICE_SAMPLES - micSamplesSent;
+    const remaining = (bufferedMicrophone ? 160_000 : MAX_VOICE_SAMPLES) - micSamplesSent;
     if (remaining <= 0) {
       void finishMicrophoneTurn();
       return;
     }
     const bounded = samples.length > remaining ? samples.subarray(0, remaining) : samples;
     if (bounded.length === 0) return;
-    appendMicrophonePcm(new Uint8Array(encodeS16Le(bounded)));
+    const bytes = new Uint8Array(encodeS16Le(bounded));
+    if (bufferedMicrophone) bufferedMicrophone.chunks.push(bytes);
+    else appendMicrophonePcm(bytes);
     micSamplesSent += bounded.length;
-    if (micSamplesSent >= MAX_VOICE_SAMPLES) void finishMicrophoneTurn();
+    if (micSamplesSent >= (bufferedMicrophone ? 160_000 : MAX_VOICE_SAMPLES)) void finishMicrophoneTurn();
   };
   recording = true;
   microphoneSelect.disabled = false;
   micSource.connect(micWorklet);
   micWorklet.connect(audioContext.destination);
-  recordingTimer = window.setTimeout(() => void finishMicrophoneTurn(), AUTO_STOP_MILLIS);
+  recordingTimer = window.setTimeout(() => void finishMicrophoneTurn(), bufferedMicrophone ? 10_000 : AUTO_STOP_MILLIS);
   setStatus(
     "Слушаю… PCM передаётся в распознавание во время речи; нажмите ещё раз, чтобы закончить",
     "ready",
@@ -2685,6 +2695,19 @@ const startMicrophone = async (): Promise<void> => {
 
 const finishMicrophoneTurn = async (): Promise<void> => {
   if (!recording) return;
+  if (bufferedMicrophone) {
+    const capture = bufferedMicrophone;
+    bufferedMicrophone = null;
+    stopMicrophoneCapture();
+    const pcm = new Uint8Array(capture.chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of capture.chunks) {
+      pcm.set(chunk, offset);
+      offset += chunk.length;
+    }
+    capture.complete(pcm.length ? Array.from(pcm) : null);
+    return;
+  }
   const requestSequence = micRequestSequence;
   const sessionSequence = micSessionSequence;
   const samplesSent = micSamplesSent;
@@ -2943,6 +2966,32 @@ const finishMicrophoneTurn = async (): Promise<void> => {
         && locallyFencedSessionSequence !== evidenceSessionSequence) {
       setStatus(terminalStatus.text, terminalStatus.kind);
     }
+  }
+};
+
+export const captureOwnerPcm = async (complete: (pcm: number[] | null) => void): Promise<void> => {
+  if (microphoneStarting || recording || voiceRequestInFlight || textRequestInFlight
+      || sessionState.backend.session_state !== "active" || !localTextSession || localVoiceSession) {
+    throw new Error("MIC_CAPTURE_UNAVAILABLE");
+  }
+  microphoneStarting = true;
+  bufferedMicrophone = { chunks: [], complete };
+  updateControls();
+  try {
+    await startMicrophone();
+  } catch (error) {
+    stopMicrophoneCapture();
+    throw error;
+  } finally {
+    microphoneStarting = false;
+    updateControls();
+  }
+};
+
+export const finishOwnerPcm = (): void => {
+  if (bufferedMicrophone) {
+    if (recording) void finishMicrophoneTurn();
+    else stopMicrophoneCapture();
   }
 };
 
