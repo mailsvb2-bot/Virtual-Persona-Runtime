@@ -95,7 +95,7 @@ impl OwnerLabEngine {
         let user_input = self
             .memory_user_input(input)
             .map_err(|error| terminalize_failed_turn(turn, error))?;
-        let _memory_egress = self
+        let memory_egress = self
             .memory_provider_guard()
             .map_err(|error| terminalize_failed_turn(turn, error))?;
         let llm = self
@@ -124,7 +124,7 @@ impl OwnerLabEngine {
             reply,
             first_meaningful_response_millis,
             usage: llm_usage,
-            _memory_egress,
+            _memory_egress: memory_egress,
         })
     }
 

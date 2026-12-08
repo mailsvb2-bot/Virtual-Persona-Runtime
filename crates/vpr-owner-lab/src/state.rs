@@ -430,7 +430,7 @@ impl OwnerLabEngine {
             RealtimeSessionState::Created => return Err(LabError::InvalidState),
         }
         self.session_audience = None;
-        self.owner_dialogue = Default::default();
+        self.owner_dialogue = OwnerDialogue::default();
         if self.session_mode == SessionMode::Voice {
             self.voice_playback.clear();
         }

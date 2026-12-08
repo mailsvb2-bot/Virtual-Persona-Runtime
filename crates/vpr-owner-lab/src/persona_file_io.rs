@@ -116,8 +116,8 @@ fn guard_existing_protection(path: &Path) -> Result<(), String> {
         Ok(()) if prefix == crate::persona_linux_crypto::PREFIX.as_bytes() => {
             // Authenticate the previous envelope before replacing it. A
             // configured but incorrect key must not destroy existing history.
-            let mut raw = String::from_utf8(prefix)
-                .map_err(|_| "Persona store protection check failed")?;
+            let mut raw =
+                String::from_utf8(prefix).map_err(|_| "Persona store protection check failed")?;
             file.read_to_string(&mut raw)
                 .map_err(|_| "Persona store protection check failed")?;
             crate::persona_linux_crypto::open(&raw).map(|_| ())

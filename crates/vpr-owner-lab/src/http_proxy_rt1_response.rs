@@ -4,9 +4,7 @@ use std::net::TcpStream;
 use std::time::Instant;
 use vpr_runtime::TcpWriteRevocation;
 
-use super::{
-    ResponseFraming, parse_response_framing_with_limit, response_header_with_close,
-};
+use super::{ResponseFraming, parse_response_framing_with_limit, response_header_with_close};
 
 pub(crate) fn relay_revocable_response_body(
     upstream: &mut TcpStream,

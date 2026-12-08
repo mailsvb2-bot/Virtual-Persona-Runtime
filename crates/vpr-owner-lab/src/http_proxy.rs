@@ -18,13 +18,13 @@ pub(super) const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const UPSTREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const RT1_READ_POLL: Duration = Duration::from_millis(100);
 
+#[path = "http_proxy_h3.rs"]
+mod h3;
 #[cfg(test)]
 #[path = "http_proxy_request_tests.rs"]
 mod request_tests;
 #[path = "http_proxy_response.rs"]
 mod response;
-#[path = "http_proxy_h3.rs"]
-mod h3;
 #[cfg(test)]
 #[path = "http_proxy_rt1_response_tests.rs"]
 mod response_tests;
@@ -527,8 +527,9 @@ mod tests {
             .unwrap();
         let rt1 = Arc::new(Rt1HttpState::default());
         let worker_state = Arc::clone(&rt1);
-        let proxy_thread =
-            thread::spawn(move || proxy_connection(public_socket, upstream_address, &worker_state, None));
+        let proxy_thread = thread::spawn(move || {
+            proxy_connection(public_socket, upstream_address, &worker_state, None)
+        });
 
         browser
             .write_all(
