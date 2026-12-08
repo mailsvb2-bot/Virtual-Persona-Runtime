@@ -44,7 +44,7 @@ const renderEngineDetails = state => {
 };
 engineSelect.addEventListener("change", () => { if (lastState) renderEngineDetails(lastState); });
 const snapshot = async () => {
-  const response = await fetch("/api/status", { cache: "no-store" });
+  const response = await fetch("/api/status", { cache: "no-store", signal: AbortSignal.timeout(3000) });
   if (!response.ok) throw new Error("H3_STATUS_UNAVAILABLE");
   const state = await response.json();
   renderEngineDetails(state);
@@ -87,6 +87,10 @@ applyEngine.addEventListener("click", async () => {
       }
       const close = document.getElementById("close");
       if (close.disabled) throw new Error("Завершение предыдущей сессии недоступно.");
+      generation += 1;
+      stopCapture();
+      recorded = null;
+      clear();
       await endSession("close");
       await waitFor(s => s.session_state === "closed" && !s.avatar_open);
     }

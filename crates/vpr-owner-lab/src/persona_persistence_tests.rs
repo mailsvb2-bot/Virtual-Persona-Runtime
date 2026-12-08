@@ -279,3 +279,22 @@ fn explicit_file_store_round_trips_and_replaces_exact_history() {
     let _ = fs::remove_file(&path);
     let _ = fs::remove_file(path.with_extension("tmp"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn encrypted_persona_cannot_be_overwritten_without_key() {
+    if crate::persona_linux_crypto::configured() {
+        return;
+    }
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("vpr-persona-no-downgrade-{unique}"));
+    let protected = format!("{}opaque", crate::persona_linux_crypto::PREFIX);
+    fs::write(&path, &protected).unwrap();
+    let raw = serde_json::to_vec(&PersistedPersonaV2::new(sample())).unwrap();
+    assert!(persona_file_io::commit_raw(&path, &raw).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), protected);
+    fs::remove_file(path).unwrap();
+}

@@ -324,7 +324,10 @@ pub fn migrate_linux_persona_encryption() -> Result<(), String> {
     }
     let raw = std::fs::read_to_string(&path).map_err(|_| "Persona migration read failed")?;
     if raw.starts_with(crate::persona_linux_crypto::PREFIX) {
-        crate::persona_linux_crypto::open(&raw)?;
+        let plaintext = crate::persona_linux_crypto::open(&raw)?;
+        let decoded = decode_persisted(&plaintext)?;
+        ReviewedOwnerContext::from_durable_snapshot(&decoded.snapshot)
+            .map_err(|_| "Persona migration snapshot invalid")?;
         return Ok(());
     }
     let decoded = decode_persisted(&raw)?;

@@ -22,6 +22,8 @@ pub(crate) fn read_raw(path: &Path) -> Result<Option<String>, String> {
 
 pub(crate) fn commit_raw(path: &Path, raw: &[u8]) -> Result<(), String> {
     #[cfg(target_os = "linux")]
+    guard_existing_protection(path)?;
+    #[cfg(target_os = "linux")]
     let encrypted;
     #[cfg(target_os = "linux")]
     let raw = if crate::persona_linux_crypto::configured() {
@@ -95,4 +97,30 @@ pub(crate) fn commit_raw(path: &Path, raw: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&temp);
     }
     commit
+}
+
+#[cfg(target_os = "linux")]
+fn guard_existing_protection(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err("Persona store must be a regular file".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("Persona store metadata unavailable".into()),
+    }
+    if crate::persona_linux_crypto::configured() {
+        return Ok(());
+    }
+    let mut prefix = vec![0_u8; crate::persona_linux_crypto::PREFIX.len()];
+    let mut file = fs::File::open(path).map_err(|_| "Persona store unavailable")?;
+    match file.read_exact(&mut prefix) {
+        Ok(()) if prefix == crate::persona_linux_crypto::PREFIX.as_bytes() => {
+            Err("protected Persona key required; downgrade denied".into())
+        }
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(()),
+        Err(_) => Err("Persona store protection check failed".into()),
+    }
 }
