@@ -36,6 +36,8 @@ pub(super) fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         .transpose()?
         .unwrap_or(DEFAULT_PORT);
     let _persona_store_lease = vpr_owner_lab::acquire_persona_store_lease()?;
+    #[cfg(target_os = "linux")]
+    vpr_owner_lab::migrate_linux_persona_encryption()?;
     // Revoke any worker-owned media from the previous process before provider
     // assembly or listener startup can expose another visitor session.
     rt1_startup::recover_before_listener()?;
@@ -73,6 +75,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         session_revocation: ParkingMutex::new(None),
         backend_stop: ParkingMutex::new(None),
         active_session_sequence: AtomicU64::new(0),
+        h3_session_hold: ParkingMutex::new(None),
         greeting_session_sequence: AtomicU64::new(0),
         evidence: ParkingMutex::new(evidence_recorder),
         evidence_export: http_evidence::EvidenceExportTracker::default(),

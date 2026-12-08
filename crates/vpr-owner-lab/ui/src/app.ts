@@ -2222,7 +2222,7 @@ const connectLiveKitTransport = async (
   updateControls();
 };
 
-const connectAvatar = async (textOnly = false, voiceOnly = false): Promise<void> => {
+export const connectAvatar = async (textOnly = false, voiceOnly = false): Promise<void> => {
   if (!consent.checked) {
     setStatus("Нужно явное согласие", "error");
     return;
@@ -3348,7 +3348,7 @@ const resumeInterruptedAnswer = async (): Promise<void> => {
   }
 };
 
-const endSession = async (kind: "revoke" | "close"): Promise<void> => {
+export const endSession = async (kind: "revoke" | "close"): Promise<void> => {
   // A stale tab with no known canonical generation must not issue an
   // unscoped legacy revoke/close that could terminate another owner's turn.
   if (!sessionEndRequest().expected_session_sequence) {

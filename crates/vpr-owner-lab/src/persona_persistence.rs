@@ -303,6 +303,42 @@ fn explicit_store_path() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Encrypt an existing validated Linux Persona in place before runtime recovery.
+/// # Errors
+/// Denies invalid data, missing key, unsafe paths or failed atomic replacement.
+#[cfg(target_os = "linux")]
+pub fn migrate_linux_persona_encryption() -> Result<(), String> {
+    if !crate::persona_linux_crypto::configured() {
+        return Ok(());
+    }
+    crate::persona_store_lease::require_live_runtime_owner()?;
+    let path = explicit_store_path().ok_or("Persona encryption requires explicit store path")?;
+    let _transaction = persona_transaction::begin_for_path(&path)?;
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("Persona migration metadata unavailable".into()),
+    };
+    if !metadata.is_file() {
+        return Err("Persona migration requires a regular file".into());
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|_| "Persona migration read failed")?;
+    if raw.starts_with(crate::persona_linux_crypto::PREFIX) {
+        crate::persona_linux_crypto::open(&raw)?;
+        return Ok(());
+    }
+    let decoded = decode_persisted(&raw)?;
+    ReviewedOwnerContext::from_durable_snapshot(&decoded.snapshot)
+        .map_err(|_| "Persona migration snapshot invalid")?;
+    let bytes = if decoded.migrated_legacy {
+        serde_json::to_vec_pretty(&PersistedPersonaV2::new(decoded.snapshot))
+            .map_err(|_| "Persona migration serialization failed")?
+    } else {
+        raw.into_bytes()
+    };
+    persona_file_io::commit_raw(&path, &bytes)
+}
+
 fn load_file(path: &Path) -> Result<Option<DurableReviewedOwnerContextSnapshot>, String> {
     // A legacy migration is a read-modify-commit and must not race a
     // workspace publication from another process.

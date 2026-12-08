@@ -93,16 +93,14 @@ pub(super) fn status(engine: &OwnerLabEngine) -> serde_json::Value {
     })
 }
 
-// A leftover durable GPU hold is an unresolved STOP.
-pub(super) fn gpu_stop_confirmed() -> bool {
-    let Ok(raw) = std::env::var("VPR_H3_OWNER_PREVIEW") else {
-        return true;
-    };
-    let Ok(config) = serde_json::from_str::<Binding>(&raw) else {
-        return false;
-    };
-    std::fs::symlink_metadata(config.job_journal_path)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+// Only a generation that actually admitted H3 may be blocked by its STOP.
+pub(super) fn gpu_stop_confirmed(state: &AppState, sequence: u64) -> bool {
+    let hold = state.h3_session_hold.lock();
+    hold.as_ref().is_none_or(|(generation, path)| {
+        *generation != sequence
+            || std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 fn new_job_id() -> Result<String, HttpResponse> {
@@ -222,6 +220,7 @@ pub(super) fn preview(
     let operation = job_id.replace('-', "");
     let accounting = private_accounting(&config, &operation)?;
     let provider = provider(&config, job_id)?;
+    *state.h3_session_hold.lock() = Some((sequence, config.job_journal_path.clone()));
     let register = |handle: vpr_runtime::TurnInterruptHandle| {
         *state.active_voice_interrupt.lock() = Some(handle.clone());
         if state.voice_cancel_requested.load(Ordering::Acquire) {

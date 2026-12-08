@@ -1,4 +1,5 @@
 import { whenBootstrap } from "/bootstrap-context.js";
+import { connectAvatar, endSession } from "/app.js";
 
 const panel = document.getElementById("h3-clip-panel");
 const button = document.getElementById("h3-clip-generate");
@@ -86,12 +87,12 @@ applyEngine.addEventListener("click", async () => {
       }
       const close = document.getElementById("close");
       if (close.disabled) throw new Error("Завершение предыдущей сессии недоступно.");
-      close.click();
+      await endSession("close");
       await waitFor(s => s.session_state === "closed" && !s.avatar_open);
     }
     const start = document.getElementById(target === "h3" ? "connect-text" : "connect");
     if (start.disabled) throw new Error("Выбранный движок пока недоступен.");
-    start.click();
+    await connectAvatar(target === "h3");
     await waitFor(s => s.session_state === "active" && s.session_audience === "owner"
       && s.avatar_open === (target === "realtime"));
     recorded = null;

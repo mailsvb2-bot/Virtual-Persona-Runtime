@@ -82,6 +82,7 @@ struct AppState {
     session_revocation: ParkingMutex<Option<SessionRevocationHandle>>,
     backend_stop: ParkingMutex<Option<RealtimeAvatarStopHandle>>,
     active_session_sequence: AtomicU64,
+    h3_session_hold: ParkingMutex<Option<(u64, std::path::PathBuf)>>,
     greeting_session_sequence: AtomicU64,
     evidence: ParkingMutex<LabSessionEvidenceRecorder>,
     evidence_export: http_evidence::EvidenceExportTracker,

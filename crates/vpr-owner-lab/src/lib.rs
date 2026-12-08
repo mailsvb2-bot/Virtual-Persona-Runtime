@@ -7,6 +7,8 @@ mod persona_file_io;
 #[cfg(target_os = "linux")]
 mod persona_linux_crypto;
 mod persona_persistence;
+#[cfg(target_os = "linux")]
+pub use persona_persistence::migrate_linux_persona_encryption;
 mod persona_store_lease;
 mod persona_transaction;
 mod provider_credentials;
