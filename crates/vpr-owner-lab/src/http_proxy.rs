@@ -528,7 +528,7 @@ mod tests {
         let rt1 = Arc::new(Rt1HttpState::default());
         let worker_state = Arc::clone(&rt1);
         let proxy_thread = thread::spawn(move || {
-            proxy_connection(public_socket, upstream_address, &worker_state, None)
+            proxy_connection(public_socket, upstream_address, &worker_state, None);
         });
 
         browser
