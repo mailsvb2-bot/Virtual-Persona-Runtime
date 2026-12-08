@@ -5,7 +5,14 @@ const button = document.getElementById("h3-clip-generate");
 const status = document.getElementById("h3-clip-status");
 const video = document.getElementById("h3-clip-result");
 const cancel = document.getElementById("h3-clip-cancel");
+const mic = document.getElementById("h3-clip-mic");
+const engineSelect = document.getElementById("h3-clip-engine");
+let recorded = null;
+let capture = null;
 let activeSequence = null;
+const stopCapture = () => {
+  if (capture) capture();
+};
 let objectUrl = null;
 let generation = 0;
 const clear = () => {
@@ -31,11 +38,77 @@ try {
 for (const id of ["close", "revoke", "interrupt"]) {
   document.getElementById(id)?.addEventListener("click", () => {
     generation += 1;
+    stopCapture();
+    recorded = null;
     clear();
   });
 }
 document.getElementById("h3-clip-clear").addEventListener("click", clear);
-window.addEventListener("pagehide", clear);
+window.addEventListener("pagehide", () => { stopCapture(); recorded = null; clear(); });
+mic.addEventListener("click", async () => {
+  if (capture) { stopCapture(); return; }
+  if (button.disabled) return;
+  const epoch = generation;
+  let stream;
+  let context;
+  let timer;
+  const samples = [];
+  let count = 0;
+  let stopped = false;
+  const finish = () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    stream?.getTracks().forEach(track => track.stop());
+    if (context) void context.close();
+    capture = null;
+    mic.textContent = "Записать вопрос (до 10 секунд)";
+    button.disabled = false;
+    if (epoch !== generation || !count) return;
+    recorded = Array.from(new Uint8Array(count * 2));
+    let offset = 0;
+    for (const chunk of samples) {
+      for (const value of chunk) {
+        const sample = Math.round(Math.max(-1, Math.min(1, value)) * 32767);
+        recorded[offset++] = sample & 255;
+        recorded[offset++] = (sample >> 8) & 255;
+      }
+    }
+    document.getElementById("h3-clip-mode").value = "dialogue";
+    document.getElementById("h3-clip-prompt").value = "";
+    status.textContent = "Вопрос записан. Нажмите «Создать видео».";
+  };
+  capture = finish;
+  recorded = null;
+  button.disabled = true;
+  mic.textContent = "Завершить запись";
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}});
+    if (stopped || epoch !== generation) { stream.getTracks().forEach(track => track.stop()); finish(); return; }
+    context = new AudioContext({sampleRate: 16000});
+    if (context.sampleRate !== 16000) throw new Error("MIC_SAMPLE_RATE_UNSUPPORTED");
+    await context.audioWorklet.addModule("/mic-worklet.js");
+    if (stopped || epoch !== generation) { finish(); return; }
+    const source = context.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(context, "vpr-mic-capture");
+    const silent = context.createGain();
+    silent.gain.value = 0;
+    source.connect(node).connect(silent).connect(context.destination);
+    node.port.onmessage = event => {
+      if (stopped) return;
+      const chunk = new Float32Array(event.data).slice(0, 160000 - count);
+      samples.push(chunk);
+      count += chunk.length;
+      if (count >= 160000) finish();
+    };
+    await context.resume();
+    timer = setTimeout(finish, 10000);
+  } catch (error) {
+    finish();
+    status.textContent = error.message || "MIC_UNAVAILABLE";
+  }
+});
+document.getElementById("h3-clip-prompt").addEventListener("input", () => { recorded = null; });
 cancel.addEventListener("click", async () => {
   if (!activeSequence) return;
   generation += 1;
@@ -58,6 +131,7 @@ button.addEventListener("click", async () => {
   clear();
   const attempt = ++generation;
   button.disabled = true;
+  mic.disabled = true;
   try {
     const state = await snapshot();
     if (!state.h3_clip?.configured || state.session_state !== "active" || !state.session_sequence) {
@@ -78,11 +152,14 @@ button.addEventListener("click", async () => {
         "X-VPR-Session-Sequence": String(state.session_sequence)
       },
       body: JSON.stringify({
-        prompt: document.getElementById("h3-clip-prompt").value,
+        prompt: recorded ? "" : document.getElementById("h3-clip-prompt").value,
+        pcm: recorded,
+        engine: engineSelect.value,
         consent: true,
         dialogue
       })
     });
+    recorded = null;
     if (!response.ok) throw new Error((await response.json()).code || "H3_PREVIEW_FAILED");
     const clip = await response.blob();
     const current = await snapshot();
@@ -99,5 +176,6 @@ button.addEventListener("click", async () => {
     activeSequence = null;
     cancel.disabled = true;
     button.disabled = false;
+    mic.disabled = false;
   }
 });

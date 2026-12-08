@@ -25,10 +25,19 @@ struct Binding {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Preview {
+    #[serde(default)]
     prompt: String,
+    #[serde(default)]
+    pcm: Option<Vec<u8>>,
+    #[serde(default = "default_engine")]
+    engine: String,
     consent: bool,
     #[serde(default)]
     dialogue: bool,
+}
+
+fn default_engine() -> String {
+    "h3".to_owned()
 }
 
 fn binding(engine: &OwnerLabEngine) -> Option<Binding> {
@@ -43,6 +52,7 @@ pub(super) fn status(engine: &OwnerLabEngine) -> serde_json::Value {
         "configured": binding(engine).is_some(),
         "mode": "owner_preview",
         "typed_dialogue": binding(engine).is_some(),
+        "engines": if binding(engine).is_some() { vec!["h3"] } else { vec![] },
         "realtime": false,
         "provider_ready_verified": false,
     })
@@ -100,7 +110,20 @@ pub(super) fn preview(
 ) -> Result<HttpResponse, HttpResponse> {
     let sequence = http_evidence::require_active_voice_session(request, state)?;
     let body: Preview = parse_json(request)?;
-    if !body.consent || body.prompt.trim().is_empty() || body.prompt.chars().count() > 2_000 {
+    if !body.consent
+        || body.engine != "h3"
+        || body.prompt.chars().count() > 2_000
+        || match &body.pcm {
+            Some(pcm) => {
+                !body.dialogue
+                    || !body.prompt.is_empty()
+                    || pcm.is_empty()
+                    || pcm.len() > 960_000
+                    || pcm.len() % 2 != 0
+            }
+            None => body.prompt.trim().is_empty(),
+        }
+    {
         return Err(error_response(400, "H3_PREVIEW_INPUT_DENIED"));
     }
     if state
@@ -143,24 +166,31 @@ pub(super) fn preview(
             let _ = handle.interrupt();
         }
     };
-    let generated = if body.dialogue {
-        engine.native_clip_dialogue(
-            &provider,
-            (&config.persona_id, config.persona_version),
-            &body.prompt,
-            accounting.as_ref(),
-            register,
-        )
-    } else {
-        engine.native_clip_preview(
-            &provider,
-            &config.persona_id,
-            config.persona_version,
-            &body.prompt,
-            accounting.as_ref(),
-            register,
-        )
+    let identity = (config.persona_id.as_str(), config.persona_version);
+    let question = match body.pcm {
+        Some(pcm) => engine.native_clip_transcribe(identity, pcm, register),
+        None => Ok(body.prompt),
     };
+    let generated = question.and_then(|question| {
+        if body.dialogue {
+            engine.native_clip_dialogue(
+                &provider,
+                (&config.persona_id, config.persona_version),
+                &question,
+                accounting.as_ref(),
+                register,
+            )
+        } else {
+            engine.native_clip_preview(
+                &provider,
+                &config.persona_id,
+                config.persona_version,
+                &question,
+                accounting.as_ref(),
+                register,
+            )
+        }
+    });
     *state.active_voice_interrupt.lock() = None;
     let _revocation = state.session_revocation.lock();
     let current = http_evidence::require_voice_session_sequence(state, sequence);
