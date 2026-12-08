@@ -1,5 +1,6 @@
 import { whenBootstrap } from "/bootstrap-context.js";
-import { connectAvatar, endSession } from "/app.js";
+import { connectAvatar, endSession, encodeS16Le, ownerMicrophoneConstraints } from "/app.js";
+import { runtimeMediaDevices, createRuntimeAudioContext, createRuntimeAudioWorkletNode } from "/media-runtime.js";
 
 const panel = document.getElementById("h3-clip-panel");
 const button = document.getElementById("h3-clip-generate");
@@ -144,15 +145,14 @@ mic.addEventListener("click", async () => {
     mic.textContent = "Записать вопрос (до 10 секунд)";
     button.disabled = false;
     if (epoch !== generation || !count) return;
-    recorded = Array.from(new Uint8Array(count * 2));
+    const pcm = new Uint8Array(count * 2);
     let offset = 0;
     for (const chunk of samples) {
-      for (const value of chunk) {
-        const sample = Math.round(Math.max(-1, Math.min(1, value)) * 32767);
-        recorded[offset++] = sample & 255;
-        recorded[offset++] = (sample >> 8) & 255;
-      }
+      const bytes = new Uint8Array(encodeS16Le(chunk));
+      pcm.set(bytes, offset);
+      offset += bytes.length;
     }
+    recorded = Array.from(pcm);
     document.getElementById("h3-clip-mode").value = "dialogue";
     document.getElementById("h3-clip-prompt").value = "";
     status.textContent = "Вопрос записан. Нажмите «Создать видео».";
@@ -162,14 +162,14 @@ mic.addEventListener("click", async () => {
   button.disabled = true;
   mic.textContent = "Завершить запись";
   try {
-    stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}});
+    stream = await runtimeMediaDevices().getUserMedia(ownerMicrophoneConstraints());
     if (stopped || epoch !== generation) { stream.getTracks().forEach(track => track.stop()); finish(); return; }
-    context = new AudioContext({sampleRate: 16000});
+    context = createRuntimeAudioContext({sampleRate: 16000, latencyHint: "interactive"});
     if (context.sampleRate !== 16000) throw new Error("MIC_SAMPLE_RATE_UNSUPPORTED");
     await context.audioWorklet.addModule("/mic-worklet.js");
     if (stopped || epoch !== generation) { finish(); return; }
     const source = context.createMediaStreamSource(stream);
-    const node = new AudioWorkletNode(context, "vpr-mic-capture");
+    const node = createRuntimeAudioWorkletNode(context, "vpr-mic-capture");
     const silent = context.createGain();
     silent.gain.value = 0;
     source.connect(node).connect(silent).connect(context.destination);

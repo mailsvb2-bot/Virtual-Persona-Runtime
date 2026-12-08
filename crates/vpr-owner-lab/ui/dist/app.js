@@ -1928,7 +1928,7 @@ const stopMicrophoneCapture = () => {
     microphoneLevelText.textContent = "Сигнал появится во время записи.";
     updateControls();
 };
-const encodeS16Le = (input) => {
+export const encodeS16Le = (input) => {
     const buffer = new ArrayBuffer(input.length * 2);
     const view = new DataView(buffer);
     input.forEach((sample, index) => {
@@ -2119,6 +2119,19 @@ const switchRecordingMicrophone = async (selectedDeviceId) => {
             microphoneSelect.disabled = false;
     }
 };
+export const ownerMicrophoneConstraints = () => {
+    const selectedDeviceId = microphoneSelect.value.trim();
+    return {
+        audio: {
+            ...(selectedDeviceId ? { deviceId: { exact: selectedDeviceId } } : {}),
+            channelCount: 1,
+            sampleRate: 16_000,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+        },
+    };
+};
 const startMicrophone = async () => {
     const generation = microphoneSwitchGeneration;
     const assertCurrent = () => {
@@ -2131,16 +2144,7 @@ const startMicrophone = async () => {
     microphoneSelect.disabled = true;
     try {
         const selectedDeviceId = microphoneSelect.value.trim();
-        const stream = await mediaDevices.getUserMedia({
-            audio: {
-                ...(selectedDeviceId ? { deviceId: { exact: selectedDeviceId } } : {}),
-                channelCount: 1,
-                sampleRate: 16_000,
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-            },
-        });
+        const stream = await mediaDevices.getUserMedia(ownerMicrophoneConstraints());
         try {
             assertCurrent();
         }

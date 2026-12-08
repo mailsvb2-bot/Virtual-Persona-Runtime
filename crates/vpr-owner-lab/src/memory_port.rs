@@ -313,7 +313,7 @@ impl OwnerLabEngine {
                     })
                     .to_string();
                 }
-                Ok(None) => {} // Explicitly disabled durable retention.
+                Ok(None) => {}          // Explicitly disabled durable retention.
                 Err(_) => return input, // Never resurrect context after a store failure.
             }
         }
