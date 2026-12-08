@@ -235,25 +235,35 @@ impl OwnerLabEngine {
         };
         let identity = (id.to_owned(), version);
         if durable_dialogue_supported() {
-            if let Ok(now) = dialogue_now()
-                && dialogue_transaction((&identity.0, identity.1), |record| {
-                    if let Some(record) = record {
-                        record.prune(now);
-                        record.turns.push_back(DialogueExchange {
-                            created_at: now,
-                            question: input.chars().take(2000).collect(),
-                            reply: reply.chars().take(2000).collect(),
-                        });
-                        while record.turns.len() > 32 {
-                            record.turns.pop_front();
-                        }
+            let saved = dialogue_now().and_then(|now| {
+                dialogue_transaction((&identity.0, identity.1), |record| {
+                    let Some(record) = record else {
+                        return false;
+                    };
+                    record.prune(now);
+                    record.turns.push_back(DialogueExchange {
+                        created_at: now,
+                        question: input.chars().take(2000).collect(),
+                        reply: reply.chars().take(2000).collect(),
+                    });
+                    while record.turns.len() > 32 {
+                        record.turns.pop_front();
                     }
+                    true
                 })
-                .is_err()
-            {
-                eprintln!("VPR owner dialogue persistence unavailable");
+            });
+            match saved {
+                Ok(false) => {} // Persistence disabled: bounded volatile context only.
+                Ok(true) => {
+                    self.owner_dialogue = OwnerDialogue::default();
+                    return;
+                }
+                Err(_) => {
+                    self.owner_dialogue = OwnerDialogue::default();
+                    eprintln!("VPR owner dialogue persistence unavailable");
+                    return;
+                }
             }
-            return;
         }
         let history = &mut self.owner_dialogue;
         if history.identity.as_ref() != Some(&identity) {
@@ -273,32 +283,39 @@ impl OwnerLabEngine {
         if self.status().session_audience != Some(crate::state::LabSessionAudience::Owner) {
             return input;
         }
-        if durable_dialogue_supported()
-            && let Some(identity) = self.reviewed_persona_binding()
-            && let Ok(now) = dialogue_now()
-            && let Ok(Some(turns)) = dialogue_transaction(identity, |record| {
-                record.as_mut().map(|record| {
-                    record.prune(now);
-                    record
-                        .turns
-                        .iter()
-                        .rev()
-                        .take(4)
-                        .rev()
-                        .map(|entry| (&entry.question, &entry.reply))
-                        .map(|(question, reply)| (question.clone(), reply.clone()))
-                        .collect::<Vec<_>>()
-                })
-            })
-        {
-            return serde_json::json!({
-                "prior_generated_exchanges": turns,
-                "current_user_input": input,
-            })
-            .to_string();
-        }
         if durable_dialogue_supported() {
-            return input;
+            let Some(identity) = self.reviewed_persona_binding() else {
+                return input;
+            };
+            let saved = dialogue_now().and_then(|now| {
+                dialogue_transaction(identity, |record| {
+                    record.as_mut().map(|record| {
+                        record.prune(now);
+                        record
+                            .turns
+                            .iter()
+                            .rev()
+                            .take(4)
+                            .rev()
+                            .map(|entry| (entry.question.clone(), entry.reply.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                })
+            });
+            match saved {
+                Ok(Some(turns)) => {
+                    if turns.is_empty() {
+                        return input;
+                    }
+                    return serde_json::json!({
+                        "prior_generated_exchanges": turns,
+                        "current_user_input": input,
+                    })
+                    .to_string();
+                }
+                Ok(None) => {} // Explicitly disabled durable retention.
+                Err(_) => return input, // Never resurrect context after a store failure.
+            }
         }
         if !self
             .reviewed_persona_binding()
