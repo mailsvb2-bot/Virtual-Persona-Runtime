@@ -209,6 +209,32 @@ impl SessionBudget {
             .count()
     }
 
+    /// Count outstanding reservations by their current recovery gate.
+    /// The counts are derived from the canonical ledger, never cached.
+    /// # Errors
+    /// Denies invalid accounting.
+    pub fn pending_counts(&self) -> Result<(usize, usize, usize), BudgetDenial> {
+        self.remaining()?;
+        let mut unbound = 0;
+        let mut awaiting_stop = 0;
+        let mut awaiting_receipt = 0;
+        for entry in self.operations.values() {
+            if entry.confirmed.is_some() {
+                continue;
+            }
+            match &entry.context {
+                None => unbound += 1,
+                Some(context)
+                    if context.operation_kind == "avatar" && !entry.avatar_stop_confirmed =>
+                {
+                    awaiting_stop += 1;
+                }
+                Some(_) => awaiting_receipt += 1,
+            }
+        }
+        Ok((unbound, awaiting_stop, awaiting_receipt))
+    }
+
     /// Enumerate recoverable reservations without releasing any held funds.
     pub fn pending_contexts(&self) -> impl Iterator<Item = (&str, u64, &ReservationContext)> {
         self.operations.iter().filter_map(|(id, entry)| {
@@ -371,6 +397,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(budget.settlement_ready("video"), Ok(false));
+        assert_eq!(budget.pending_counts(), Ok((0, 1, 0)));
         assert_eq!(
             budget.settle("video", 20),
             Err(BudgetDenial::ConflictingReceipt)
@@ -381,6 +408,7 @@ mod tests {
         let raw = serde_json::to_string(&budget).unwrap();
         let mut restored: SessionBudget = serde_json::from_str(&raw).unwrap();
         assert_eq!(restored.settlement_ready("video"), Ok(true));
+        assert_eq!(restored.pending_counts(), Ok((0, 0, 1)));
         assert_eq!(restored.require_outstanding("video"), Ok(()));
         assert_eq!(
             restored.require_continuable("video"),
@@ -393,6 +421,7 @@ mod tests {
         restored.settle("video", 20).unwrap();
         restored.settle("video", 20).unwrap();
         assert_eq!(restored.usage(), Ok((20, 0)));
+        assert_eq!(restored.pending_counts(), Ok((0, 0, 0)));
         assert_eq!(restored.remaining(), Ok(80));
     }
 
