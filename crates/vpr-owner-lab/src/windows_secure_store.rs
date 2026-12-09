@@ -311,6 +311,56 @@ fn sha256_hex(bytes: &[u8]) -> String {
     value
 }
 
+fn receipt_store(operation: &str) -> Result<ChunkedCredentialStore, String> {
+    if operation.len() != 32 || !operation.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid financial operation identity".into());
+    }
+    Ok(ChunkedCredentialStore::for_owner(
+        "Virtual-Persona-Runtime-RT1-Receipts",
+        operation.to_owned(),
+    ))
+}
+
+/// Read operator-verified evidence from the current Windows user's native
+/// credential store. Missing and corrupt evidence remain distinct.
+/// # Errors
+/// Denies invalid identifiers, unavailable storage or invalid receipt size.
+pub fn load_rt1_receipt(operation: &str) -> Result<Option<String>, String> {
+    let store = receipt_store(operation)?;
+    let raw = store.load()?;
+    if raw.as_ref().is_some_and(|value| value.len() > 65_536) {
+        return Err("financial receipt exceeds size limit".into());
+    }
+    Ok(raw)
+}
+
+/// Import evidence independently verified by the trusted local operator.
+/// This is not a settlement or provider authenticity check.
+/// # Errors
+/// Denies malformed evidence, conflicting replacements or storage failures.
+pub fn import_rt1_receipt(operation: &str, raw: &str) -> Result<(), String> {
+    let store = receipt_store(operation)?;
+    if raw.is_empty() || raw.len() > 65_536 {
+        return Err("invalid financial receipt size".into());
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|_| "invalid financial receipt JSON")?;
+    if value
+        .get("operation_id")
+        .and_then(serde_json::Value::as_str)
+        != Some(operation)
+    {
+        return Err("financial receipt operation mismatch".into());
+    }
+    // Serialize operator imports with the existing canonical transaction.
+    let _transaction = crate::persona_transaction::begin()?;
+    match store.load()? {
+        Some(previous) if previous == raw => Ok(()),
+        Some(_) => Err("conflicting financial receipt already stored".into()),
+        None => store.save(raw),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

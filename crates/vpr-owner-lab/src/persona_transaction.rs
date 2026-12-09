@@ -43,9 +43,12 @@ fn begin_with_mutex(
     mutex: &'static Mutex<()>,
     path: Option<&Path>,
 ) -> Result<PersonaTransaction, String> {
-    let local = mutex.lock();
+    let deadline = Instant::now() + MAX_LOCK_WAIT;
+    let local = mutex
+        .try_lock_until(deadline)
+        .ok_or("Persona transaction lock unavailable")?;
     let file = match path {
-        Some(path) => Some(acquire_sibling_lock(path)?),
+        Some(path) => Some(acquire_sibling_lock(path, deadline)?),
         None => None, // Only unconfigured non-Windows labs are ephemeral.
     };
     Ok(PersonaTransaction {
@@ -54,7 +57,7 @@ fn begin_with_mutex(
     })
 }
 
-fn acquire_sibling_lock(path: &Path) -> Result<File, String> {
+fn acquire_sibling_lock(path: &Path, deadline: Instant) -> Result<File, String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -103,14 +106,19 @@ fn acquire_sibling_lock(path: &Path) -> Result<File, String> {
             return Err("Persona transaction lock changed during open".into());
         }
     }
-    let deadline = Instant::now() + MAX_LOCK_WAIT;
     loop {
+        if Instant::now() >= deadline {
+            return Err("Persona transaction lock unavailable".into());
+        }
         match fs2::FileExt::try_lock_exclusive(&file) {
             Ok(()) => return Ok(file),
             Err(error)
                 if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
             {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(
+                    Duration::from_millis(20)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
             }
             Err(_) => return Err("Persona transaction lock unavailable".into()),
         }
@@ -122,6 +130,17 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::process::Command;
+
+    #[test]
+    fn local_transaction_contention_is_bounded() {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let held = LOCK.lock();
+        let start = Instant::now();
+        assert!(begin_with_mutex(&LOCK, None).is_err());
+        assert!(start.elapsed() >= MAX_LOCK_WAIT);
+        drop(held);
+        assert!(begin_with_mutex(&LOCK, None).is_ok());
+    }
 
     #[test]
     fn child_transaction_lock_probe() {

@@ -50,18 +50,41 @@ impl ActiveSession {
     }
 }
 
+/// Persist remote identity before releasing any transport grants. A revoked
+/// or unpersistable allocation must use the existing compensation path.
+pub(super) fn accept_created_session(
+    port: &dyn RealtimeAvatarPort,
+    session: &vpr_integration::RealtimeAvatarSession,
+    permit: &crate::provider::ProviderExecutionPermit,
+) -> Result<(), ProviderExecutionError> {
+    if let Some(reservation) = &permit.reservation
+        && let Err(error) = reservation.bind_avatar_session(&session.provider_session_id)
+    {
+        compensate_cancelled_create(port, session, permit);
+        return Err(error.into());
+    }
+    if vpr_integration::CancellationProbe::is_cancelled(&permit.cancellation) {
+        compensate_cancelled_create(port, session, permit);
+        return Err(ProviderExecutionError::Denied(
+            RuntimeDenyReason::TurnCancelled,
+        ));
+    }
+    Ok(())
+}
+
 /// Compensate a late CREATE without inventing a final charge or releasing an
 /// unresolved hold. The original owner remains responsible for recovery.
-pub(super) fn compensate_cancelled_create(
+fn compensate_cancelled_create(
     port: &dyn RealtimeAvatarPort,
     session: &vpr_integration::RealtimeAvatarSession,
     permit: &crate::provider::ProviderExecutionPermit,
 ) {
     if port.close_session(session).is_err() {
+        eprintln!("VPR late avatar CREATE compensation: remote STOP unconfirmed");
         return;
     }
     if let Some(reservation) = &permit.reservation {
-        let _settlement = reservation
+        let settlement = reservation
             .confirm_avatar_stop()
             .map_err(ProviderExecutionError::from)
             .and_then(|()| {
@@ -69,5 +92,10 @@ pub(super) fn compensate_cancelled_create(
                     .map_err(ProviderExecutionError::from)
             })
             .and_then(|evidence| permit.settle(&evidence));
+        if settlement.is_err() {
+            eprintln!(
+                "VPR late avatar CREATE compensation: settlement unresolved; reserve retained"
+            );
+        }
     }
 }
