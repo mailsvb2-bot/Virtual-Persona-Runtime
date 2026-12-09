@@ -232,14 +232,14 @@ impl Rt1WorkspaceService {
                 && context.operation_kind == "avatar"
                 && context.provider == "rt1-operation-worker"
             {
-                match self.recover_verified_worker_stop(&owner, &operation, after_restart) {
-                    Ok(confirmed) => confirmed,
-                    Err(_) => {
-                        eprintln!("RT1 budget STOP recovery failed; reserve retained");
-                        report.unresolved += 1;
-                        continue;
-                    }
-                }
+                let Ok(confirmed) =
+                    self.recover_verified_worker_stop(&owner, &operation, after_restart)
+                else {
+                    eprintln!("RT1 budget STOP recovery failed; reserve retained");
+                    report.unresolved += 1;
+                    continue;
+                };
+                confirmed
             } else {
                 ready
             };
@@ -247,12 +247,11 @@ impl Rt1WorkspaceService {
                 && let Some(amount) = verify(&owner, &operation, maximum, &context)
                 && amount <= maximum
             {
-                match self.settle_provider_charge(&owner, &operation, amount) {
-                    Ok(()) => report.settled += 1,
-                    Err(_) => {
-                        eprintln!("RT1 budget settlement failed; reserve retained");
-                        report.unresolved += 1;
-                    }
+                if self.settle_provider_charge(&owner, &operation, amount).is_ok() {
+                    report.settled += 1;
+                } else {
+                    eprintln!("RT1 budget settlement failed; reserve retained");
+                    report.unresolved += 1;
                 }
             } else {
                 report.unresolved += 1;
