@@ -1,7 +1,8 @@
 use super::{
     Rt1WorkspaceService, VerifiedProviderPricing, VerifiedProviderQuote, VerifiedProviderScope,
-    VisitorPermit, commit_current_record, persona_transaction, published_visitor_workspace,
-    require_representation_rights_for_use, required_persona, reserve_for_use, server_now_millis,
+    VisitorPermit, bind_verified_provider_context, commit_current_record, persona_transaction,
+    published_visitor_workspace, require_representation_rights_for_use, required_persona,
+    reserve_for_use, server_now_millis,
 };
 use vpr_policy::representation_rights::RightsUse;
 
@@ -90,25 +91,8 @@ impl AccountingAuthority {
             .as_mut()
             .ok_or("owner workspace required")?;
         reserve_for_use(workspace, &persona_id, now, scope, usage)?;
-        let (kind, provider, contract) = context.ok_or("RT1_PROVIDER_CONTEXT_REQUIRED")?;
-        workspace
-            .session_budget
-            .as_mut()
-            .ok_or("RT1_BUDGET_REQUIRED")?
-            .bind_context(
-                scope.operation,
-                vpr_policy::session_budget::ReservationContext {
-                    operation_kind: kind.to_owned(),
-                    provider: provider.provider.clone(),
-                    model: provider.model.clone(),
-                    representation: provider.representation.clone(),
-                    persona_id,
-                    persona_version: version,
-                    currency: scope.currency,
-                    contract_evidence_ref: contract.to_owned(),
-                },
-            )
-            .map_err(|_| "RT1_BUDGET_CONTEXT_DENIED")?;
+        let context = context.ok_or("RT1_PROVIDER_CONTEXT_REQUIRED")?;
+        bind_verified_provider_context(workspace, &persona_id, version, scope, context)?;
         commit_current_record(&record)
     }
 }

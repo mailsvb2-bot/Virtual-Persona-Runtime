@@ -108,26 +108,9 @@ impl Rt1WorkspaceService {
                 .workspace
         };
         require_verified_provider_scope(workspace, &persona_id, now, scope)?;
-        if let Some((kind, provider, contract)) = context {
+        if let Some(context) = context {
             let scope = scope.ok_or("RT1_PROVIDER_CONTEXT_REQUIRED")?;
-            workspace
-                .session_budget
-                .as_mut()
-                .ok_or("RT1_BUDGET_REQUIRED")?
-                .bind_context(
-                    scope.operation,
-                    vpr_policy::session_budget::ReservationContext {
-                        operation_kind: kind.to_owned(),
-                        provider: provider.provider.clone(),
-                        model: provider.model.clone(),
-                        representation: provider.representation.clone(),
-                        persona_id,
-                        persona_version: version,
-                        currency: scope.currency,
-                        contract_evidence_ref: contract.to_owned(),
-                    },
-                )
-                .map_err(|_| "RT1_BUDGET_CONTEXT_DENIED")?;
+            bind_verified_provider_context(workspace, &persona_id, version, scope, context)?;
         }
         // Local registration is reversible through Drop; no network I/O here.
         let lease = register()?;
@@ -392,6 +375,34 @@ fn require_representation_rights_for_use(
         }
     }
     Ok(())
+}
+
+fn bind_verified_provider_context(
+    workspace: &mut crate::rt1_workspace::OwnerWorkspaceRecord,
+    persona_id: &str,
+    version: u64,
+    scope: &VerifiedProviderScope<'_>,
+    context: (&str, &vpr_integration::ProviderDescriptor, &str),
+) -> Result<(), String> {
+    let (kind, provider, contract) = context;
+    workspace
+        .session_budget
+        .as_mut()
+        .ok_or("RT1_BUDGET_REQUIRED")?
+        .bind_context(
+            scope.operation,
+            vpr_policy::session_budget::ReservationContext {
+                operation_kind: kind.to_owned(),
+                provider: provider.provider.clone(),
+                model: provider.model.clone(),
+                representation: provider.representation.clone(),
+                persona_id: persona_id.to_owned(),
+                persona_version: version,
+                currency: scope.currency,
+                contract_evidence_ref: contract.to_owned(),
+            },
+        )
+        .map_err(|_| "RT1_BUDGET_CONTEXT_DENIED".into())
 }
 
 /// Trusted server-verified quote in the existing ledger denomination.
