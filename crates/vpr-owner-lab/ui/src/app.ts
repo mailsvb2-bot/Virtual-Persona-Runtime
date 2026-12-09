@@ -1933,6 +1933,7 @@ const closePeerTransport = (): void => {
   audioUnlockRequired = false;
   providerPlaybackInFlight = false;
   stopMicrophoneCapture();
+  window.dispatchEvent(new Event("vpr-owner-session-fenced"));
   stopRemoteEvidence();
   providerDataChannel?.close();
   providerDataChannel = null;
@@ -2993,6 +2994,15 @@ export const finishOwnerPcm = (): void => {
     if (recording) void finishMicrophoneTurn();
     else stopMicrophoneCapture();
   }
+};
+
+export const cancelOwnerPcm = (): void => {
+  if (bufferedMicrophone) stopMicrophoneCapture();
+};
+
+export const ownerPcmSessionSequence = (): number => {
+  return localTextSession && !localVoiceSession && sessionState.backend.session_state === "active"
+    && locallyFencedSessionSequence !== evidenceSessionSequence ? evidenceSessionSequence : 0;
 };
 
 const toggleVoice = async (): Promise<void> => {

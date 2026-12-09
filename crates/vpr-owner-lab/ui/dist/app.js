@@ -1530,6 +1530,7 @@ const closePeerTransport = () => {
     audioUnlockRequired = false;
     providerPlaybackInFlight = false;
     stopMicrophoneCapture();
+    window.dispatchEvent(new Event("vpr-owner-session-fenced"));
     stopRemoteEvidence();
     providerDataChannel?.close();
     providerDataChannel = null;
@@ -2511,6 +2512,14 @@ export const finishOwnerPcm = () => {
         else
             stopMicrophoneCapture();
     }
+};
+export const cancelOwnerPcm = () => {
+    if (bufferedMicrophone)
+        stopMicrophoneCapture();
+};
+export const ownerPcmSessionSequence = () => {
+    return localTextSession && !localVoiceSession && sessionState.backend.session_state === "active"
+        && locallyFencedSessionSequence !== evidenceSessionSequence ? evidenceSessionSequence : 0;
 };
 const toggleVoice = async () => {
     if (bufferedMicrophone || microphoneStarting)

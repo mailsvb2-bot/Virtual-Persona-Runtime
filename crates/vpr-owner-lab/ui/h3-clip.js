@@ -1,5 +1,5 @@
 import { whenBootstrap } from "/bootstrap-context.js";
-import { connectAvatar, endSession, captureOwnerPcm, finishOwnerPcm } from "/app.js";
+import { connectAvatar, endSession, captureOwnerPcm, finishOwnerPcm, cancelOwnerPcm, ownerPcmSessionSequence } from "/app.js";
 
 const panel = document.getElementById("h3-clip-panel");
 const button = document.getElementById("h3-clip-generate");
@@ -11,10 +11,16 @@ const engineSelect = document.getElementById("h3-clip-engine");
 const applyEngine = document.getElementById("h3-engine-apply");
 let switching = false;
 let recorded = null;
+let recordedSequence = 0;
+let generating = false;
 let capture = null;
 let activeSequence = null;
-const stopCapture = () => {
-  if (capture) finishOwnerPcm();
+const cancelCapture = () => {
+  if (capture) cancelOwnerPcm();
+};
+const discardRecording = () => {
+  recorded = null;
+  recordedSequence = 0;
 };
 let objectUrl = null;
 let generation = 0;
@@ -42,7 +48,13 @@ const renderEngineDetails = state => {
     ? "Видеосвязь через настроенного провайдера."
     : "Текст и голос → видеоответ, не видеозвонок.") + price;
 };
-engineSelect.addEventListener("change", () => { if (lastState) renderEngineDetails(lastState); });
+engineSelect.addEventListener("change", () => {
+  generation += 1;
+  cancelCapture();
+  discardRecording();
+  clear();
+  if (lastState) renderEngineDetails(lastState);
+});
 const snapshot = async () => {
   const response = await fetch("/api/status", { cache: "no-store", signal: AbortSignal.timeout(3000) });
   if (!response.ok) throw new Error("H3_STATUS_UNAVAILABLE");
@@ -66,7 +78,7 @@ const waitFor = async predicate => {
   throw new Error("Переход не подтверждён сервером. Новый движок не запускается.");
 };
 applyEngine.addEventListener("click", async () => {
-  if (switching || activeSequence || capture || button.disabled) return;
+  if (switching || generating || capture || button.disabled) return;
   switching = true;
   applyEngine.disabled = true;
   engineSelect.disabled = true;
@@ -81,15 +93,16 @@ applyEngine.addEventListener("click", async () => {
     }
     if (!document.getElementById("consent").checked) throw new Error("Подтвердите согласие на сессию.");
     if (!["none", "closed"].includes(current.session_state)) {
-      if (current.session_state === "active" && current.avatar_open === (target === "realtime")) {
+      if (current.session_state === "active" && current.avatar_open === (target === "realtime")
+          && (target === "realtime" || ownerPcmSessionSequence() === current.session_sequence)) {
         status.textContent = "Выбранный режим уже активен.";
         return;
       }
       const close = document.getElementById("close");
       if (close.disabled) throw new Error("Завершение предыдущей сессии недоступно.");
       generation += 1;
-      stopCapture();
-      recorded = null;
+      cancelCapture();
+      discardRecording();
       clear();
       await endSession("close");
       await waitFor(s => s.session_state === "closed" && !s.avatar_open);
@@ -99,7 +112,7 @@ applyEngine.addEventListener("click", async () => {
     await connectAvatar(target === "h3");
     await waitFor(s => s.session_state === "active" && s.session_audience === "owner"
       && s.avatar_open === (target === "realtime"));
-    recorded = null;
+    discardRecording();
     clear();
     status.textContent = target === "h3"
       ? "Локальный режим готов к запросу видеоответа."
@@ -114,30 +127,41 @@ applyEngine.addEventListener("click", async () => {
     mic.disabled = false;
   }
 });
-for (const id of ["close", "revoke", "interrupt"]) {
-  document.getElementById(id)?.addEventListener("click", () => {
-    generation += 1;
-    stopCapture();
-    recorded = null;
-    clear();
-  });
-}
-document.getElementById("h3-clip-clear").addEventListener("click", clear);
-window.addEventListener("pagehide", () => { stopCapture(); recorded = null; clear(); });
+const invalidate = () => {
+  generation += 1;
+  cancelCapture();
+  discardRecording();
+  clear();
+};
+window.addEventListener("vpr-owner-session-fenced", invalidate);
+document.getElementById("interrupt")?.addEventListener("click", invalidate);
+document.getElementById("h3-clip-clear").addEventListener("click", invalidate);
+window.addEventListener("pagehide", invalidate);
 mic.addEventListener("click", async () => {
-  if (capture) { stopCapture(); return; }
+  if (capture) { finishOwnerPcm(); return; }
   if (button.disabled || switching || engineSelect.value !== "h3") return;
+  const sequence = ownerPcmSessionSequence();
+  if (!sequence) {
+    status.textContent = "Сначала откройте локальную сессию владельца.";
+    return;
+  }
   const epoch = generation;
   capture = true;
-  recorded = null;
+  discardRecording();
+  engineSelect.disabled = true;
+  applyEngine.disabled = true;
   button.disabled = true;
   mic.textContent = "Завершить запись";
   const complete = pcm => {
+    if (!capture) return;
     capture = null;
+    engineSelect.disabled = switching || generating;
+    applyEngine.disabled = switching || generating;
     mic.textContent = "Записать вопрос (до 10 секунд)";
     button.disabled = false;
-    if (epoch !== generation || !pcm) return;
+    if (epoch !== generation || !pcm || ownerPcmSessionSequence() !== sequence) return;
     recorded = pcm;
+    recordedSequence = sequence;
     document.getElementById("h3-clip-mode").value = "dialogue";
     document.getElementById("h3-clip-prompt").value = "";
     status.textContent = "Вопрос записан. Нажмите «Создать видео».";
@@ -149,7 +173,7 @@ mic.addEventListener("click", async () => {
     status.textContent = error.message || "MIC_UNAVAILABLE";
   }
 });
-document.getElementById("h3-clip-prompt").addEventListener("input", () => { recorded = null; });
+document.getElementById("h3-clip-prompt").addEventListener("input", discardRecording);
 cancel.addEventListener("click", async () => {
   if (!activeSequence) return;
   generation += 1;
@@ -169,18 +193,27 @@ cancel.addEventListener("click", async () => {
   }
 });
 button.addEventListener("click", async () => {
-  if (switching || engineSelect.value !== "h3") return;
+  if (switching || generating || capture || engineSelect.value !== "h3") return;
   clear();
   const attempt = ++generation;
+  generating = true;
+  engineSelect.disabled = true;
+  applyEngine.disabled = true;
   button.disabled = true;
   mic.disabled = true;
   try {
     const state = await snapshot();
-    if (!state.h3_clip?.configured || state.session_state !== "active" || !state.session_sequence || state.avatar_open) {
+    if (attempt !== generation || !state.h3_clip?.configured || state.session_state !== "active"
+        || state.session_audience !== "owner" || !state.session_sequence || state.avatar_open
+        || ownerPcmSessionSequence() !== state.session_sequence) {
       throw new Error("Сначала откройте сессию владельца.");
     }
     if (!document.getElementById("h3-clip-consent").checked) {
       throw new Error("Подтвердите разрешение на использование референсов.");
+    }
+    if (recorded && recordedSequence !== state.session_sequence) {
+      discardRecording();
+      throw new Error("Запись относится к завершённой сессии.");
     }
     activeSequence = state.session_sequence;
     cancel.disabled = false;
@@ -201,11 +234,12 @@ button.addEventListener("click", async () => {
         dialogue
       })
     });
-    recorded = null;
+    discardRecording();
     if (!response.ok) throw new Error((await response.json()).code || "H3_PREVIEW_FAILED");
     const clip = await response.blob();
     const current = await snapshot();
-    if (attempt !== generation || current.session_state !== "active" || current.session_sequence !== state.session_sequence) {
+    if (attempt !== generation || current.session_state !== "active" || current.session_sequence !== state.session_sequence
+        || ownerPcmSessionSequence() !== state.session_sequence) {
       throw new Error("Сессия закрыта.");
     }
     objectUrl = URL.createObjectURL(clip);
@@ -216,6 +250,9 @@ button.addEventListener("click", async () => {
     status.textContent = error.message || "H3_PREVIEW_FAILED";
   } finally {
     activeSequence = null;
+    generating = false;
+    engineSelect.disabled = false;
+    applyEngine.disabled = false;
     cancel.disabled = true;
     button.disabled = false;
     mic.disabled = false;
