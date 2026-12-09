@@ -228,16 +228,32 @@ impl Rt1WorkspaceService {
             unresolved: unbound,
         };
         for (ready, owner, operation, maximum, context) in pending {
-            let ready = ready
-                || (context.operation_kind == "avatar"
-                    && context.provider == "rt1-operation-worker"
-                    && self.recover_verified_worker_stop(&owner, &operation, after_restart)?);
+            let ready = if !ready
+                && context.operation_kind == "avatar"
+                && context.provider == "rt1-operation-worker"
+            {
+                match self.recover_verified_worker_stop(&owner, &operation, after_restart) {
+                    Ok(confirmed) => confirmed,
+                    Err(_) => {
+                        eprintln!("RT1 budget STOP recovery failed; reserve retained");
+                        report.unresolved += 1;
+                        continue;
+                    }
+                }
+            } else {
+                ready
+            };
             if ready
                 && let Some(amount) = verify(&owner, &operation, maximum, &context)
                 && amount <= maximum
             {
-                self.settle_provider_charge(&owner, &operation, amount)?;
-                report.settled += 1;
+                match self.settle_provider_charge(&owner, &operation, amount) {
+                    Ok(()) => report.settled += 1,
+                    Err(_) => {
+                        eprintln!("RT1 budget settlement failed; reserve retained");
+                        report.unresolved += 1;
+                    }
+                }
             } else {
                 report.unresolved += 1;
             }
