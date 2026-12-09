@@ -50,9 +50,31 @@ impl ActiveSession {
     }
 }
 
+/// Persist remote identity before releasing any transport grants. A revoked
+/// or unpersistable allocation must use the existing compensation path.
+pub(super) fn accept_created_session(
+    port: &dyn RealtimeAvatarPort,
+    session: &vpr_integration::RealtimeAvatarSession,
+    permit: &crate::provider::ProviderExecutionPermit,
+) -> Result<(), ProviderExecutionError> {
+    if let Some(reservation) = &permit.reservation
+        && let Err(error) = reservation.bind_avatar_session(&session.provider_session_id)
+    {
+        compensate_cancelled_create(port, session, permit);
+        return Err(error.into());
+    }
+    if vpr_integration::CancellationProbe::is_cancelled(&permit.cancellation) {
+        compensate_cancelled_create(port, session, permit);
+        return Err(ProviderExecutionError::Denied(
+            RuntimeDenyReason::TurnCancelled,
+        ));
+    }
+    Ok(())
+}
+
 /// Compensate a late CREATE without inventing a final charge or releasing an
 /// unresolved hold. The original owner remains responsible for recovery.
-pub(super) fn compensate_cancelled_create(
+fn compensate_cancelled_create(
     port: &dyn RealtimeAvatarPort,
     session: &vpr_integration::RealtimeAvatarSession,
     permit: &crate::provider::ProviderExecutionPermit,
