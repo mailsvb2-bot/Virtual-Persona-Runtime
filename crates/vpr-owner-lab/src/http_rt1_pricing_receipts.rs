@@ -83,6 +83,7 @@ pub(super) fn charge_or_pending(
 }
 
 // An existing malformed, inaccessible or conflicting receipt is not pending.
+#[cfg(not(windows))]
 fn receipt_absent(operation: &str) -> bool {
     if operation.len() != 32 || !operation.bytes().all(|b| b.is_ascii_hexdigit()) {
         return false;
@@ -198,7 +199,28 @@ fn read_receipt(operation_id: &str) -> Result<Vec<u8>, RuntimeDenyReason> {
     Ok(raw)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn receipt_absent(operation: &str) -> bool {
+    // Do not silently ignore a configured legacy file inbox.
+    if std::env::var_os("VPR_RT1_RECONCILED_RECEIPT_DIR").is_some() {
+        return false;
+    }
+    matches!(vpr_owner_lab::load_rt1_receipt(operation), Ok(None))
+}
+
+#[cfg(windows)]
+fn read_receipt(operation_id: &str) -> Result<Vec<u8>, RuntimeDenyReason> {
+    let deny = RuntimeDenyReason::EgressDenied;
+    if std::env::var_os("VPR_RT1_RECONCILED_RECEIPT_DIR").is_some() {
+        return Err(deny);
+    }
+    vpr_owner_lab::load_rt1_receipt(operation_id)
+        .map_err(|_| deny)?
+        .map(String::into_bytes)
+        .ok_or(deny)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn read_receipt(_operation_id: &str) -> Result<Vec<u8>, RuntimeDenyReason> {
     // No insecure filesystem fallback on platforms without private-mode checks.
     Err(RuntimeDenyReason::EgressDenied)
