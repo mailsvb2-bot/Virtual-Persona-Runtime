@@ -43,6 +43,87 @@ impl Rt1WorkspaceService {
         super::commit_current_record(&record)
     }
 
+    pub(super) fn bind_avatar_budget_session(
+        &self,
+        owner_id: &str,
+        operation: &str,
+        session_id: &str,
+    ) -> Result<(), String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let mut record = super::required_persona()?;
+        let workspace = if record
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.owner_id == owner_id)
+        {
+            record
+                .workspace
+                .as_mut()
+                .ok_or("provider owner not found")?
+        } else {
+            &mut record
+                .additional_owner_personas
+                .get_mut(owner_id)
+                .ok_or("provider owner not found")?
+                .workspace
+        };
+        workspace
+            .session_budget
+            .as_mut()
+            .ok_or("RT1_BUDGET_REQUIRED")?
+            .bind_avatar_session(operation, session_id)
+            .map_err(|_| "RT1_AVATAR_SESSION_BIND_DENIED".to_owned())?;
+        super::commit_current_record(&record)
+    }
+
+    fn record_recovered_worker_stop(
+        &self,
+        owner_id: &str,
+        operation: &str,
+        session_id: &str,
+    ) -> Result<(), String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let mut record = super::required_persona()?;
+        let workspace = if record
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.owner_id == owner_id)
+        {
+            record
+                .workspace
+                .as_mut()
+                .ok_or("provider owner not found")?
+        } else {
+            &mut record
+                .additional_owner_personas
+                .get_mut(owner_id)
+                .ok_or("provider owner not found")?
+                .workspace
+        };
+        let budget = workspace
+            .session_budget
+            .as_mut()
+            .ok_or("RT1_BUDGET_REQUIRED")?;
+        if let Some(previous) = budget
+            .avatar_session_id(operation)
+            .map_err(|_| "RT1_AVATAR_SESSION_BIND_DENIED")?
+        {
+            if previous != session_id {
+                return Err("RT1_AVATAR_SESSION_BIND_DENIED".into());
+            }
+        } else {
+            budget
+                .bind_avatar_session(operation, session_id)
+                .map_err(|_| "RT1_AVATAR_SESSION_BIND_DENIED")?;
+        }
+        budget
+            .confirm_avatar_stop(operation)
+            .map_err(|_| "RT1_AVATAR_STOP_RECORD_DENIED")?;
+        super::commit_current_record(&record)
+    }
+
     pub(super) fn confirmed_budget_charge(
         &self,
         owner: &str,
@@ -104,6 +185,7 @@ impl Rt1WorkspaceService {
         owner: &str,
         operation: &str,
         after_restart: bool,
+        expected_session_id: Option<&str>,
     ) -> Result<bool, String> {
         use std::time::Duration;
         use vpr_provider_local_open_source::operation_client::RemoteOperationClient;
@@ -142,7 +224,14 @@ impl Rt1WorkspaceService {
         let Ok(status) = worker.status(operation) else {
             return Ok(false);
         };
-        if status.generation != 1 {
+        if status.generation != 1
+            || expected_session_id.is_some_and(|id| {
+                status
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|actual| actual != id)
+            })
+        {
             return Ok(false);
         }
         // Only startup, after all old visitor leases were invalidated, may
@@ -154,14 +243,18 @@ impl Rt1WorkspaceService {
         let Ok(receipt_id) = worker.cancel_confirmed(operation, 1) else {
             return Ok(false);
         };
-        if status
-            .session_id
-            .as_deref()
-            .is_none_or(|session_id| session_id != receipt_id)
+        // A CREATE may have allocated a sender after our status snapshot.
+        // The authenticated STOP receipt identifies the exact operation and
+        // generation even when the earlier snapshot had no session identity.
+        if expected_session_id.is_some_and(|id| id != receipt_id)
+            || status
+                .session_id
+                .as_deref()
+                .is_some_and(|id| id != receipt_id)
         {
             return Ok(false);
         }
-        self.confirm_avatar_budget_stop(owner, operation)?;
+        self.record_recovered_worker_stop(owner, operation, &receipt_id)?;
         Ok(true)
     }
 
@@ -213,6 +306,11 @@ impl Rt1WorkspaceService {
                     pending.extend(budget.pending_contexts().map(|(id, maximum, context)| {
                         (
                             budget.settlement_ready(id).unwrap_or(false),
+                            budget
+                                .avatar_session_id(id)
+                                .ok()
+                                .flatten()
+                                .map(str::to_owned),
                             workspace.owner_id.clone(),
                             id.to_owned(),
                             maximum,
@@ -227,17 +325,38 @@ impl Rt1WorkspaceService {
             settled: 0,
             unresolved: unbound,
         };
-        for (ready, owner, operation, maximum, context) in pending {
-            let ready = ready
-                || (context.operation_kind == "avatar"
-                    && context.provider == "rt1-operation-worker"
-                    && self.recover_verified_worker_stop(&owner, &operation, after_restart)?);
+        for (ready, session_id, owner, operation, maximum, context) in pending {
+            let ready = if !ready
+                && context.operation_kind == "avatar"
+                && context.provider == "rt1-operation-worker"
+            {
+                let Ok(confirmed) = self.recover_verified_worker_stop(
+                    &owner,
+                    &operation,
+                    after_restart,
+                    session_id.as_deref(),
+                ) else {
+                    eprintln!("RT1 budget STOP recovery failed; reserve retained");
+                    report.unresolved += 1;
+                    continue;
+                };
+                confirmed
+            } else {
+                ready
+            };
             if ready
                 && let Some(amount) = verify(&owner, &operation, maximum, &context)
                 && amount <= maximum
             {
-                self.settle_provider_charge(&owner, &operation, amount)?;
-                report.settled += 1;
+                if self
+                    .settle_provider_charge(&owner, &operation, amount)
+                    .is_ok()
+                {
+                    report.settled += 1;
+                } else {
+                    eprintln!("RT1 budget settlement failed; reserve retained");
+                    report.unresolved += 1;
+                }
             } else {
                 report.unresolved += 1;
             }

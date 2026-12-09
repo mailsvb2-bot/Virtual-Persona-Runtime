@@ -12,6 +12,8 @@ struct Reservation {
     context: Option<ReservationContext>,
     #[serde(default)]
     avatar_stop_confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    avatar_session_id: Option<String>,
 }
 
 /// Immutable correlation facts retained with the original reservation.
@@ -158,6 +160,7 @@ impl SessionBudget {
                 confirmed: None,
                 context: None,
                 avatar_stop_confirmed: false,
+                avatar_session_id: None,
             },
         );
         Ok(())
@@ -209,6 +212,32 @@ impl SessionBudget {
             .count()
     }
 
+    /// Count outstanding reservations by their current recovery gate.
+    /// The counts are derived from the canonical ledger, never cached.
+    /// # Errors
+    /// Denies invalid accounting.
+    pub fn pending_counts(&self) -> Result<(usize, usize, usize), BudgetDenial> {
+        self.remaining()?;
+        let mut unbound = 0;
+        let mut awaiting_stop = 0;
+        let mut awaiting_receipt = 0;
+        for entry in self.operations.values() {
+            if entry.confirmed.is_some() {
+                continue;
+            }
+            match &entry.context {
+                None => unbound += 1,
+                Some(context)
+                    if context.operation_kind == "avatar" && !entry.avatar_stop_confirmed =>
+                {
+                    awaiting_stop += 1;
+                }
+                Some(_) => awaiting_receipt += 1,
+            }
+        }
+        Ok((unbound, awaiting_stop, awaiting_receipt))
+    }
+
     /// Enumerate recoverable reservations without releasing any held funds.
     pub fn pending_contexts(&self) -> impl Iterator<Item = (&str, u64, &ReservationContext)> {
         self.operations.iter().filter_map(|(id, entry)| {
@@ -239,6 +268,22 @@ impl SessionBudget {
         Ok(())
     }
 
+    /// An outstanding financial hold does not authorize further media once
+    /// the provider has confirmed STOP. Settlement may still be pending.
+    /// # Errors
+    /// Denies unknown, settled or durably stopped operations.
+    pub fn require_continuable(&self, operation: &str) -> Result<(), BudgetDenial> {
+        self.require_outstanding(operation)?;
+        let entry = self
+            .operations
+            .get(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if entry.avatar_stop_confirmed {
+            return Err(BudgetDenial::InvalidOperation);
+        }
+        Ok(())
+    }
+
     /// Validate that pending billing is tied to durable recovery metadata.
     /// # Errors
     /// Denies missing reservations, invalid ledgers or absent correlation.
@@ -265,6 +310,52 @@ impl SessionBudget {
         self.operations
             .get(operation)
             .map(|entry| entry.confirmed)
+            .ok_or(BudgetDenial::UnknownReservation)
+    }
+
+    /// Persist the remote identity before releasing an avatar handle.
+    /// # Errors
+    /// Denies unknown, stopped or conflicting reservations.
+    pub fn bind_avatar_session(
+        &mut self,
+        operation: &str,
+        session_id: &str,
+    ) -> Result<(), BudgetDenial> {
+        self.require_continuable(operation)?;
+        if session_id.trim().is_empty()
+            || session_id.len() > 256
+            || session_id.chars().any(char::is_control)
+        {
+            return Err(BudgetDenial::InvalidOperation);
+        }
+        let entry = self
+            .operations
+            .get_mut(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if entry
+            .context
+            .as_ref()
+            .is_none_or(|context| context.operation_kind != "avatar")
+        {
+            return Err(BudgetDenial::InvalidOperation);
+        }
+        match &entry.avatar_session_id {
+            Some(previous) if previous != session_id => Err(BudgetDenial::ConflictingReceipt),
+            Some(_) => Ok(()),
+            None => {
+                entry.avatar_session_id = Some(session_id.to_owned());
+                Ok(())
+            }
+        }
+    }
+
+    /// Read the durable remote identity without exposing transport credentials.
+    /// # Errors
+    /// Denies unknown operations.
+    pub fn avatar_session_id(&self, operation: &str) -> Result<Option<&str>, BudgetDenial> {
+        self.operations
+            .get(operation)
+            .map(|entry| entry.avatar_session_id.as_deref())
             .ok_or(BudgetDenial::UnknownReservation)
     }
 
@@ -355,15 +446,29 @@ mod tests {
             )
             .unwrap();
         assert_eq!(budget.settlement_ready("video"), Ok(false));
+        assert_eq!(budget.pending_counts(), Ok((0, 1, 0)));
         assert_eq!(
             budget.settle("video", 20),
             Err(BudgetDenial::ConflictingReceipt)
         );
         assert_eq!(budget.usage(), Ok((0, 80)));
+        assert_eq!(budget.require_continuable("video"), Ok(()));
+        budget.bind_avatar_session("video", "sender-a").unwrap();
+        assert_eq!(
+            budget.bind_avatar_session("video", "sender-b"),
+            Err(BudgetDenial::ConflictingReceipt)
+        );
         budget.confirm_avatar_stop("video").unwrap();
         let raw = serde_json::to_string(&budget).unwrap();
         let mut restored: SessionBudget = serde_json::from_str(&raw).unwrap();
         assert_eq!(restored.settlement_ready("video"), Ok(true));
+        assert_eq!(restored.avatar_session_id("video"), Ok(Some("sender-a")));
+        assert_eq!(restored.pending_counts(), Ok((0, 0, 1)));
+        assert_eq!(restored.require_outstanding("video"), Ok(()));
+        assert_eq!(
+            restored.require_continuable("video"),
+            Err(BudgetDenial::InvalidOperation)
+        );
         assert_eq!(
             restored.settle("video", 81),
             Err(BudgetDenial::AboveReservation)
@@ -371,6 +476,7 @@ mod tests {
         restored.settle("video", 20).unwrap();
         restored.settle("video", 20).unwrap();
         assert_eq!(restored.usage(), Ok((20, 0)));
+        assert_eq!(restored.pending_counts(), Ok((0, 0, 0)));
         assert_eq!(restored.remaining(), Ok(80));
     }
 

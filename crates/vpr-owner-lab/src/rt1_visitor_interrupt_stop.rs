@@ -1,9 +1,18 @@
 //! Retryable, deduplicated RT1 provider STOP dispatch for a revoked visitor.
 //! The owner authority fence runs synchronously before entering this helper.
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::LiveVisitorInterrupt;
+
+// Release the existing STOP lease even if the worker unwinds or cannot start.
+struct StopLease(Arc<AtomicBool>);
+
+impl Drop for StopLease {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 /// Dispatch a bounded best-effort STOP without consuming the canonical handle.
 /// The explicit close path still requires independently confirmed provider STOP.
@@ -15,15 +24,21 @@ pub(super) fn dispatch(interrupt: &LiveVisitorInterrupt) {
     }
     let stop = interrupt.backend_stop.lock().clone();
     if let Some(stop) = stop {
-        let in_flight = Arc::clone(&interrupt.stop_in_flight);
+        let lease = StopLease(Arc::clone(&interrupt.stop_in_flight));
         let confirmed = Arc::clone(&interrupt.stop_confirmed);
-        std::thread::spawn(move || {
-            match stop.stop() {
-                Ok(()) => confirmed.store(true, Ordering::Release),
-                Err(error) => eprintln!("RT1 best-effort backend STOP failed: {error:?}"),
-            }
-            in_flight.store(false, Ordering::Release);
-        });
+        if std::thread::Builder::new()
+            .name("vpr-rt1-backend-stop".into())
+            .spawn(move || {
+                let _lease = lease;
+                match stop.stop() {
+                    Ok(()) => confirmed.store(true, Ordering::Release),
+                    Err(error) => eprintln!("RT1 best-effort backend STOP failed: {error:?}"),
+                }
+            })
+            .is_err()
+        {
+            eprintln!("RT1 backend STOP worker unavailable; STOP remains unconfirmed");
+        }
     } else {
         // A CREATE may still be pending. Missing handle must not poison retries.
         interrupt.stop_in_flight.store(false, Ordering::Release);
@@ -65,6 +80,15 @@ fn release_interruption_stop(interrupt: &LiveVisitorInterrupt) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_lease_releases_on_drop_without_confirming_stop() {
+        let interrupt = LiveVisitorInterrupt::default();
+        interrupt.stop_in_flight.store(true, Ordering::Release);
+        drop(StopLease(Arc::clone(&interrupt.stop_in_flight)));
+        assert!(!interrupt.stop_in_flight.load(Ordering::Acquire));
+        assert!(!interrupt.stop_confirmed.load(Ordering::Acquire));
+    }
 
     #[test]
     fn owner_revoke_during_interruption_replays_stop_after_shared_fence_release() {

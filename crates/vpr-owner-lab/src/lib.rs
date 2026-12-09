@@ -22,6 +22,8 @@ mod voice_diagnostic;
 mod voice_profile;
 #[cfg(windows)]
 mod windows_secure_store;
+#[cfg(windows)]
+pub use windows_secure_store::{import_rt1_receipt, load_rt1_receipt};
 
 pub use evidence::{
     LabAvSyncDiagnosticInput, LabAvSyncEvidenceInput, LabAvSyncReference, LabAvSyncTrackIssue,

@@ -107,7 +107,10 @@
         " · Остаток бюджета (учётные единицы): " +
         (ownerSnapshot.budget_remaining_minor_units ?? "не настроен") +
         " · Подтверждённые расходы: " + (ownerSnapshot.budget_confirmed_minor_units ?? "—") +
-        " · Резерв: " + (ownerSnapshot.budget_reserved_minor_units ?? "—")
+        " · Резерв: " + (ownerSnapshot.budget_reserved_minor_units ?? "—") +
+        " · Ожидают STOP: " + (ownerSnapshot.budget_pending_stop ?? "—") +
+        " · Ожидают расчёта: " + (ownerSnapshot.budget_pending_receipt ?? "—") +
+        " · Без корреляции: " + (ownerSnapshot.budget_pending_unbound ?? "—")
       : "";
     const publicationLabel = {
       private: "закрыта", published: "опубликована",
