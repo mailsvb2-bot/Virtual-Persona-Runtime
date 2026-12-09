@@ -247,7 +247,10 @@ impl Rt1WorkspaceService {
                 && let Some(amount) = verify(&owner, &operation, maximum, &context)
                 && amount <= maximum
             {
-                if self.settle_provider_charge(&owner, &operation, amount).is_ok() {
+                if self
+                    .settle_provider_charge(&owner, &operation, amount)
+                    .is_ok()
+                {
                     report.settled += 1;
                 } else {
                     eprintln!("RT1 budget settlement failed; reserve retained");

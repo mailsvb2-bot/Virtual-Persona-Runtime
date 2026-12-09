@@ -58,10 +58,11 @@ pub(super) fn compensate_cancelled_create(
     permit: &crate::provider::ProviderExecutionPermit,
 ) {
     if port.close_session(session).is_err() {
+        eprintln!("VPR late avatar CREATE compensation: remote STOP unconfirmed");
         return;
     }
     if let Some(reservation) = &permit.reservation {
-        let _settlement = reservation
+        let settlement = reservation
             .confirm_avatar_stop()
             .map_err(ProviderExecutionError::from)
             .and_then(|()| {
@@ -69,5 +70,8 @@ pub(super) fn compensate_cancelled_create(
                     .map_err(ProviderExecutionError::from)
             })
             .and_then(|evidence| permit.settle(&evidence));
+        if settlement.is_err() {
+            eprintln!("VPR late avatar CREATE compensation: settlement unresolved; reserve retained");
+        }
     }
 }

@@ -116,7 +116,8 @@ fn acquire_sibling_lock(path: &Path, deadline: Instant) -> Result<File, String> 
                 if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
             {
                 std::thread::sleep(
-                    Duration::from_millis(20).min(deadline.saturating_duration_since(Instant::now())),
+                    Duration::from_millis(20)
+                        .min(deadline.saturating_duration_since(Instant::now())),
                 );
             }
             Err(_) => return Err("Persona transaction lock unavailable".into()),
