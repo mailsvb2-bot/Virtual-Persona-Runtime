@@ -12,6 +12,8 @@ struct Reservation {
     context: Option<ReservationContext>,
     #[serde(default)]
     avatar_stop_confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    avatar_session_id: Option<String>,
 }
 
 /// Immutable correlation facts retained with the original reservation.
@@ -158,6 +160,7 @@ impl SessionBudget {
                 confirmed: None,
                 context: None,
                 avatar_stop_confirmed: false,
+                avatar_session_id: None,
             },
         );
         Ok(())
@@ -310,6 +313,52 @@ impl SessionBudget {
             .ok_or(BudgetDenial::UnknownReservation)
     }
 
+    /// Persist the remote identity before releasing an avatar handle.
+    /// # Errors
+    /// Denies unknown, stopped or conflicting reservations.
+    pub fn bind_avatar_session(
+        &mut self,
+        operation: &str,
+        session_id: &str,
+    ) -> Result<(), BudgetDenial> {
+        self.require_continuable(operation)?;
+        if session_id.trim().is_empty()
+            || session_id.len() > 256
+            || session_id.chars().any(char::is_control)
+        {
+            return Err(BudgetDenial::InvalidOperation);
+        }
+        let entry = self
+            .operations
+            .get_mut(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if entry
+            .context
+            .as_ref()
+            .is_none_or(|context| context.operation_kind != "avatar")
+        {
+            return Err(BudgetDenial::InvalidOperation);
+        }
+        match &entry.avatar_session_id {
+            Some(previous) if previous != session_id => Err(BudgetDenial::ConflictingReceipt),
+            Some(_) => Ok(()),
+            None => {
+                entry.avatar_session_id = Some(session_id.to_owned());
+                Ok(())
+            }
+        }
+    }
+
+    /// Read the durable remote identity without exposing transport credentials.
+    /// # Errors
+    /// Denies unknown operations.
+    pub fn avatar_session_id(&self, operation: &str) -> Result<Option<&str>, BudgetDenial> {
+        self.operations
+            .get(operation)
+            .map(|entry| entry.avatar_session_id.as_deref())
+            .ok_or(BudgetDenial::UnknownReservation)
+    }
+
     /// Persist the exact avatar reservation's verified remote STOP before billing.
     /// No amount is inferred from media termination.
     /// # Errors
@@ -404,10 +453,16 @@ mod tests {
         );
         assert_eq!(budget.usage(), Ok((0, 80)));
         assert_eq!(budget.require_continuable("video"), Ok(()));
+        budget.bind_avatar_session("video", "sender-a").unwrap();
+        assert_eq!(
+            budget.bind_avatar_session("video", "sender-b"),
+            Err(BudgetDenial::ConflictingReceipt)
+        );
         budget.confirm_avatar_stop("video").unwrap();
         let raw = serde_json::to_string(&budget).unwrap();
         let mut restored: SessionBudget = serde_json::from_str(&raw).unwrap();
         assert_eq!(restored.settlement_ready("video"), Ok(true));
+        assert_eq!(restored.avatar_session_id("video"), Ok(Some("sender-a")));
         assert_eq!(restored.pending_counts(), Ok((0, 0, 1)));
         assert_eq!(restored.require_outstanding("video"), Ok(()));
         assert_eq!(

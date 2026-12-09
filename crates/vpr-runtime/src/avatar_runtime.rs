@@ -131,6 +131,12 @@ impl ActiveTurn {
         let provider_session = port
             .create_session(&permit.cancellation)
             .map_err(ProviderExecutionError::from)?;
+        if let Some(reservation) = &permit.reservation
+            && let Err(error) = reservation.bind_avatar_session(&provider_session.provider_session_id)
+        {
+            session_close::compensate_cancelled_create(port, &provider_session, &permit);
+            return Err(error.into());
+        }
         if vpr_integration::CancellationProbe::is_cancelled(&permit.cancellation) {
             session_close::compensate_cancelled_create(port, &provider_session, &permit);
             return Err(ProviderExecutionError::Denied(

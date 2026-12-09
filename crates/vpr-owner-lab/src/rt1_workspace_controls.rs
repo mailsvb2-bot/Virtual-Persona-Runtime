@@ -499,6 +499,15 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
             .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
     }
 
+    fn bind_avatar_session(&self, session_id: &str) -> Result<(), vpr_runtime::RuntimeDenyReason> {
+        if self.operation != vpr_runtime::ProviderOperation::Avatar {
+            return Err(vpr_runtime::RuntimeDenyReason::EgressDenied);
+        }
+        self.workspace
+            .bind_avatar_budget_session(&self.owner_id, &self.operation_id, session_id)
+            .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
+    }
+
     fn confirm_avatar_stop(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
         if self.operation != vpr_runtime::ProviderOperation::Avatar {
             return Err(vpr_runtime::RuntimeDenyReason::EgressDenied);
