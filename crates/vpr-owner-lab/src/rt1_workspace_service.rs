@@ -31,6 +31,9 @@ pub struct WorkspaceStatus {
     pub budget_remaining_minor_units: Option<u64>,
     pub budget_confirmed_minor_units: Option<u64>,
     pub budget_reserved_minor_units: Option<u64>,
+    pub budget_pending_unbound: Option<usize>,
+    pub budget_pending_stop: Option<usize>,
+    pub budget_pending_receipt: Option<usize>,
 }
 
 /// Server-authenticated owner and exact reviewed Persona for one visitor.

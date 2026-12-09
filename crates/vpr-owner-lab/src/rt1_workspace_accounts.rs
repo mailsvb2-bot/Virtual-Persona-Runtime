@@ -52,6 +52,10 @@ fn workspace_status(
         .session_budget
         .as_ref()
         .and_then(|budget| budget.usage().ok());
+    let pending = workspace
+        .session_budget
+        .as_ref()
+        .and_then(|budget| budget.pending_counts().ok());
     WorkspaceStatus {
         owner_id: workspace.owner_id.clone(),
         persona_id: persona_id.to_owned(),
@@ -64,6 +68,9 @@ fn workspace_status(
             .and_then(vpr_policy::session_budget::SessionBudget::currency),
         budget_confirmed_minor_units: usage.map(|(spent, _)| spent),
         budget_reserved_minor_units: usage.map(|(_, reserved)| reserved),
+        budget_pending_unbound: pending.map(|(unbound, _, _)| unbound),
+        budget_pending_stop: pending.map(|(_, stop, _)| stop),
+        budget_pending_receipt: pending.map(|(_, _, receipt)| receipt),
         budget_remaining_minor_units: workspace
             .session_budget
             .as_ref()

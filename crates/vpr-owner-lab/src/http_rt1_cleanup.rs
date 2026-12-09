@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::{AppState, Rt1HttpState, Rt1RemoteMediaRevocation};
 
 const MAX_TRACKED_REMOTE_OPERATIONS: usize = 64;
+const MAX_CONCURRENT_REMOTE_STOPS: usize = 4;
 
 impl Rt1HttpState {
     pub(super) fn register_remote(
@@ -49,37 +50,53 @@ impl Rt1HttpState {
                 conversation.revoke_undelivered_start();
             }
         }
-        for (id, remote) in pending {
-            if remote.is_stop_confirmed() || remote.revoke_confirmed().is_ok() {
-                // Confirmed STOP permits local accounting cleanup; unknown
-                // outcomes keep the existing retry handle and budget reserve.
-                let conversation = self.conversations.lock().get(&id).cloned();
-                if let Some(conversation) = conversation {
-                    let stop = conversation.close();
-                    if stop.is_ok() && conversation.remote_media_stop_confirmed() {
-                        // Publish the terminal receipt BEFORE removing the live
-                        // registration so a racing browser status/close can retry.
-                        self.remember_completed_stop(&id);
-                    }
-                    if super::finalize_registered_stop(
-                        &self.conversations,
-                        &id,
-                        &conversation,
-                        stop,
-                        conversation.has_remote_video_stop_receipt_path(),
-                    )
-                    .is_err()
+        // Bounded parallelism within the existing reconciler. Each operation
+        // retains its canonical STOP gate and no registry lock spans I/O.
+        for batch in pending.chunks(MAX_CONCURRENT_REMOTE_STOPS) {
+            std::thread::scope(|scope| {
+                for (id, remote) in batch {
+                    if std::thread::Builder::new()
+                        .spawn_scoped(scope, move || self.reconcile_one_remote_stop(id, remote))
+                        .is_err()
                     {
-                        continue;
+                        // Keep the entry for the next pass if a thread cannot start.
+                        eprintln!("RT1 remote STOP worker unavailable; retry retained");
                     }
                 }
-                let mut registry = self.remote_cleanup.lock();
-                if registry
-                    .get(&id)
-                    .is_some_and(|current| Arc::ptr_eq(current, &remote))
-                {
-                    registry.remove(&id);
+            });
+        }
+    }
+
+    fn reconcile_one_remote_stop(&self, id: &str, remote: &Arc<Rt1RemoteMediaRevocation>) {
+        if remote.is_stop_confirmed() || remote.revoke_confirmed().is_ok() {
+            // Confirmed STOP permits local accounting cleanup; unknown
+            // outcomes keep the existing retry handle and budget reserve.
+            let conversation = self.conversations.lock().get(id).cloned();
+            if let Some(conversation) = conversation {
+                let stop = conversation.close();
+                if stop.is_ok() && conversation.remote_media_stop_confirmed() {
+                    // Publish the terminal receipt BEFORE removing the live
+                    // registration so a racing browser status/close can retry.
+                    self.remember_completed_stop(id);
                 }
+                if super::finalize_registered_stop(
+                    &self.conversations,
+                    id,
+                    &conversation,
+                    stop,
+                    conversation.has_remote_video_stop_receipt_path(),
+                )
+                .is_err()
+                {
+                    return;
+                }
+            }
+            let mut registry = self.remote_cleanup.lock();
+            if registry
+                .get(id)
+                .is_some_and(|current| Arc::ptr_eq(current, remote))
+            {
+                registry.remove(id);
             }
         }
     }

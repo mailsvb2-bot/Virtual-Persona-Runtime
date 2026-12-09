@@ -43,9 +43,12 @@ fn begin_with_mutex(
     mutex: &'static Mutex<()>,
     path: Option<&Path>,
 ) -> Result<PersonaTransaction, String> {
-    let local = mutex.lock();
+    let deadline = Instant::now() + MAX_LOCK_WAIT;
+    let local = mutex
+        .try_lock_until(deadline)
+        .ok_or("Persona transaction lock unavailable")?;
     let file = match path {
-        Some(path) => Some(acquire_sibling_lock(path)?),
+        Some(path) => Some(acquire_sibling_lock(path, deadline)?),
         None => None, // Only unconfigured non-Windows labs are ephemeral.
     };
     Ok(PersonaTransaction {
@@ -54,7 +57,7 @@ fn begin_with_mutex(
     })
 }
 
-fn acquire_sibling_lock(path: &Path) -> Result<File, String> {
+fn acquire_sibling_lock(path: &Path, deadline: Instant) -> Result<File, String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -103,14 +106,19 @@ fn acquire_sibling_lock(path: &Path) -> Result<File, String> {
             return Err("Persona transaction lock changed during open".into());
         }
     }
-    let deadline = Instant::now() + MAX_LOCK_WAIT;
     loop {
+        if Instant::now() >= deadline {
+            return Err("Persona transaction lock unavailable".into());
+        }
         match fs2::FileExt::try_lock_exclusive(&file) {
             Ok(()) => return Ok(file),
             Err(error)
                 if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
             {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(
+                    Duration::from_millis(20)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
             }
             Err(_) => return Err("Persona transaction lock unavailable".into()),
         }
@@ -124,6 +132,17 @@ mod tests {
     use std::process::Command;
 
     #[test]
+    fn local_transaction_contention_is_bounded() {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let held = LOCK.lock();
+        let start = Instant::now();
+        assert!(begin_with_mutex(&LOCK, None).is_err());
+        assert!(start.elapsed() >= MAX_LOCK_WAIT);
+        drop(held);
+        assert!(begin_with_mutex(&LOCK, None).is_ok());
+    }
+
+    #[test]
     fn child_transaction_lock_probe() {
         let Some(path) = std::env::var_os("VPR_TEST_CHILD_PERSONA_LOCK") else {
             return;
@@ -135,6 +154,7 @@ mod tests {
 
     #[test]
     fn competing_process_cannot_enter_uncommitted_persona_transaction() {
+        static PROBE_LOCK: Mutex<()> = Mutex::new(());
         let path = std::env::temp_dir().join(format!(
             "vpr-multiprocess-{}-{}.json",
             std::process::id(),
@@ -143,7 +163,9 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let held = begin_for_path(&path).unwrap();
+        // This probe tests the OS lock, not the process-global mutex. Holding
+        // that mutex across a child process would starve unrelated parallel tests.
+        let held = begin_with_mutex(&PROBE_LOCK, Some(&path)).unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
             .arg("persona_transaction::tests::child_transaction_lock_probe")

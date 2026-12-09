@@ -144,7 +144,9 @@ class Rt1TextEgressFenceTests(unittest.TestCase):
         self.assertNotIn("remote.revoke_confirmed()", revoke)
         self.assertIn("remote.is_revoked()", cleanup)
         self.assertIn("remote.revoke_confirmed()", cleanup)
-        self.assertIn("registry.remove(&id)", cleanup)
+        self.assertIn("registry.remove(id)", cleanup)
+        self.assertIn("Arc::ptr_eq(current, remote)", cleanup)
+        self.assertIn("pending.chunks(MAX_CONCURRENT_REMOTE_STOPS)", cleanup)
 
     def test_lost_answer_and_ice_http_ack_revokes_registered_sender(self):
         http = (OWNER / "http_rt1.rs").read_text(encoding="utf-8")
@@ -203,7 +205,8 @@ class Rt1TextEgressFenceTests(unittest.TestCase):
         self.assertIn("let _transaction = persona_transaction::begin_workspace(self.transaction)?;", workspace)
         fence = (OWNER / "persona_transaction.rs").read_text(encoding="utf-8")
         self.assertIn("fs2::FileExt::try_lock_exclusive(&file)", fence)
-        self.assertIn("let local = mutex.lock();", fence)
+        self.assertIn(".try_lock_until(deadline)", fence)
+        self.assertIn("acquire_sibling_lock(path, deadline)", fence)
         self.assertIn("pub(crate) fn admit_visitor_provider_egress", workspace)
         entry = workspace.split("pub(crate) fn admit_visitor_provider_egress", 1)[1].split(
             "/// Invalidate all pre-crash", 1
