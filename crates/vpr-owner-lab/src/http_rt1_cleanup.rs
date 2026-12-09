@@ -55,7 +55,13 @@ impl Rt1HttpState {
         for batch in pending.chunks(MAX_CONCURRENT_REMOTE_STOPS) {
             std::thread::scope(|scope| {
                 for (id, remote) in batch {
-                    scope.spawn(move || self.reconcile_one_remote_stop(id, remote));
+                    if std::thread::Builder::new()
+                        .spawn_scoped(scope, move || self.reconcile_one_remote_stop(id, remote))
+                        .is_err()
+                    {
+                        // Keep the entry for the next pass if a thread cannot start.
+                        eprintln!("RT1 remote STOP worker unavailable; retry retained");
+                    }
                 }
             });
         }

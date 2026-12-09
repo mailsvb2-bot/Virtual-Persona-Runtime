@@ -144,7 +144,9 @@ class Rt1TextEgressFenceTests(unittest.TestCase):
         self.assertNotIn("remote.revoke_confirmed()", revoke)
         self.assertIn("remote.is_revoked()", cleanup)
         self.assertIn("remote.revoke_confirmed()", cleanup)
-        self.assertIn("registry.remove(&id)", cleanup)
+        self.assertIn("registry.remove(id)", cleanup)
+        self.assertIn("Arc::ptr_eq(current, remote)", cleanup)
+        self.assertIn("pending.chunks(MAX_CONCURRENT_REMOTE_STOPS)", cleanup)
 
     def test_lost_answer_and_ice_http_ack_revokes_registered_sender(self):
         http = (OWNER / "http_rt1.rs").read_text(encoding="utf-8")
