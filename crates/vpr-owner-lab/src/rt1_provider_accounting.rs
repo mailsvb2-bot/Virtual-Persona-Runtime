@@ -41,7 +41,12 @@ impl AccountingAuthority {
             Self::Visitor(permit) => {
                 let (workspace, id, version) = published_visitor_workspace(record, permit)?;
                 workspace.authorize_visitor(token, permit, id, version, now)?;
-                Ok((workspace, id.to_owned(), version, RightsUse::PublicInteraction))
+                Ok((
+                    workspace,
+                    id.to_owned(),
+                    version,
+                    RightsUse::PublicInteraction,
+                ))
             }
             Self::Private {
                 owner_id,
@@ -59,7 +64,12 @@ impl AccountingAuthority {
                 {
                     return Err("private owner authority denied".into());
                 }
-                Ok((workspace, persona_id.clone(), *version, RightsUse::PrivatePreview))
+                Ok((
+                    workspace,
+                    persona_id.clone(),
+                    *version,
+                    RightsUse::PrivatePreview,
+                ))
             }
         }
     }
