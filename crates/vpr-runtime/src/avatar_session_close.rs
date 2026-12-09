@@ -71,7 +71,9 @@ pub(super) fn compensate_cancelled_create(
             })
             .and_then(|evidence| permit.settle(&evidence));
         if settlement.is_err() {
-            eprintln!("VPR late avatar CREATE compensation: settlement unresolved; reserve retained");
+            eprintln!(
+                "VPR late avatar CREATE compensation: settlement unresolved; reserve retained"
+            );
         }
     }
 }

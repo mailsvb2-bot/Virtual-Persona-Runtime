@@ -239,6 +239,22 @@ impl SessionBudget {
         Ok(())
     }
 
+    /// An outstanding financial hold does not authorize further media once
+    /// the provider has confirmed STOP. Settlement may still be pending.
+    /// # Errors
+    /// Denies unknown, settled or durably stopped operations.
+    pub fn require_continuable(&self, operation: &str) -> Result<(), BudgetDenial> {
+        self.require_outstanding(operation)?;
+        let entry = self
+            .operations
+            .get(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if entry.avatar_stop_confirmed {
+            return Err(BudgetDenial::InvalidOperation);
+        }
+        Ok(())
+    }
+
     /// Validate that pending billing is tied to durable recovery metadata.
     /// # Errors
     /// Denies missing reservations, invalid ledgers or absent correlation.
@@ -360,10 +376,16 @@ mod tests {
             Err(BudgetDenial::ConflictingReceipt)
         );
         assert_eq!(budget.usage(), Ok((0, 80)));
+        assert_eq!(budget.require_continuable("video"), Ok(()));
         budget.confirm_avatar_stop("video").unwrap();
         let raw = serde_json::to_string(&budget).unwrap();
         let mut restored: SessionBudget = serde_json::from_str(&raw).unwrap();
         assert_eq!(restored.settlement_ready("video"), Ok(true));
+        assert_eq!(restored.require_outstanding("video"), Ok(()));
+        assert_eq!(
+            restored.require_continuable("video"),
+            Err(BudgetDenial::InvalidOperation)
+        );
         assert_eq!(
             restored.settle("video", 81),
             Err(BudgetDenial::AboveReservation)

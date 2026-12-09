@@ -572,7 +572,7 @@ impl OwnerProviderReservation {
             .session_budget
             .as_ref()
             .ok_or("RT1_BUDGET_REQUIRED")?
-            .require_outstanding(&self.operation_id)
+            .require_continuable(&self.operation_id)
             .map_err(|_| "RT1_BUDGET_RESERVATION_DENIED".into())
     }
 }
