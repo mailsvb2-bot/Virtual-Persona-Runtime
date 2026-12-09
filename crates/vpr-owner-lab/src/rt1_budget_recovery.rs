@@ -226,7 +226,10 @@ impl Rt1WorkspaceService {
         };
         if status.generation != 1
             || expected_session_id.is_some_and(|id| {
-                status.session_id.as_deref().is_some_and(|actual| actual != id)
+                status
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|actual| actual != id)
             })
         {
             return Ok(false);
