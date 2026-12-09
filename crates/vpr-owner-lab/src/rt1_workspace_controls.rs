@@ -82,32 +82,52 @@ impl Rt1WorkspaceService {
         context: Option<(&str, &vpr_integration::ProviderDescriptor, &str)>,
         register: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
+        self.admit_provider_for_authority(
+            bearer_token,
+            &AccountingAuthority::Visitor(permit.clone()),
+            scope,
+            context,
+            register,
+        )
+    }
+
+    fn admit_provider_for_authority<T>(
+        &self,
+        bearer_token: &str,
+        authority: &AccountingAuthority,
+        scope: Option<&VerifiedProviderScope<'_>>,
+        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str)>,
+        register: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
         crate::persona_store_lease::require_live_runtime_owner()?;
         let _transaction = persona_transaction::begin_workspace(self.transaction)?;
         let mut record = required_persona()?;
-        let (workspace, persona_id, version) = published_visitor_workspace(&record, permit)?;
         let now = server_now_millis()?;
-        workspace.authorize_visitor(bearer_token, permit, persona_id, version, now)?;
+        let (workspace, persona_id, version, usage) =
+            authority.authorize(&record, bearer_token, now)?;
         let controlled =
             workspace.session_budget.is_some() || !workspace.representation_rights.is_empty();
-        if !controlled && scope.is_none() {
+        let private = matches!(authority, AccountingAuthority::Private { .. });
+        if !private && !controlled && scope.is_none() {
             return register();
         }
-        let persona_id = persona_id.to_owned();
         let workspace = if record
             .workspace
             .as_ref()
-            .is_some_and(|w| w.owner_id == permit.owner_id())
+            .is_some_and(|w| w.owner_id == authority.owner_id())
         {
-            record.workspace.as_mut().ok_or("visitor owner not found")?
+            record.workspace.as_mut().ok_or("provider owner not found")?
         } else {
             &mut record
                 .additional_owner_personas
-                .get_mut(permit.owner_id())
-                .ok_or("visitor owner not found")?
+                .get_mut(authority.owner_id())
+                .ok_or("provider owner not found")?
                 .workspace
         };
-        require_verified_provider_scope(workspace, &persona_id, now, scope)?;
+        if private && context.is_none() {
+            return Err("RT1_PROVIDER_CONTEXT_REQUIRED".into());
+        }
+        require_verified_provider_scope(workspace, &persona_id, now, scope, usage)?;
         if let Some(context) = context {
             let scope = scope.ok_or("RT1_PROVIDER_CONTEXT_REQUIRED")?;
             bind_verified_provider_context(workspace, &persona_id, version, scope, context)?;
@@ -302,15 +322,10 @@ pub(super) fn require_verified_provider_scope(
     persona_id: &str,
     now: u64,
     scope: Option<&VerifiedProviderScope<'_>>,
+    usage: vpr_policy::representation_rights::RightsUse,
 ) -> Result<(), String> {
     let scope = scope.ok_or("RT1_PROVIDER_COST_AND_REPRESENTATION_UNVERIFIED")?;
-    reserve_for_use(
-        workspace,
-        persona_id,
-        now,
-        scope,
-        vpr_policy::representation_rights::RightsUse::PublicInteraction,
-    )
+    reserve_for_use(workspace, persona_id, now, scope, usage)
 }
 
 fn reserve_for_use(

@@ -1,8 +1,7 @@
 use super::{
     Rt1WorkspaceService, VerifiedProviderPricing, VerifiedProviderQuote, VerifiedProviderScope,
-    VisitorPermit, bind_verified_provider_context, commit_current_record, persona_transaction,
-    published_visitor_workspace, require_representation_rights_for_use, required_persona,
-    reserve_for_use, server_now_millis,
+    VisitorPermit, persona_transaction, published_visitor_workspace,
+    require_representation_rights_for_use, required_persona, server_now_millis,
 };
 use vpr_policy::representation_rights::RightsUse;
 
@@ -17,14 +16,14 @@ pub(super) enum AccountingAuthority {
 }
 
 impl AccountingAuthority {
-    fn owner_id(&self) -> &str {
+    pub(super) fn owner_id(&self) -> &str {
         match self {
             Self::Visitor(permit) => permit.owner_id(),
             Self::Private { owner_id, .. } => owner_id,
         }
     }
 
-    fn authorize<'a>(
+    pub(super) fn authorize<'a>(
         &self,
         record: &'a crate::persona_persistence::PersistedPersonaV2,
         token: &str,
@@ -33,6 +32,7 @@ impl AccountingAuthority {
         (
             &'a crate::rt1_workspace::OwnerWorkspaceRecord,
             String,
+            u64,
             RightsUse,
         ),
         String,
@@ -41,7 +41,7 @@ impl AccountingAuthority {
             Self::Visitor(permit) => {
                 let (workspace, id, version) = published_visitor_workspace(record, permit)?;
                 workspace.authorize_visitor(token, permit, id, version, now)?;
-                Ok((workspace, id.to_owned(), RightsUse::PublicInteraction))
+                Ok((workspace, id.to_owned(), version, RightsUse::PublicInteraction))
             }
             Self::Private {
                 owner_id,
@@ -59,7 +59,7 @@ impl AccountingAuthority {
                 {
                     return Err("private owner authority denied".into());
                 }
-                Ok((workspace, persona_id.clone(), RightsUse::PrivatePreview))
+                Ok((workspace, persona_id.clone(), *version, RightsUse::PrivatePreview))
             }
         }
     }
@@ -71,29 +71,7 @@ impl AccountingAuthority {
         scope: &VerifiedProviderScope<'_>,
         context: Option<(&str, &vpr_integration::ProviderDescriptor, &str)>,
     ) -> Result<(), String> {
-        if let Self::Visitor(permit) = self {
-            return service.admit_provider_with_context(
-                token,
-                permit,
-                Some(scope),
-                context,
-                || Ok(()),
-            );
-        }
-        crate::persona_store_lease::require_live_runtime_owner()?;
-        let _transaction = persona_transaction::begin_workspace(service.transaction)?;
-        let mut record = required_persona()?;
-        let now = server_now_millis()?;
-        let (_, persona_id, usage) = self.authorize(&record, token, now)?;
-        let version = record.snapshot.persona_version;
-        let workspace = record
-            .workspace
-            .as_mut()
-            .ok_or("owner workspace required")?;
-        reserve_for_use(workspace, &persona_id, now, scope, usage)?;
-        let context = context.ok_or("RT1_PROVIDER_CONTEXT_REQUIRED")?;
-        bind_verified_provider_context(workspace, &persona_id, version, scope, context)?;
-        commit_current_record(&record)
+        service.admit_provider_for_authority(token, self, Some(scope), context, || Ok(()))
     }
 }
 
@@ -283,7 +261,7 @@ impl OwnerProviderReservation {
         let _transaction = persona_transaction::begin_workspace(self.workspace.transaction)?;
         let record = required_persona()?;
         let now = server_now_millis()?;
-        let (workspace, persona_id, usage) =
+        let (workspace, persona_id, _, usage) =
             self.authority.authorize(&record, &self.bearer_token, now)?;
         let representations = self
             .quote
