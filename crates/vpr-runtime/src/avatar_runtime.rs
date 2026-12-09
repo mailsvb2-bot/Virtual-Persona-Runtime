@@ -131,12 +131,7 @@ impl ActiveTurn {
         let provider_session = port
             .create_session(&permit.cancellation)
             .map_err(ProviderExecutionError::from)?;
-        if vpr_integration::CancellationProbe::is_cancelled(&permit.cancellation) {
-            session_close::compensate_cancelled_create(port, &provider_session, &permit);
-            return Err(ProviderExecutionError::Denied(
-                RuntimeDenyReason::TurnCancelled,
-            ));
-        }
+        session_close::accept_created_session(port, &provider_session, &permit)?;
         let client_control = port.client_control(&provider_session);
         Ok(RealtimeAvatarHandle {
             session_id: self.session_id.clone(),
