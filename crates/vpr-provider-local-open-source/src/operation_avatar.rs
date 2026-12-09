@@ -236,9 +236,18 @@ impl RealtimeAvatarPort for OperationWorkerAvatar {
         // CREATE is never retried after an ambiguous remote outcome. If
         // cancellation races the durable PUT, return its late id to the same
         // registered owner before any SDP offer can be fetched or published.
-        let id =
-            self.client
-                .create_cancellable(&self.operation_id, self.generation, cancellation)?;
+        let id = match self
+            .client
+            .create_cancellable(&self.operation_id, self.generation, cancellation)
+        {
+            Ok(id) => id,
+            Err(error) => {
+                if let Some(stop) = &self.remote_stop_observer {
+                    let _ = stop();
+                }
+                return Err(error);
+            }
+        };
         if let Some(observer) = &self.created_session_observer {
             observer(&id).map_err(|_| denied())?;
         }
