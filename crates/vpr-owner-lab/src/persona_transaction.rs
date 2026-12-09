@@ -162,7 +162,10 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let held = begin_for_path(&path).unwrap();
+        // This probe tests the OS lock, not the process-global mutex. Holding
+        // that mutex across a child process would starve unrelated parallel tests.
+        static PROBE_LOCK: Mutex<()> = Mutex::new(());
+        let held = begin_with_mutex(&PROBE_LOCK, Some(&path)).unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
             .arg("persona_transaction::tests::child_transaction_lock_probe")
