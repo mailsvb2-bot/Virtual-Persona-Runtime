@@ -1421,7 +1421,12 @@ const renderModalityReadiness = (readiness: ModalityReadinessStatus): void => {
   });
 };
 
-const syncStatus = (): Promise<LabStatus> => {
+let resolveInitialOwnerStatus!: (status: LabStatus) => void;
+export const initialOwnerStatus = new Promise<LabStatus>((resolve) => {
+  resolveInitialOwnerStatus = resolve;
+});
+
+export const syncStatus = (): Promise<LabStatus> => {
   const run = statusSyncTail
     .catch(() => undefined)
     .then(async () => {
@@ -3539,7 +3544,8 @@ void api<Bootstrap>("/api/bootstrap")
     egressEnabled = bootstrap.egress_enabled;
     rt0EvidenceMode = bootstrap.rt0_evidence_mode === true;
     rt1LocalExperimentEnabled = bootstrap.rt1_local_experiment_enabled === true;
-    await syncStatus();
+    const initialStatus = await syncStatus();
+    resolveInitialOwnerStatus(initialStatus);
     ownerCaptureReviewed = sessionState.backend.owner_context_state === "reviewed";
     if (sessionState.backend.session_audience) audienceSelect.value = sessionState.backend.session_audience;
     if (sessionState.backend.session_audience !== "visitor") {

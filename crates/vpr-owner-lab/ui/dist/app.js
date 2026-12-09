@@ -1073,7 +1073,11 @@ const renderModalityReadiness = (readiness) => {
         node.dataset.state = state;
     });
 };
-const syncStatus = () => {
+let resolveInitialOwnerStatus;
+export const initialOwnerStatus = new Promise((resolve) => {
+    resolveInitialOwnerStatus = resolve;
+});
+export const syncStatus = () => {
     const run = statusSyncTail
         .catch(() => undefined)
         .then(async () => {
@@ -2982,7 +2986,8 @@ void api("/api/bootstrap")
     egressEnabled = bootstrap.egress_enabled;
     rt0EvidenceMode = bootstrap.rt0_evidence_mode === true;
     rt1LocalExperimentEnabled = bootstrap.rt1_local_experiment_enabled === true;
-    await syncStatus();
+    const initialStatus = await syncStatus();
+    resolveInitialOwnerStatus(initialStatus);
     ownerCaptureReviewed = sessionState.backend.owner_context_state === "reviewed";
     if (sessionState.backend.session_audience)
         audienceSelect.value = sessionState.backend.session_audience;

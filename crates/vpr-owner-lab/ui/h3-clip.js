@@ -1,5 +1,5 @@
 import { whenBootstrap } from "/bootstrap-context.js";
-import { connectAvatar, endSession, captureOwnerPcm, finishOwnerPcm, cancelOwnerPcm, ownerPcmSessionSequence } from "/app.js";
+import { connectAvatar, endSession, captureOwnerPcm, finishOwnerPcm, cancelOwnerPcm, ownerPcmSessionSequence, initialOwnerStatus, syncStatus } from "/app.js";
 
 const panel = document.getElementById("h3-clip-panel");
 const button = document.getElementById("h3-clip-generate");
@@ -56,14 +56,13 @@ engineSelect.addEventListener("change", () => {
   if (lastState) renderEngineDetails(lastState);
 });
 const snapshot = async () => {
-  const response = await fetch("/api/status", { cache: "no-store", signal: AbortSignal.timeout(3000) });
-  if (!response.ok) throw new Error("H3_STATUS_UNAVAILABLE");
-  const state = await response.json();
+  const state = await syncStatus();
   renderEngineDetails(state);
   return state;
 };
 try {
-  const state = await snapshot();
+  const state = await initialOwnerStatus;
+  renderEngineDetails(state);
   panel.hidden = !state.h3_clip?.configured;
 } catch {
   panel.hidden = true;
