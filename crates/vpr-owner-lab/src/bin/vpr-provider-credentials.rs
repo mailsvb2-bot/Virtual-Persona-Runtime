@@ -63,10 +63,17 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         "probe-avatar" => probe_avatar(),
         "probe-stt" => provider_credentials_stt::probe_stt(),
         "clear" => provider_credentials_stt::clear(),
+        "import-rt1-receipt" => {
+            let operation = env::args().nth(2).ok_or("financial operation ID required")?;
+            let raw = prompt_secret("Independently verified receipt JSON (hidden): ")?;
+            vpr_owner_lab::import_rt1_receipt(&operation, &raw)?;
+            println!("Receipt stored securely; canonical reconciliation owns settlement.");
+            Ok(())
+        }
         "set-rt1-owner" => provider_credentials_owners::set_rt1_owner(env::args().nth(2).as_deref()),
         "clear-rt1-owner" => provider_credentials_owners::clear_rt1_owner(env::args().nth(2).as_deref()),
         _ => Err(
-            "usage: vpr-provider-credentials <set|set-did|set-tts|set-stt|set-llm|set-local-avatar|use-did-avatar|import-env|status|probe-did|probe-avatar|probe-stt|clear|set-rt1-owner OWNER_ID|clear-rt1-owner OWNER_ID>"
+            "usage: vpr-provider-credentials <set|set-did|set-tts|set-stt|set-llm|set-local-avatar|use-did-avatar|import-env|status|probe-did|probe-avatar|probe-stt|clear|set-rt1-owner OWNER_ID|clear-rt1-owner OWNER_ID|import-rt1-receipt OPERATION_ID>"
                 .into(),
         ),
     }

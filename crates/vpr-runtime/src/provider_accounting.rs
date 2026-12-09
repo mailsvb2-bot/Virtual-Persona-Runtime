@@ -16,6 +16,14 @@ pub trait ProviderReservation: Debug + Send + Sync {
         None
     }
 
+    /// Bind an allocated remote avatar to the existing durable reservation.
+    /// Implementations without a durable identity owner must deny.
+    /// # Errors
+    /// Denies unsupported or conflicting identity persistence.
+    fn bind_avatar_session(&self, _session_id: &str) -> Result<(), RuntimeDenyReason> {
+        Err(RuntimeDenyReason::EgressDenied)
+    }
+
     /// Check whether the original durable reservation was already settled.
     /// # Errors
     /// Reports an unavailable or inconsistent canonical ledger.

@@ -47,7 +47,7 @@ fn reconcile_budget_with_mode(after_restart: bool) -> Result<(), String> {
     } else {
         workspace.reconcile_pending_budget(verify)?
     };
-    if report.settled != 0 {
+    if report.settled != 0 || report.unresolved != 0 {
         eprintln!(
             "RT1 budget recovery: settled={} unresolved={}",
             report.settled, report.unresolved
