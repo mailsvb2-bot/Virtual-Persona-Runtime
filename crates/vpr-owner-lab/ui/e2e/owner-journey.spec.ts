@@ -17,6 +17,7 @@ type Claim = {
 };
 
 type FixtureState = {
+  h3Configured?: boolean;
   personaId: string;
   personaVersion: number;
   captureState: null | "draft" | "captured" | "reviewed";
@@ -218,6 +219,8 @@ const captureSnapshot = (state: FixtureState) => ({
 
 const statusSnapshot = (state: FixtureState) => ({
   session_state: state.sessionState,
+  session_sequence: state.startAudiences.length,
+  h3_clip: { configured: state.h3Configured === true },
   avatar_open: state.avatarOpen,
   egress_enabled: true,
   greeting_available: state.greetingAvailable,
@@ -414,8 +417,10 @@ const installApiFixture = async (page: Page, state: FixtureState): Promise<void>
       state.startAudiences.push(audience);
       state.sessionAudience = audience as "owner" | "visitor";
       state.sessionState = "active";
-      state.avatarOpen = true;
-      const transport = state.transportKind === "live_kit"
+      state.avatarOpen = body.text_only !== true && body.voice_only !== true;
+      const transport = body.text_only === true ? { kind: "text_only" }
+        : body.voice_only === true ? { kind: "voice_only" }
+        : state.transportKind === "live_kit"
         ? { kind: "live_kit", server_url: "wss://livekit.example.test", token: "fixture-token" }
         : {
             kind: "web_rtc",
@@ -465,6 +470,9 @@ const installApiFixture = async (page: Page, state: FixtureState): Promise<void>
         return json(route, { ok: false, code: "AUTH_SCOPE_DENIED" }, 403);
       }
       state.directSpeech.push(String(body.text));
+      return json(route, { ok: true });
+    }
+    if (path === "/api/session/fence") {
       return json(route, { ok: true });
     }
     if (path === "/api/session/revoke") {
@@ -1028,4 +1036,69 @@ test("active visitor recovery does not request owner-only persona endpoints", as
   await expect(page.locator("#status")).toContainText("Найдена незакрытая сессия");
   expect(state.apiPaths).not.toContain("GET /api/persona/capture");
   expect(state.apiPaths).not.toContain("POST /api/persona/reviewed");
+});
+test("H3 switches through canonical close and rejects a late clip after session fence", async ({ page }) => {
+  const state = initialState();
+  state.h3Configured = true;
+  state.personaId = "h3-reviewed";
+  state.personaVersion = 2;
+  state.captureState = "reviewed";
+  state.ownerReviewed = true;
+  state.claims = [{
+    claim_id: "opinion-working-style",
+    statement: "Точность важнее скорости",
+    kind: "opinion",
+    verification: "verified",
+    revision: 1,
+    owner_reviewed: true,
+  }];
+  await installBrowserFakes(page);
+  await installApiFixture(page, state);
+  let releaseClip!: () => void;
+  const clipGate = new Promise<void>(resolve => { releaseClip = resolve; });
+  let admitted = false;
+  await page.route("**/api/h3/preview", async route => {
+    expect(route.request().headers()["x-vpr-csrf"]).toBe(csrfToken);
+    expect(route.request().headers()["x-vpr-session-sequence"]).toBe("2");
+    expect(route.request().postDataJSON()).toMatchObject({
+      engine: "h3", consent: true, prompt: "Вопрос",
+    });
+    admitted = true;
+    await clipGate;
+    await route.fulfill({ status: 200, contentType: "video/mp4", body: Buffer.from("fixture-only") });
+  });
+  await page.goto("/");
+  await expect(page.locator("#h3-clip-panel")).toBeVisible();
+  await page.locator("#consent").check();
+  await page.locator("#connect").click();
+  await expect(page.locator("#status")).toContainText("WebRTC согласован");
+  await page.locator("#h3-clip-engine").selectOption("h3");
+  await page.locator("#h3-engine-apply").click();
+  await expect(page.locator("#h3-clip-status")).toContainText("Локальный режим готов");
+  expect(state.startAudiences).toEqual(["owner", "owner"]);
+  expect(state.avatarOpen).toBe(false);
+  await page.locator("#h3-clip-consent").check();
+  await page.locator("#h3-clip-prompt").fill("Вопрос");
+  await page.locator("#h3-clip-generate").click();
+  await expect.poll(() => admitted).toBe(true);
+  await expect(page.locator("#h3-clip-engine")).toBeDisabled();
+  await expect(page.locator("#h3-engine-apply")).toBeDisabled();
+  await page.locator("#close").click();
+  releaseClip();
+  await expect(page.locator("#h3-clip-generate")).toBeEnabled();
+  await expect(page.locator("#h3-clip-result")).toBeHidden();
+  await expect(page.locator("#h3-clip-result")).not.toHaveAttribute("src", /.+/);
+  await expect(page.locator("#connect")).toBeEnabled();
+  await page.locator("#h3-clip-engine").selectOption("realtime");
+  await page.locator("#h3-engine-apply").click();
+  await expect(page.locator("#h3-clip-status")).toContainText("обычные кнопки");
+  expect(state.startAudiences).toEqual(["owner", "owner", "owner"]);
+  expect(state.personaVersion).toBe(2);
+  expect(state.avatarOpen).toBe(true);
+  const lifecycle = state.apiPaths.filter(path =>
+    path === "POST /api/avatar/start" || path === "POST /api/session/close");
+  expect(lifecycle).toEqual([
+    "POST /api/avatar/start", "POST /api/session/close", "POST /api/avatar/start",
+    "POST /api/session/close", "POST /api/avatar/start",
+  ]);
 });

@@ -27,6 +27,7 @@ let generation = 0;
 const clear = () => {
   video.pause();
   video.removeAttribute("src");
+  video.load();
   video.hidden = true;
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = null;
