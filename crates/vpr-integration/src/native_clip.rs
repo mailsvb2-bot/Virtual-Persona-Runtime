@@ -11,6 +11,18 @@ pub struct NativeClip {
 pub trait NativeClipPort: Send + Sync {
     fn descriptor(&self) -> ProviderDescriptor;
 
+    /// Exact provider job identity for the reserved operation, before dispatch.
+    /// Unsupported adapters fail closed instead of inventing a session identity.
+    fn reserved_job_identity(&self, _operation_id: &str) -> Option<&str> {
+        None
+    }
+
+    /// True only after authoritative termination of this exact reserved job.
+    /// A failed generation may still have verified STOP; a timeout alone is not proof.
+    fn confirmed_job_stop(&self, _operation_id: &str) -> bool {
+        false
+    }
+
     /// Generate one bounded clip from a reviewed persona's approved reference workflow.
     /// # Errors
     /// Denies cancelled operations, invalid media and unavailable providers.

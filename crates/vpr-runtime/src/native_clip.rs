@@ -1,6 +1,15 @@
 //! Native audio/video clips use the same provider operation gate as avatar rendering.
 use crate::{ActiveTurn, ProviderExecutionError, ProviderOperation, RuntimeDenyReason};
-use vpr_integration::{NativeClip, NativeClipPort, has_native_av_tracks};
+use vpr_integration::{
+    NativeClip, NativeClipPort, ProviderError, ProviderErrorKind, has_native_av_tracks,
+};
+
+fn denied() -> ProviderError {
+    ProviderError {
+        kind: ProviderErrorKind::PolicyDenied,
+        retryable: false,
+    }
+}
 
 impl ActiveTurn {
     /// Generate a private, bounded audiovisual clip, not an authorized realtime publication.
@@ -16,29 +25,29 @@ impl ActiveTurn {
         }
         let permit =
             self.issue_provider_operation(ProviderOperation::Avatar, &provider.descriptor())?;
-        if permit.reservation.is_none() {
-            return Err(RuntimeDenyReason::EgressDenied.into());
-        }
+        let reservation = permit
+            .reservation
+            .as_ref()
+            .ok_or(RuntimeDenyReason::EgressDenied)?;
+        let operation = reservation
+            .operation_id()
+            .ok_or(RuntimeDenyReason::EgressDenied)?;
+        let job = provider
+            .reserved_job_identity(operation)
+            .ok_or(RuntimeDenyReason::EgressDenied)?;
         let clip = permit.dispatch_accounted(
             |cancellation| {
-                let clip = provider.generate(prompt, cancellation)?;
-                // Native generation returns success only after exact worker
-                // quiescence. Persist closure before independent receipt lookup.
-                let reservation =
-                    permit
-                        .reservation
-                        .as_ref()
-                        .ok_or(vpr_integration::ProviderError {
-                            kind: vpr_integration::ProviderErrorKind::PolicyDenied,
-                            retryable: false,
-                        })?;
-                reservation
-                    .confirm_avatar_stop()
-                    .map_err(|_| vpr_integration::ProviderError {
-                        kind: vpr_integration::ProviderErrorKind::PolicyDenied,
-                        retryable: false,
-                    })?;
-                Ok(clip)
+                // Persist the provider's exact job identity before any GPU dispatch.
+                reservation.bind_avatar_session(job).map_err(|_| denied())?;
+                let result = provider.generate(prompt, cancellation);
+                // Even cancelled/failed generation can have a verified STOP.
+                // Persist only termination evidence, never infer a final charge.
+                if provider.confirmed_job_stop(operation) {
+                    reservation.confirm_avatar_stop().map_err(|_| denied())?;
+                } else if result.is_ok() {
+                    return Err(denied());
+                }
+                result
             },
             |clip| &clip.usage,
         )?;

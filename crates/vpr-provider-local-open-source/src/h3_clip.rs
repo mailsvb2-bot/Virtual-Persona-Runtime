@@ -1,5 +1,6 @@
 //! Private `ComfyUI` H3 adapter. Only operator-approved API graphs are accepted.
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[path = "h3_job_lifecycle.rs"]
@@ -28,6 +29,8 @@ pub struct H3Clip {
     job_id: String,
     journal: PathBuf,
     output_directory: PathBuf,
+    attempted: AtomicBool,
+    stopped: AtomicBool,
 }
 
 impl H3Clip {
@@ -92,6 +95,8 @@ impl H3Clip {
             job_id,
             journal,
             output_directory,
+            attempted: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
         })
     }
 
@@ -253,6 +258,14 @@ impl NativeClipPort for H3Clip {
         }
     }
 
+    fn reserved_job_identity(&self, operation_id: &str) -> Option<&str> {
+        (self.job_id.replace('-', "") == operation_id).then_some(self.job_id.as_str())
+    }
+
+    fn confirmed_job_stop(&self, operation_id: &str) -> bool {
+        self.reserved_job_identity(operation_id).is_some() && self.stopped.load(Ordering::Acquire)
+    }
+
     fn generate(
         &self,
         prompt: &str,
@@ -260,7 +273,12 @@ impl NativeClipPort for H3Clip {
     ) -> Result<NativeClip, ProviderError> {
         check(cancellation)?;
         let duration = MAX_WAIT.min(Self::financial_duration(cancellation)?);
-        if cancellation.accounting_operation_id() != Some(self.job_id.replace('-', "").as_str()) {
+        if cancellation
+            .accounting_operation_id()
+            .and_then(|id| self.reserved_job_identity(id))
+            .is_none()
+            || self.attempted.swap(true, Ordering::AcqRel)
+        {
             return Err(invalid());
         }
         let job = self.acquire_job()?;
@@ -285,6 +303,7 @@ impl NativeClipPort for H3Clip {
             Ok(())
         };
         self.supervisor_command("stop", Duration::ZERO)?;
+        self.stopped.store(true, Ordering::Release);
         self.remove_job_outputs(&self.job_id)?;
         job.release()?;
         cleanup?;
