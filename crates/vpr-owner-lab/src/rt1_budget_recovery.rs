@@ -258,6 +258,37 @@ impl Rt1WorkspaceService {
         Ok(true)
     }
 
+    // The local H3 worker is configured only for the primary owner. Recovery
+    // uses its existing journal and supervisor, never a new financial ledger.
+    fn recover_h3_stop(
+        &self,
+        owner: &str,
+        operation: &str,
+        session_id: Option<&str>,
+    ) -> Result<bool, String> {
+        let Some(job_id) = session_id else {
+            return Ok(false);
+        };
+        if job_id.replace('-', "") != operation {
+            return Ok(false);
+        }
+        let primary = {
+            let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+            super::required_persona()?
+                .workspace
+                .as_ref()
+                .is_some_and(|workspace| workspace.owner_id == owner)
+        };
+        if !primary {
+            return Ok(false);
+        }
+        if vpr_provider_local_open_source::h3_clip::recover_h3_job_stop(job_id).is_err() {
+            return Ok(false);
+        }
+        self.record_recovered_worker_stop(owner, operation, job_id)?;
+        Ok(true)
+    }
+
     /// Recover exact reservations using a trusted final-receipt verifier.
     /// No provider calls occur while the canonical transaction is held.
     ///
@@ -341,6 +372,19 @@ impl Rt1WorkspaceService {
                     continue;
                 };
                 confirmed
+            } else if !ready
+                && after_restart
+                && context.operation_kind == "avatar"
+                && context.provider == "minimax-h3-comfyui"
+                && context.model == "h3-ref2va"
+            {
+                match self.recover_h3_stop(&owner, &operation, session_id.as_deref()) {
+                    Ok(confirmed) => confirmed,
+                    Err(_) => {
+                        eprintln!("H3 STOP recovery failed; reserve retained");
+                        false
+                    }
+                }
             } else {
                 ready
             };

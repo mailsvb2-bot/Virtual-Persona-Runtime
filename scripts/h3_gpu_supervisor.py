@@ -71,6 +71,18 @@ class Supervisor:
             self.stopped = job
             self.active = None
 
+    def recover(self, job):
+        with self.lock:
+            if not isinstance(job, str) or not JOB.fullmatch(job):
+                raise ValueError("invalid job identity")
+            if self.active is not None and self.active != job:
+                raise ValueError("different active lease")
+            if self.journal.read_text(encoding="ascii") != job:
+                raise ValueError("journal mismatch")
+            self.stop_worker()
+            self.stopped = job
+            self.active = None
+
     def watchdog(self):
         while True:
             time.sleep(0.1)
@@ -122,6 +134,8 @@ def main():
                     supervisor.arm(job, body["maximum_millis"])
                 elif self.path == "/stop":
                     supervisor.stop(job)
+                elif self.path == "/recover":
+                    supervisor.recover(job)
                 else:
                     self.send_error(404)
                     return

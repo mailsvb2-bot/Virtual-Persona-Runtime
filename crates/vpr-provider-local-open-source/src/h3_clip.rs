@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 mod lifecycle;
 #[path = "h3_supervisor.rs"]
 mod supervisor;
+pub use supervisor::recover_h3_job_stop;
 
 use reqwest::{Url, blocking::Client};
 use serde_json::{Value, json};
