@@ -20,7 +20,12 @@ impl Rt1WorkspaceService {
         let workspace = record
             .workspace
             .iter_mut()
-            .chain(record.additional_owner_personas.values_mut().map(|entry| &mut entry.workspace))
+            .chain(
+                record
+                    .additional_owner_personas
+                    .values_mut()
+                    .map(|entry| &mut entry.workspace),
+            )
             .find(|workspace| workspace.owner_id == owner)
             .ok_or("provider owner not found")?;
         workspace
