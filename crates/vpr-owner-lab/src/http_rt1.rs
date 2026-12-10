@@ -19,7 +19,6 @@ mod enrollment;
 mod memory;
 #[path = "http_rt1_owner_controls.rs"]
 mod owner_controls;
-use owner_controls::{owner_provision, owner_revoke, owner_status};
 #[path = "http_rt1_public_origin.rs"]
 mod public_origin;
 #[path = "http_rt1_transport.rs"]
@@ -212,15 +211,15 @@ pub(super) fn route_post(
         }
     }
     let result = match path {
-        "/api/rt1/owner/status" => owner_status(request),
+        "/api/rt1/owner/status" => owner_controls::owner_status(request),
         "/api/rt1/owner/claims" => owner_controls::owner_claims(request),
         "/api/rt1/owner/claims/correct" => owner_controls::owner_claim_correct(request),
         "/api/rt1/owner/budget" => owner_controls::owner_budget(request),
         "/api/rt1/owner/rights/revoke" => owner_controls::owner_rights_revoke(request),
-        "/api/rt1/owner/provision" => owner_provision(request),
+        "/api/rt1/owner/provision" => owner_controls::owner_provision(request),
         "/api/rt1/owner/publish" => owner_publish(request, state),
-        "/api/rt1/owner/pause" => owner_revoke(request, false),
-        "/api/rt1/owner/unpublish" => owner_revoke(request, true),
+        "/api/rt1/owner/pause" => owner_controls::owner_revoke(request, false),
+        "/api/rt1/owner/unpublish" => owner_controls::owner_revoke(request, true),
         "/api/rt1/visitor/interrupt" => visitor_interrupt(request, state),
         "/api/rt1/visitor/status" => visitor_status(request, state),
         "/api/rt1/visitor/close" => visitor_close(request, state),

@@ -49,9 +49,8 @@ impl ProviderExecutionPermit {
         if self.cancellation.is_cancelled() {
             return Err(RuntimeDenyReason::TurnCancelled.into());
         }
-        if self.dispatched.swap(true, std::sync::atomic::Ordering::AcqRel) {
-            return Err(RuntimeDenyReason::EgressDenied.into());
-        }
+        // A stream retains the same permit for subsequent chunk reads.
+        self.dispatched.store(true, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 
