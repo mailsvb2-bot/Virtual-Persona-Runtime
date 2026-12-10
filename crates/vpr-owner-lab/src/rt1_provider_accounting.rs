@@ -79,7 +79,7 @@ impl AccountingAuthority {
         service: &Rt1WorkspaceService,
         token: &str,
         scope: &VerifiedProviderScope<'_>,
-        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str)>,
+        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str, bool)>,
     ) -> Result<(), String> {
         service.admit_provider_for_authority(token, self, Some(scope), context, || Ok(()))
     }
@@ -172,7 +172,14 @@ impl vpr_runtime::ProviderAccounting for OwnerProviderAccounting {
         let context = self
             .pricing
             .contract_evidence_ref(operation, provider)
-            .map(|reference| (kind, provider, reference));
+            .map(|reference| {
+                (
+                    kind,
+                    provider,
+                    reference,
+                    self.pricing.allows_tariff_settlement(operation, provider),
+                )
+            });
         self.authority
             .reserve(&self.workspace, &self.bearer_token, &scope, context)
             .map_err(|_| RuntimeDenyReason::EgressDenied)?;

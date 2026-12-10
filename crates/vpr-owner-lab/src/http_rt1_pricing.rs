@@ -172,6 +172,38 @@ impl VerifiedProviderPricing for ServerPricing {
         Some(&contract.evidence_ref)
     }
 
+    fn allows_tariff_settlement(
+        &self,
+        operation: ProviderOperation,
+        provider: &ProviderDescriptor,
+    ) -> bool {
+        let mut matching = self.contracts.iter().filter(|contract| {
+            contract.operation == operation_name(operation)
+                && contract.provider == provider.provider
+                && contract.model == provider.model
+                && contract.representation == provider.representation
+        });
+        let Some(contract) = matching.next() else {
+            return false;
+        };
+        if matching.next().is_some() {
+            return false;
+        }
+        match operation {
+            ProviderOperation::Llm => {
+                contract.final_token_tariff.is_some()
+                    && token_tariff::validate_quote(contract).is_ok()
+            }
+            ProviderOperation::Tts => {
+                (contract.final_speech_tariff.is_some()
+                    && speech_tariff::validate_quote(contract).is_ok())
+                    || (contract.local_no_provider_fee
+                        && matches!(provider.provider.as_str(), "piper" | "windows-sapi"))
+            }
+            _ => false,
+        }
+    }
+
     fn quote(
         &self,
         operation: ProviderOperation,

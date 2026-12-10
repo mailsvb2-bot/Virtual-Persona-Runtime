@@ -56,15 +56,23 @@ fn avatar_receipt_waits_for_durable_stop() {
     assert_eq!(restored.pending_counts(), Ok((0, 0, 1)));
     assert_eq!(restored.require_outstanding("video"), Ok(()));
     assert_eq!(
+        restored.settle("video", 20),
+        Err(BudgetDenial::ConflictingReceipt)
+    );
+    assert_eq!(
         restored.require_continuable("video"),
         Err(BudgetDenial::InvalidOperation)
     );
     assert_eq!(
-        restored.settle("video", 81),
+        restored.settle_with_receipt("video", 81, Some("video-receipt")),
         Err(BudgetDenial::AboveReservation)
     );
-    restored.settle("video", 20).unwrap();
-    restored.settle("video", 20).unwrap();
+    restored
+        .settle_with_receipt("video", 20, Some("video-receipt"))
+        .unwrap();
+    restored
+        .settle_with_receipt("video", 20, Some("video-receipt"))
+        .unwrap();
     assert_eq!(restored.usage(), Ok((20, 0)));
     assert_eq!(restored.pending_counts(), Ok((0, 0, 0)));
     assert_eq!(restored.remaining(), Ok(80));
@@ -127,6 +135,10 @@ fn receipt_replay_is_denied_after_restart() {
         .unwrap();
     let raw = serde_json::to_string(&budget).unwrap();
     let mut restored: SessionBudget = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        restored.settle("second", 20),
+        Err(BudgetDenial::ConflictingReceipt)
+    );
     restored
         .settle_with_receipt("first", 20, Some("receipt-1"))
         .unwrap();

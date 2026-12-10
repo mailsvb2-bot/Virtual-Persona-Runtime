@@ -24,6 +24,15 @@ pub trait VerifiedProviderPricing: std::fmt::Debug + Send + Sync {
         None
     }
 
+    /// Only explicitly verified complete tariffs may settle without a provider receipt.
+    fn allows_tariff_settlement(
+        &self,
+        _operation: vpr_runtime::ProviderOperation,
+        _provider: &vpr_integration::ProviderDescriptor,
+    ) -> bool {
+        false
+    }
+
     /// Return a verified upper bound for the complete operation.
     ///
     /// # Errors

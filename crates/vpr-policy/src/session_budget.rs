@@ -11,6 +11,8 @@ struct Reservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt_ref: Option<String>,
     #[serde(default)]
+    tariff_settlement_allowed: bool,
+    #[serde(default)]
     cancelled_before_dispatch: bool,
     #[serde(default)]
     context: Option<ReservationContext>,
@@ -175,6 +177,7 @@ impl SessionBudget {
                 maximum,
                 confirmed: None,
                 receipt_ref: None,
+                tariff_settlement_allowed: false,
                 cancelled_before_dispatch: false,
                 context: None,
                 avatar_stop_confirmed: false,
@@ -212,6 +215,18 @@ impl SessionBudget {
         operation: &str,
         context: ReservationContext,
     ) -> Result<(), BudgetDenial> {
+        self.bind_context_with_policy(operation, context, false)
+    }
+
+    /// Bind an immutable verified tariff exception before any provider I/O.
+    /// # Errors
+    /// Denies conflicting metadata or tariff policy.
+    pub fn bind_context_with_policy(
+        &mut self,
+        operation: &str,
+        context: ReservationContext,
+        tariff_settlement_allowed: bool,
+    ) -> Result<(), BudgetDenial> {
         self.require_currency(context.currency)?;
         self.require_outstanding(operation)?;
         if context.provider.trim().is_empty()
@@ -230,12 +245,20 @@ impl SessionBudget {
             .operations
             .get_mut(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
+        if tariff_settlement_allowed
+            && matches!(context.operation_kind.as_str(), "avatar" | "stt")
+        {
+            return Err(BudgetDenial::InvalidOperation);
+        }
         if let Some(previous) = &entry.context {
-            if previous != &context {
+            if previous != &context
+                || entry.tariff_settlement_allowed != tariff_settlement_allowed
+            {
                 return Err(BudgetDenial::ConflictingReceipt);
             }
         } else {
             entry.context = Some(context);
+            entry.tariff_settlement_allowed = tariff_settlement_allowed;
         }
         Ok(())
     }
@@ -498,6 +521,9 @@ impl SessionBudget {
             .operations
             .get_mut(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
+        if receipt.is_none() && entry.context.is_some() && !entry.tariff_settlement_allowed {
+            return Err(BudgetDenial::ConflictingReceipt);
+        }
         if let Some(previous) = entry.confirmed {
             return if previous == amount && entry.receipt_ref.as_deref() == receipt {
                 Ok(())

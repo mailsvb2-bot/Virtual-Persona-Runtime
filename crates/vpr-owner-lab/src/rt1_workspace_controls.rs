@@ -79,7 +79,7 @@ impl Rt1WorkspaceService {
         bearer_token: &str,
         permit: &VisitorPermit,
         scope: Option<&VerifiedProviderScope<'_>>,
-        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str)>,
+        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str, bool)>,
         register: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         self.admit_provider_for_authority(
@@ -96,7 +96,7 @@ impl Rt1WorkspaceService {
         bearer_token: &str,
         authority: &AccountingAuthority,
         scope: Option<&VerifiedProviderScope<'_>>,
-        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str)>,
+        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str, bool)>,
         register: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         crate::persona_store_lease::require_live_runtime_owner()?;
@@ -436,14 +436,14 @@ fn bind_verified_provider_context(
     persona_id: &str,
     version: u64,
     scope: &VerifiedProviderScope<'_>,
-    context: (&str, &vpr_integration::ProviderDescriptor, &str),
+    context: (&str, &vpr_integration::ProviderDescriptor, &str, bool),
 ) -> Result<(), String> {
-    let (kind, provider, contract) = context;
+    let (kind, provider, contract, tariff_settlement_allowed) = context;
     workspace
         .session_budget
         .as_mut()
         .ok_or("RT1_BUDGET_REQUIRED")?
-        .bind_context(
+        .bind_context_with_policy(
             scope.operation,
             vpr_policy::session_budget::ReservationContext {
                 operation_kind: kind.to_owned(),
@@ -455,6 +455,7 @@ fn bind_verified_provider_context(
                 currency: scope.currency,
                 contract_evidence_ref: contract.to_owned(),
             },
+            tariff_settlement_allowed,
         )
         .map_err(|_| "RT1_BUDGET_CONTEXT_DENIED".into())
 }
