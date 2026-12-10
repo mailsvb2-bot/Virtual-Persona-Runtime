@@ -61,6 +61,21 @@ pub trait VerifiedProviderPricing: std::fmt::Debug + Send + Sync {
             .map(Some)
     }
 
+    /// Preserve the verified receipt identity through settlement.
+    /// # Errors
+    /// Denies inconsistent or unavailable evidence.
+    fn final_receipt_or_pending(
+        &self,
+        operation_id: &str,
+        operation: vpr_runtime::ProviderOperation,
+        provider: &vpr_integration::ProviderDescriptor,
+        currency: vpr_policy::tariffs::Currency,
+        evidence: &vpr_integration::UsageEvidence,
+    ) -> Result<Option<(u64, Option<String>)>, vpr_runtime::RuntimeDenyReason> {
+        self.final_charge_or_pending(operation_id, operation, provider, currency, evidence)
+            .map(|charge| charge.map(|amount| (amount, None)))
+    }
+
     /// Confirm the exact reserved operation, including its original currency.
     ///
     /// # Errors

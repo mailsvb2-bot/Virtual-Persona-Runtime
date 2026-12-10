@@ -23,7 +23,7 @@ pub(super) fn confirmed_charge(
     operation: &str,
     maximum: u64,
     context: &ReservationContext,
-) -> Option<u64> {
+) -> Option<(u64, String)> {
     let (project_id, api_key_id, key) = billing_binding(owner, context)?;
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(3))
@@ -74,7 +74,8 @@ pub(super) fn confirmed_charge(
         return None;
     }
     let amount = usd_microunits(response.get("details")?.get("usd")?)?;
-    (amount <= maximum).then_some(amount)
+    let reference = request.get("request_id")?.as_str()?.to_owned();
+    (amount <= maximum).then_some((amount, reference))
 }
 
 fn valid_id(id: &str) -> bool {

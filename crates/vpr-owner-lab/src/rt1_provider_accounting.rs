@@ -248,7 +248,7 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
             }
             return Ok(());
         }
-        let Some(amount) = self.pricing.final_charge_or_pending(
+        let Some((amount, receipt)) = self.pricing.final_receipt_or_pending(
             &self.operation_id,
             self.operation,
             &self.provider,
@@ -266,7 +266,12 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
             return Err(RuntimeDenyReason::EgressDenied);
         }
         self.workspace
-            .settle_provider_charge(&self.owner_id, &self.operation_id, amount)
+            .settle_provider_receipt(
+                &self.owner_id,
+                &self.operation_id,
+                amount,
+                receipt.as_deref(),
+            )
             .map_err(|_| RuntimeDenyReason::EgressDenied)
     }
 }

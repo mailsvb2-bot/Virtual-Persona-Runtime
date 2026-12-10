@@ -360,7 +360,7 @@ impl Rt1WorkspaceService {
     /// Returns storage or settlement conflicts without releasing unknown funds.
     pub fn reconcile_pending_budget(
         &self,
-        verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<u64>,
+        verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<(u64, String)>,
     ) -> Result<BudgetRecoveryReport, String> {
         self.reconcile_budget_inner(verify, false)
     }
@@ -372,14 +372,14 @@ impl Rt1WorkspaceService {
     /// Returns storage or settlement conflicts without releasing unknown funds.
     pub fn reconcile_pending_budget_after_restart(
         &self,
-        verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<u64>,
+        verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<(u64, String)>,
     ) -> Result<BudgetRecoveryReport, String> {
         self.reconcile_budget_inner(verify, true)
     }
 
     fn reconcile_budget_inner(
         &self,
-        verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<u64>,
+        verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<(u64, String)>,
         after_restart: bool,
     ) -> Result<BudgetRecoveryReport, String> {
         crate::persona_store_lease::require_live_runtime_owner()?;
@@ -443,11 +443,11 @@ impl Rt1WorkspaceService {
                 ready
             };
             if ready
-                && let Some(amount) = verify(&owner, &operation, maximum, &context)
+                && let Some((amount, receipt)) = verify(&owner, &operation, maximum, &context)
                 && amount <= maximum
             {
                 if self
-                    .settle_provider_charge(&owner, &operation, amount)
+                    .settle_provider_receipt(&owner, &operation, amount, Some(&receipt))
                     .is_ok()
                 {
                     report.settled += 1;
