@@ -322,12 +322,8 @@ impl Rt1WorkspaceService {
         if !ready {
             self.record_recovered_worker_stop(&owner, &operation, &job)?;
         }
-        cleanup_recovered_h3_job(
-            &binding.job_journal_path,
-            &binding.output_directory,
-            &job,
-        )
-        .map_err(|_| "H3 recovery cleanup failed".into())
+        cleanup_recovered_h3_job(&binding.job_journal_path, &binding.output_directory, &job)
+            .map_err(|_| "H3 recovery cleanup failed".into())
     }
 
     /// Recover exact reservations using a trusted final-receipt verifier.
