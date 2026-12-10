@@ -80,6 +80,17 @@ impl H3Clip {
         JobHold::acquire(&self.journal, &self.job_id)
     }
 
+    pub(super) fn release_stopped_job(&self) -> Result<(), ProviderError> {
+        let recorded = std::fs::read_to_string(&self.journal).map_err(|_| unavailable())?;
+        if recorded != self.job_id {
+            return Err(unavailable());
+        }
+        JobHold {
+            path: self.journal.clone(),
+        }
+        .release()
+    }
+
     // Only the dedicated, operator-configured output directory is scanned.
     // Never delete arbitrary paths supplied by worker history.
     pub(super) fn remove_job_outputs(&self, id: &str) -> Result<(), ProviderError> {

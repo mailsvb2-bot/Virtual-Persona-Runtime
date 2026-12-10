@@ -23,6 +23,13 @@ pub trait NativeClipPort: Send + Sync {
         false
     }
 
+    /// Release provider-side recovery state only after the canonical STOP is durable.
+    /// # Errors
+    /// Denies cleanup that cannot be attributed to the exact operation.
+    fn acknowledge_durable_stop(&self, _operation_id: &str) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
     /// Generate one bounded clip from a reviewed persona's approved reference workflow.
     /// # Errors
     /// Denies cancelled operations, invalid media and unavailable providers.

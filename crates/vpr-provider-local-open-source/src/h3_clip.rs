@@ -267,6 +267,13 @@ impl NativeClipPort for H3Clip {
         self.reserved_job_identity(operation_id).is_some() && self.stopped.load(Ordering::Acquire)
     }
 
+    fn acknowledge_durable_stop(&self, operation_id: &str) -> Result<(), ProviderError> {
+        if !self.confirmed_job_stop(operation_id) {
+            return Err(invalid());
+        }
+        self.release_stopped_job()
+    }
+
     fn generate(
         &self,
         prompt: &str,
@@ -306,7 +313,9 @@ impl NativeClipPort for H3Clip {
         self.supervisor_command("stop", Duration::ZERO)?;
         self.stopped.store(true, Ordering::Release);
         self.remove_job_outputs(&self.job_id)?;
-        job.release()?;
+        // The journal remains until the canonical ledger acknowledges STOP.
+        // Dropping the hold does not remove its durable file.
+        let _held_job = job;
         cleanup?;
         result
     }

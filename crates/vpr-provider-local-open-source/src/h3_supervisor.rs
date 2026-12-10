@@ -24,7 +24,11 @@ pub fn recover_h3_job_stop(job_id: &str) -> Result<(), ProviderError> {
     supervisor_command(job_id, "recover", Duration::ZERO)
 }
 
-fn supervisor_command(job_id: &str, command: &str, duration: Duration) -> Result<(), ProviderError> {
+fn supervisor_command(
+    job_id: &str,
+    command: &str,
+    duration: Duration,
+) -> Result<(), ProviderError> {
     let endpoint = std::env::var("VPR_H3_SUPERVISOR_ENDPOINT").map_err(|_| unavailable())?;
     let token = std::env::var("VPR_H3_SUPERVISOR_TOKEN").map_err(|_| unavailable())?;
     let url = reqwest::Url::parse(&endpoint).map_err(|_| invalid())?;
@@ -40,8 +44,8 @@ fn supervisor_command(job_id: &str, command: &str, duration: Duration) -> Result
     {
         return Err(invalid());
     }
-    let client = build_direct_provider_http_client(Duration::from_secs(30))
-        .map_err(|_| unavailable())?;
+    let client =
+        build_direct_provider_http_client(Duration::from_secs(30)).map_err(|_| unavailable())?;
     let response = client
         .post(url.join(command).map_err(|_| invalid())?)
         .bearer_auth(token)

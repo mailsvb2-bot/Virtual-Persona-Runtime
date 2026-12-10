@@ -378,13 +378,14 @@ impl Rt1WorkspaceService {
                 && context.provider == "minimax-h3-comfyui"
                 && context.model == "h3-ref2va"
             {
-                match self.recover_h3_stop(&owner, &operation, session_id.as_deref()) {
-                    Ok(confirmed) => confirmed,
-                    Err(_) => {
-                        eprintln!("H3 STOP recovery failed; reserve retained");
-                        false
-                    }
-                }
+                let Ok(confirmed) =
+                    self.recover_h3_stop(&owner, &operation, session_id.as_deref())
+                else {
+                    eprintln!("H3 STOP recovery failed; reserve retained");
+                    report.unresolved += 1;
+                    continue;
+                };
+                confirmed
             } else {
                 ready
             };

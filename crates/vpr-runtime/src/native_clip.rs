@@ -44,6 +44,7 @@ impl ActiveTurn {
                 // Persist only termination evidence, never infer a final charge.
                 if provider.confirmed_job_stop(operation) {
                     reservation.confirm_avatar_stop().map_err(|_| denied())?;
+                    provider.acknowledge_durable_stop(operation)?;
                 } else if result.is_ok() {
                     return Err(denied());
                 }
