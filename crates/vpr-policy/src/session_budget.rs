@@ -190,7 +190,9 @@ impl SessionBudget {
             .operations
             .get_mut(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
-        if entry.confirmed.is_some() || entry.avatar_session_id.is_some() || entry.avatar_stop_confirmed
+        if entry.confirmed.is_some()
+            || entry.avatar_session_id.is_some()
+            || entry.avatar_stop_confirmed
         {
             return Err(BudgetDenial::ConflictingReceipt);
         }
@@ -241,7 +243,9 @@ impl SessionBudget {
         self.operations
             .values()
             .filter(|entry| {
-                !entry.cancelled_before_dispatch && entry.confirmed.is_none() && entry.context.is_none()
+                !entry.cancelled_before_dispatch
+                    && entry.confirmed.is_none()
+                    && entry.context.is_none()
             })
             .count()
     }
@@ -333,7 +337,9 @@ impl SessionBudget {
             .operations
             .get(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
-        if !entry.cancelled_before_dispatch && (entry.confirmed.is_some() || entry.context.is_some()) {
+        if !entry.cancelled_before_dispatch
+            && (entry.confirmed.is_some() || entry.context.is_some())
+        {
             Ok(())
         } else {
             Err(BudgetDenial::InvalidOperation)

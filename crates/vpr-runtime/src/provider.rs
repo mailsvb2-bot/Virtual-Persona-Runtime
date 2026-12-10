@@ -50,7 +50,8 @@ impl ProviderExecutionPermit {
             return Err(RuntimeDenyReason::TurnCancelled.into());
         }
         // A stream retains the same permit for subsequent chunk reads.
-        self.dispatched.store(true, std::sync::atomic::Ordering::Release);
+        self.dispatched
+            .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 
