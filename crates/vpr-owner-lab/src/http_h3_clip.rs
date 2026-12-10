@@ -42,8 +42,8 @@ fn default_engine() -> String {
 
 fn binding(engine: &OwnerLabEngine) -> Option<Binding> {
     if !cfg!(windows)
-        && !std::env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH")
-            .is_some_and(|path| !path.is_empty())
+        && std::env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH")
+            .is_none_or(|path| path.is_empty())
     {
         return None;
     }
