@@ -98,9 +98,9 @@ pub fn cleanup_recovered_h3_job(
 impl H3Clip {
     // Called only while the existing owner voice admission is held.
     // The dedicated worker and journal have a single runtime owner.
-    pub(super) fn acquire_job(&self) -> Result<JobHold, ProviderError> {
+    pub(super) fn acquire_job(&self) -> Result<(), ProviderError> {
         // An existing hold is released only after the canonical STOP commit.
-        JobHold::acquire(&self.journal, &self.job_id)
+        JobHold::acquire(&self.journal, &self.job_id).map(|_| ())
     }
 
     pub(super) fn release_stopped_job(&self) -> Result<(), ProviderError> {

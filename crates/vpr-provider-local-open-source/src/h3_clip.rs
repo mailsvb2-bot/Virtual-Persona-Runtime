@@ -290,13 +290,22 @@ impl NativeClipPort for H3Clip {
         {
             return Err(invalid());
         }
-        let job = self.acquire_job()?;
+        self.acquire_job()?;
         if let Err(error) = check(cancellation) {
-            job.release()?;
+            // The exact journal is already durable. Verify that the dedicated
+            // worker is stopped before handing STOP to the financial owner.
+            self.supervisor_command("recover", Duration::ZERO)?;
+            self.stopped.store(true, Ordering::Release);
             return Err(error);
         }
         let started = Instant::now();
-        self.supervisor_command("arm", duration)?;
+        if let Err(error) = self.supervisor_command("arm", duration) {
+            // A lost ARM response is not proof of failure to start.
+            // Recover only this exact job; do not retry ARM.
+            self.supervisor_command("recover", Duration::ZERO)?;
+            self.stopped.store(true, Ordering::Release);
+            return Err(error);
+        }
         let deadline = started + duration;
         let result = self.run(prompt, cancellation, deadline);
         // Always stop the dedicated process, even on cancellation or failed cleanup.
