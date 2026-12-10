@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 struct Reservation {
     maximum: u64,
     confirmed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_ref: Option<String>,
     #[serde(default)]
     cancelled_before_dispatch: bool,
     #[serde(default)]
@@ -172,6 +174,7 @@ impl SessionBudget {
             Reservation {
                 maximum,
                 confirmed: None,
+                receipt_ref: None,
                 cancelled_before_dispatch: false,
                 context: None,
                 avatar_stop_confirmed: false,
@@ -444,12 +447,47 @@ impl SessionBudget {
                     .is_none_or(|context| context.operation_kind != "avatar")))
     }
 
+    /// Check whether an exact provider receipt was consumed by another operation.
+    #[must_use]
+    pub fn receipt_used(&self, provider: &str, reference: &str, except: Option<&str>) -> bool {
+        self.operations.iter().any(|(id, entry)| {
+            except != Some(id.as_str())
+                && entry.context.as_ref().is_some_and(|c| c.provider == provider)
+                && entry.receipt_ref.as_deref() == Some(reference)
+        })
+    }
+
     /// Record an authenticated, final provider charge. Replaying the same
     /// receipt is harmless. An unknown outcome must not call this method.
     ///
     /// # Errors
     /// Denies missing reservations, conflicting or above-bound receipts.
     pub fn settle(&mut self, operation: &str, amount: u64) -> Result<(), BudgetDenial> {
+        self.settle_with_receipt(operation, amount, None)
+    }
+
+    /// Atomically bind an optional verified receipt to the existing reservation.
+    /// # Errors
+    /// Rejects replay, inconsistent evidence and unready operations.
+    pub fn settle_with_receipt(
+        &mut self,
+        operation: &str,
+        amount: u64,
+        receipt: Option<&str>,
+    ) -> Result<(), BudgetDenial> {
+        if let Some(reference) = receipt {
+            let context = self
+                .reservation_context(operation)
+                .ok_or(BudgetDenial::InvalidOperation)?;
+            if reference.is_empty()
+                || reference.len() > 256
+                || reference.trim() != reference
+                || reference.chars().any(char::is_control)
+                || self.receipt_used(&context.provider, reference, Some(operation))
+            {
+                return Err(BudgetDenial::ConflictingReceipt);
+            }
+        }
         if !self.settlement_ready(operation)? {
             return Err(BudgetDenial::ConflictingReceipt);
         }
@@ -458,7 +496,7 @@ impl SessionBudget {
             .get_mut(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
         if let Some(previous) = entry.confirmed {
-            return if previous == amount {
+            return if previous == amount && entry.receipt_ref.as_deref() == receipt {
                 Ok(())
             } else {
                 Err(BudgetDenial::ConflictingReceipt)
@@ -468,6 +506,7 @@ impl SessionBudget {
             return Err(BudgetDenial::AboveReservation);
         }
         entry.confirmed = Some(amount);
+        entry.receipt_ref = receipt.map(str::to_owned);
         Ok(())
     }
 }
