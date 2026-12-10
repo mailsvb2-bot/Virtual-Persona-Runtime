@@ -6,9 +6,9 @@ use vpr_domain::{
     TurnExecutionSnapshot, TurnId, TurnState,
 };
 use vpr_integration::{
-    AudioInput, AvatarPort, CancellationProbe, GeneratedAudioSink, GeneratedTextSink,
-    GeneratedVideoSink, LlmPort, LlmRequest, LlmTextStream, SttAudioStream, SttPort, SttRequest,
-    SttStreamEvent, SttStreamRequest, Transcript, TtsPort, TtsRequest, UsageEvidence,
+    AudioInput, AvatarPort, GeneratedAudioSink, GeneratedTextSink, GeneratedVideoSink, LlmPort,
+    LlmRequest, LlmTextStream, SttAudioStream, SttPort, SttRequest, SttStreamEvent,
+    SttStreamRequest, Transcript, TtsPort, TtsRequest, UsageEvidence,
 };
 use vpr_policy::{AuthorityScope, AuthorizationSnapshot, DataClass};
 
@@ -145,6 +145,7 @@ pub struct ActiveTurn {
     pub(crate) cancellation: TurnCancellation,
     pub(crate) media_timeline: MediaTimeline,
     pub(crate) session_id: SessionId,
+    pub(crate) turn_accounting: Option<Arc<dyn crate::ProviderAccounting>>,
 }
 
 impl ActiveTurn {
@@ -198,6 +199,7 @@ impl ActiveTurn {
             cancellation,
             media_timeline: session.media_timeline.clone(),
             session_id: session.id().clone(),
+            turn_accounting: None,
         })
     }
 
@@ -290,30 +292,7 @@ impl ActiveTurn {
         operation: ProviderOperation,
         provider: &vpr_integration::ProviderDescriptor,
     ) -> Result<ProviderExecutionPermit, RuntimeDenyReason> {
-        let required_scope = operation.required_scope();
-        let mut permit = self.issue_provider_permit(&required_scope, operation.data_class())?;
-        if permit.cancellation.is_cancelled() {
-            return Err(RuntimeDenyReason::TurnCancelled);
-        }
-        permit.reservation = self.gate.reserve_provider(operation, provider)?;
-        permit.cancellation.bind_accounting_operation(
-            permit
-                .reservation
-                .as_ref()
-                .and_then(|reservation| reservation.operation_id()),
-        );
-        permit.cancellation.bind_financial_limit(
-            permit
-                .reservation
-                .as_ref()
-                .and_then(|reservation| reservation.dispatch_limit()),
-        );
-        // Durable reservation can overlap revocation. Do not dispatch a
-        // cancelled permit even when the owner transaction succeeded.
-        if permit.cancellation.is_cancelled() {
-            return Err(RuntimeDenyReason::TurnCancelled);
-        }
-        Ok(permit)
+        self.issue_provider_operation_with_accounting(operation, provider)
     }
 
     /// Opens one pull-based LLM stream through the canonical provider enforcement boundary.

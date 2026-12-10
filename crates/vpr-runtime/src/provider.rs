@@ -106,3 +106,59 @@ impl ProviderOperation {
         AuthorityScope::new(scope).expect("canonical provider scope is non-empty")
     }
 }
+
+// One provider admission path for session-bound and scoped accounting.
+impl crate::ActiveTurn {
+    /// Bind one immutable accounting capability before any provider operation.
+    /// # Errors
+    /// Rejects overlapping session or turn accounting authorities.
+    pub fn with_turn_accounting(
+        mut self,
+        accounting: std::sync::Arc<dyn crate::ProviderAccounting>,
+    ) -> Result<Self, RuntimeDenyReason> {
+        if self.turn_accounting.is_some() || self.gate.has_accounting() {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
+        self.turn_accounting = Some(accounting);
+        Ok(self)
+    }
+
+    pub(crate) fn issue_provider_operation_with_accounting(
+        &self,
+        operation: ProviderOperation,
+        provider: &vpr_integration::ProviderDescriptor,
+    ) -> Result<ProviderExecutionPermit, RuntimeDenyReason> {
+        let scoped = self.turn_accounting.as_deref();
+        if scoped.is_some() && self.gate.has_accounting() {
+            return Err(RuntimeDenyReason::EgressDenied);
+        }
+        let required_scope = operation.required_scope();
+        let mut permit = self.issue_provider_permit(&required_scope, operation.data_class())?;
+        if permit.cancellation.is_cancelled() {
+            return Err(RuntimeDenyReason::TurnCancelled);
+        }
+        permit.reservation = if let Some(accounting) = scoped {
+            Some(accounting.reserve(operation, provider)?)
+        } else {
+            self.gate.reserve_provider(operation, provider)?
+        };
+        permit.cancellation.bind_accounting_operation(
+            permit
+                .reservation
+                .as_ref()
+                .and_then(|reservation| reservation.operation_id()),
+        );
+        permit.cancellation.bind_financial_limit(
+            permit
+                .reservation
+                .as_ref()
+                .and_then(|reservation| reservation.dispatch_limit()),
+        );
+        // Durable reservation can overlap revocation. Do not dispatch a
+        // cancelled permit even when the owner transaction succeeded.
+        if permit.cancellation.is_cancelled() {
+            return Err(RuntimeDenyReason::TurnCancelled);
+        }
+        Ok(permit)
+    }
+}

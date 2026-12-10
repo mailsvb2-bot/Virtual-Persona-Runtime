@@ -1,9 +1,14 @@
 mod evidence;
 mod memory_port;
+pub use memory_port::prune_owner_dialogue_store;
 mod owner_capture;
 mod owner_context;
 mod persona_file_io;
+#[cfg(target_os = "linux")]
+mod persona_linux_crypto;
 mod persona_persistence;
+#[cfg(target_os = "linux")]
+pub use persona_persistence::migrate_linux_persona_encryption;
 mod persona_store_lease;
 mod persona_transaction;
 mod provider_credentials;
@@ -18,6 +23,7 @@ mod rt1_visitor_session_manager;
 mod rt1_workspace;
 mod rt1_workspace_service;
 mod state;
+pub use state::native_clip::NativeClipInput;
 mod voice_diagnostic;
 mod voice_profile;
 #[cfg(windows)]

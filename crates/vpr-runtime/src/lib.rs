@@ -10,6 +10,7 @@ mod error;
 mod execution_gate;
 mod media_delivery;
 mod media_timeline;
+mod native_clip;
 mod output;
 mod provider;
 mod provider_accounting;

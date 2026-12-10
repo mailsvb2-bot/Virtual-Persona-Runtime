@@ -19,6 +19,7 @@ const files = new Map([
   ["/evidence-export.js", "dist/evidence-export.js"],
   ["/vendor/livekit-client.umd.js", "dist/vendor/livekit-client.umd.js"],
   ["/reference-capture.js", "reference-capture.js"],
+  ["/h3-clip.js", "h3-clip.js"],
   ["/mic-worklet.js", "mic-worklet.js"],
 ]);
 const mime = new Map([

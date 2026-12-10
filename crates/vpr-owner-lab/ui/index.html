@@ -177,6 +177,45 @@
       </div>
     </section>
 
+    <section id="owner-dialogue-panel" class="panel" hidden>
+      <h2>Память разговора</h2>
+      <p class="hint">Хранение только в защищённом хранилище Persona. Изменения доступны после закрытия сессии. Сохраняется до 32 последних пар вопрос–ответ; для нового ответа используются до четырёх.</p>
+      <label for="owner-dialogue-days">Срок хранения</label>
+      <select id="owner-dialogue-days">
+        <option value="0">Не сохранять после перезапуска</option>
+        <option value="1">1 день</option><option value="7">7 дней</option>
+        <option value="30">30 дней</option><option value="90">90 дней</option>
+      </select>
+      <button id="owner-dialogue-save" type="button">Сохранить настройки</button>
+      <button id="owner-dialogue-erase" type="button">Удалить историю</button>
+      <p id="owner-dialogue-status" role="status"></p>
+    </section>
+
+    <section id="h3-clip-panel" class="panel" hidden>
+      <h2>MiniMax H3 — видеоролик с голосом</h2>
+      <p class="hint">Экспериментальная генерация клипа, не видеозвонок. Используются утверждённые референсы этой Persona.</p>
+      <label for="h3-clip-engine">Видеодвижок ответа</label>
+      <select id="h3-clip-engine">
+        <option value="h3">MiniMax H3 — последовательные видеоответы</option>
+        <option value="realtime">Настроенный аватар — видеосвязь</option>
+      </select>
+      <button id="h3-engine-apply" type="button">Переключить движок</button>
+      <p id="h3-engine-details" class="hint" role="status"></p>
+      <p class="hint">Переключение завершает текущую сессию. Сохранённая Persona не удаляется. Стоимость зависит от серверного тарифа.</p>
+      <label for="h3-clip-mode">Режим</label>
+      <select id="h3-clip-mode">
+        <option value="dialogue">Диалог с Persona (видеоответ)</option>
+        <option value="preview">Проверка реплики и внешности</option>
+      </select>
+      <label for="h3-clip-prompt">Вопрос Persona или текст реплики</label>
+      <textarea id="h3-clip-prompt" rows="3" maxlength="2000"></textarea>
+      <button id="h3-clip-mic" type="button">Записать вопрос (до 10 секунд)</button>
+      <label><input id="h3-clip-consent" type="checkbox"> Разрешаю генерацию с использованием моих референсов.</label>
+      <div class="row"><button id="h3-clip-generate" type="button">Создать видео</button><button id="h3-clip-cancel" type="button" disabled>Остановить</button><button id="h3-clip-clear" type="button">Удалить предпросмотр</button></div>
+      <p id="h3-clip-status" role="status"></p>
+      <video id="h3-clip-result" controls playsinline hidden></video>
+    </section>
+
     <section id="tts-switch-panel" class="panel" hidden aria-label="Голосовой движок">
       <label for="tts-switch-provider">Движок озвучивания аватара</label>
       <div class="row">
@@ -235,5 +274,7 @@
   <script type="module" src="/app.js"></script>
   <!-- Independent exact-byte evidence export is a protected browser contract. -->
   <script type="module" src="/evidence-export.js"></script>
+  <script type="module" src="/owner-dialogue.js"></script>
+  <script type="module" src="/h3-clip.js"></script>
 </body>
 </html>

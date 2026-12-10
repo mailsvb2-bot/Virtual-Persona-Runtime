@@ -1,5 +1,5 @@
 //! Loopback regressions for the revocable RT1 public HTTP response path.
-use super::relay_rt1_response;
+use super::{relay_revocable_response, response::MAX_RESPONSE_BODY_BYTES};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
@@ -32,11 +32,13 @@ fn rt1_response_relay_returns_at_content_length_while_upstream_keeps_connection_
     let (mut writer, cancellation) =
         CancellableTcpWriter::new(public_socket, Duration::from_secs(2)).unwrap();
     let started = Instant::now();
-    relay_rt1_response(
+    relay_revocable_response(
         upstream_address,
         b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
         &mut writer,
         &cancellation,
+        Duration::from_secs(2),
+        MAX_RESPONSE_BODY_BYTES,
     )
     .unwrap();
     assert!(started.elapsed() < Duration::from_secs(1));
@@ -72,11 +74,13 @@ fn rt1_response_relay_rejects_truncated_content_length_for_delivery_compensation
         .unwrap();
     let (mut writer, cancellation) =
         CancellableTcpWriter::new(public_socket, Duration::from_secs(2)).unwrap();
-    let error = relay_rt1_response(
+    let error = relay_revocable_response(
         upstream_address,
         b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
         &mut writer,
         &cancellation,
+        Duration::from_secs(2),
+        MAX_RESPONSE_BODY_BYTES,
     )
     .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
@@ -108,11 +112,13 @@ fn rt1_response_relay_accepts_close_delimited_tiny_http_response() {
         .unwrap();
     let (mut writer, cancellation) =
         CancellableTcpWriter::new(public_socket, Duration::from_secs(2)).unwrap();
-    relay_rt1_response(
+    relay_revocable_response(
         upstream_address,
         b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
         &mut writer,
         &cancellation,
+        Duration::from_secs(2),
+        MAX_RESPONSE_BODY_BYTES,
     )
     .unwrap();
 

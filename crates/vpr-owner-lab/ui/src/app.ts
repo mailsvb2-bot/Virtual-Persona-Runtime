@@ -401,6 +401,8 @@ let micPendingPcm = new Uint8Array(0);
 let micChunkTail: Promise<void> = Promise.resolve();
 let micUploadFailure: Error | null = null;
 let recording = false;
+type BufferedMicrophone = { chunks: Uint8Array[]; complete: (pcm: number[] | null) => void };
+let bufferedMicrophone: BufferedMicrophone | null = null;
 let recordingTimer: number | null = null;
 let textRequestInFlight = false;
 let voiceRequestInFlight = false;
@@ -1419,7 +1421,12 @@ const renderModalityReadiness = (readiness: ModalityReadinessStatus): void => {
   });
 };
 
-const syncStatus = (): Promise<LabStatus> => {
+let resolveInitialOwnerStatus!: (status: LabStatus) => void;
+export const initialOwnerStatus = new Promise<LabStatus>((resolve) => {
+  resolveInitialOwnerStatus = resolve;
+});
+
+export const syncStatus = (): Promise<LabStatus> => {
   const run = statusSyncTail
     .catch(() => undefined)
     .then(async () => {
@@ -1509,14 +1516,14 @@ const updateControls = (): void => {
   const strictPlaybackBlocked = rt0EvidenceMode && rt0PlaybackPending;
   const textSessionReady = localTextSession && sessionState.backend.session_state === "active"
     && locallyFencedSessionSequence !== evidenceSessionSequence;
-  speakButton.disabled = !(transportReady || textSessionReady) || !textReady || textRequestInFlight || voiceRequestInFlight || strictPlaybackBlocked || audioUnlockRequired;
+  speakButton.disabled = bufferedMicrophone !== null || !(transportReady || textSessionReady) || !textReady || textRequestInFlight || voiceRequestInFlight || strictPlaybackBlocked || audioUnlockRequired;
   const protectedServerStopReady = transportReady && serverEchoStopAvailable();
   interruptButton.disabled = manualInterruptActionInFlight || interruptOperation !== null
     || (!voiceRequestInFlight && !clientInterruptReady && !protectedServerStopReady && !(localVoiceSession && voiceCommandScheduler.hasPendingPlayback));
   resumeAnswerButton.disabled = resumeAnswerRow.hidden || !transportReady
     || voiceRequestInFlight || textRequestInFlight || recording || !liveKitRoom
     || resumeRequestInFlight;
-  voiceButton.disabled = microphoneStarting || (recording
+  voiceButton.disabled = bufferedMicrophone !== null || microphoneStarting || (recording
     ? false
     : !(transportReady || (localVoiceSession && textSessionReady)) || !voiceReady || textRequestInFlight || voiceRequestInFlight
       || (strictPlaybackBlocked && !greetingPlaybackPending) || audioUnlockRequired);
@@ -1931,6 +1938,7 @@ const closePeerTransport = (): void => {
   audioUnlockRequired = false;
   providerPlaybackInFlight = false;
   stopMicrophoneCapture();
+  window.dispatchEvent(new Event("vpr-owner-session-fenced"));
   stopRemoteEvidence();
   providerDataChannel?.close();
   providerDataChannel = null;
@@ -2222,7 +2230,7 @@ const connectLiveKitTransport = async (
   updateControls();
 };
 
-const connectAvatar = async (textOnly = false, voiceOnly = false): Promise<void> => {
+export const connectAvatar = async (textOnly = false, voiceOnly = false): Promise<void> => {
   if (!consent.checked) {
     setStatus("Нужно явное согласие", "error");
     return;
@@ -2382,12 +2390,15 @@ const stopMicrophoneCapture = (): void => {
   micStream = null;
   audioContext = null;
   recording = false;
+  const buffered = bufferedMicrophone;
+  bufferedMicrophone = null;
+  buffered?.complete(null);
   microphoneLevel.value = 0;
   microphoneLevelText.textContent = "Сигнал появится во время записи.";
   updateControls();
 };
 
-const encodeS16Le = (input: Float32Array): ArrayBuffer => {
+export const encodeS16Le = (input: Float32Array): ArrayBuffer => {
   const buffer = new ArrayBuffer(input.length * 2);
   const view = new DataView(buffer);
   input.forEach((sample, index) => {
@@ -2575,6 +2586,20 @@ const switchRecordingMicrophone = async (selectedDeviceId: string): Promise<void
   }
 };
 
+export const ownerMicrophoneConstraints = (): MediaStreamConstraints => {
+  const selectedDeviceId = microphoneSelect.value.trim();
+  return {
+    audio: {
+      ...(selectedDeviceId ? { deviceId: { exact: selectedDeviceId } } : {}),
+      channelCount: 1,
+      sampleRate: 16_000,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+  };
+};
+
 const startMicrophone = async (): Promise<void> => {
   const generation = microphoneSwitchGeneration;
   const assertCurrent = (): void => {
@@ -2588,16 +2613,7 @@ const startMicrophone = async (): Promise<void> => {
   microphoneSelect.disabled = true;
   try {
     const selectedDeviceId = microphoneSelect.value.trim();
-    const stream = await mediaDevices.getUserMedia({
-      audio: {
-        ...(selectedDeviceId ? { deviceId: { exact: selectedDeviceId } } : {}),
-        channelCount: 1,
-        sampleRate: 16_000,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
+    const stream = await mediaDevices.getUserMedia(ownerMicrophoneConstraints());
     try {
       assertCurrent();
     } catch (error) {
@@ -2623,26 +2639,29 @@ const startMicrophone = async (): Promise<void> => {
   micSource = audioContext.createMediaStreamSource(micStream);
   micWorklet = createRuntimeAudioWorkletNode(audioContext, "vpr-mic-capture");
 
-  nextVoiceRequestSequence += 1;
-  const requestSequence = nextVoiceRequestSequence;
-  const sessionSequence = evidenceSessionSequence;
-  if (sessionSequence === 0) throw new Error("VOICE_SESSION_UNAVAILABLE");
-  micRequestSequence = requestSequence;
-  micSessionSequence = sessionSequence;
   micSamplesSent = 0;
-  micPendingPcm = new Uint8Array(0);
-  micChunkTail = Promise.resolve();
-  micUploadFailure = null;
+  if (!bufferedMicrophone) {
+    nextVoiceRequestSequence += 1;
+    const requestSequence = nextVoiceRequestSequence;
+    const sessionSequence = evidenceSessionSequence;
+    if (sessionSequence === 0) throw new Error("VOICE_SESSION_UNAVAILABLE");
+    micRequestSequence = requestSequence;
+    micSessionSequence = sessionSequence;
+    micSamplesSent = 0;
+    micPendingPcm = new Uint8Array(0);
+    micChunkTail = Promise.resolve();
+    micUploadFailure = null;
 
-  const started = await apiEvidenceJson<VoiceStartAck>(
-    "/api/voice/input/start",
-    {},
-    requestSequence,
-    sessionSequence,
-  );
-  assertCurrent();
-  if (started.request_sequence !== requestSequence) {
-    throw new Error("VOICE_STREAM_SEQUENCE_MISMATCH");
+    const started = await apiEvidenceJson<VoiceStartAck>(
+      "/api/voice/input/start",
+      {},
+      requestSequence,
+      sessionSequence,
+    );
+    assertCurrent();
+    if (started.request_sequence !== requestSequence) {
+      throw new Error("VOICE_STREAM_SEQUENCE_MISMATCH");
+    }
   }
 
   micWorklet.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
@@ -2655,24 +2674,26 @@ const startMicrophone = async (): Promise<void> => {
     microphoneLevelText.textContent = rms < 0.001
       ? "Сигнал почти нулевой — браузер не получает слышимый звук с выбранного микрофона."
       : `Сигнал есть · RMS ${rms.toFixed(4)}`;
-    const remaining = MAX_VOICE_SAMPLES - micSamplesSent;
+    const remaining = Math.min(MAX_VOICE_SAMPLES - micSamplesSent, bufferedMicrophone ? 160_000 - micSamplesSent : MAX_VOICE_SAMPLES);
     if (remaining <= 0) {
       void finishMicrophoneTurn();
       return;
     }
     const bounded = samples.length > remaining ? samples.subarray(0, remaining) : samples;
     if (bounded.length === 0) return;
-    appendMicrophonePcm(new Uint8Array(encodeS16Le(bounded)));
+    const bytes = new Uint8Array(encodeS16Le(bounded));
+    if (bufferedMicrophone) bufferedMicrophone.chunks.push(bytes);
+    else appendMicrophonePcm(bytes);
     micSamplesSent += bounded.length;
-    if (micSamplesSent >= MAX_VOICE_SAMPLES) void finishMicrophoneTurn();
+    if (micSamplesSent >= (bufferedMicrophone ? 160_000 : MAX_VOICE_SAMPLES)) void finishMicrophoneTurn();
   };
   recording = true;
   microphoneSelect.disabled = false;
   micSource.connect(micWorklet);
   micWorklet.connect(audioContext.destination);
-  recordingTimer = window.setTimeout(() => void finishMicrophoneTurn(), AUTO_STOP_MILLIS);
+  recordingTimer = window.setTimeout(() => void finishMicrophoneTurn(), bufferedMicrophone ? 10_000 : AUTO_STOP_MILLIS);
   setStatus(
-    "Слушаю… PCM передаётся в распознавание во время речи; нажмите ещё раз, чтобы закончить",
+    bufferedMicrophone ? "Записываю вопрос для видеоответа…" : "Слушаю… PCM передаётся в распознавание во время речи; нажмите ещё раз, чтобы закончить",
     "ready",
   );
   updateControls();
@@ -2680,6 +2701,19 @@ const startMicrophone = async (): Promise<void> => {
 
 const finishMicrophoneTurn = async (): Promise<void> => {
   if (!recording) return;
+  if (bufferedMicrophone) {
+    const capture = bufferedMicrophone;
+    bufferedMicrophone = null;
+    stopMicrophoneCapture();
+    const pcm = new Uint8Array(capture.chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of capture.chunks) {
+      pcm.set(chunk, offset);
+      offset += chunk.length;
+    }
+    capture.complete(pcm.length ? Array.from(pcm) : null);
+    return;
+  }
   const requestSequence = micRequestSequence;
   const sessionSequence = micSessionSequence;
   const samplesSent = micSamplesSent;
@@ -2941,8 +2975,43 @@ const finishMicrophoneTurn = async (): Promise<void> => {
   }
 };
 
+export const captureOwnerPcm = async (complete: (pcm: number[] | null) => void): Promise<void> => {
+  if (microphoneStarting || recording || voiceRequestInFlight || textRequestInFlight
+      || sessionState.backend.session_state !== "active" || !localTextSession || localVoiceSession) {
+    throw new Error("MIC_CAPTURE_UNAVAILABLE");
+  }
+  microphoneStarting = true;
+  bufferedMicrophone = { chunks: [], complete };
+  updateControls();
+  try {
+    await startMicrophone();
+  } catch (error) {
+    stopMicrophoneCapture();
+    throw error;
+  } finally {
+    microphoneStarting = false;
+    updateControls();
+  }
+};
+
+export const finishOwnerPcm = (): void => {
+  if (bufferedMicrophone) {
+    if (recording) void finishMicrophoneTurn();
+    else stopMicrophoneCapture();
+  }
+};
+
+export const cancelOwnerPcm = (): void => {
+  if (bufferedMicrophone) stopMicrophoneCapture();
+};
+
+export const ownerPcmSessionSequence = (): number => {
+  return localTextSession && !localVoiceSession && sessionState.backend.session_state === "active"
+    && locallyFencedSessionSequence !== evidenceSessionSequence ? evidenceSessionSequence : 0;
+};
+
 const toggleVoice = async (): Promise<void> => {
-  if (microphoneStarting) return;
+  if (bufferedMicrophone || microphoneStarting) return;
   microphoneStarting = true;
   updateControls();
   try {
@@ -3348,7 +3417,7 @@ const resumeInterruptedAnswer = async (): Promise<void> => {
   }
 };
 
-const endSession = async (kind: "revoke" | "close"): Promise<void> => {
+export const endSession = async (kind: "revoke" | "close"): Promise<void> => {
   // A stale tab with no known canonical generation must not issue an
   // unscoped legacy revoke/close that could terminate another owner's turn.
   if (!sessionEndRequest().expected_session_sequence) {
@@ -3475,7 +3544,8 @@ void api<Bootstrap>("/api/bootstrap")
     egressEnabled = bootstrap.egress_enabled;
     rt0EvidenceMode = bootstrap.rt0_evidence_mode === true;
     rt1LocalExperimentEnabled = bootstrap.rt1_local_experiment_enabled === true;
-    await syncStatus();
+    const initialStatus = await syncStatus();
+    resolveInitialOwnerStatus(initialStatus);
     ownerCaptureReviewed = sessionState.backend.owner_context_state === "reviewed";
     if (sessionState.backend.session_audience) audienceSelect.value = sessionState.backend.session_audience;
     if (sessionState.backend.session_audience !== "visitor") {

@@ -6,13 +6,39 @@ use std::path::Path;
 
 pub(crate) fn read_raw(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
-        Ok(raw) => Ok(Some(raw)),
+        Ok(raw) => {
+            #[cfg(target_os = "linux")]
+            if crate::persona_linux_crypto::configured()
+                || raw.starts_with(crate::persona_linux_crypto::PREFIX)
+            {
+                return crate::persona_linux_crypto::open(&raw).map(Some);
+            }
+            Ok(Some(raw))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err("reviewed Persona file store read failed".into()),
     }
 }
 
 pub(crate) fn commit_raw(path: &Path, raw: &[u8]) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    guard_existing_protection(path)?;
+    #[cfg(target_os = "linux")]
+    let encrypted;
+    #[cfg(target_os = "linux")]
+    let raw = if crate::persona_linux_crypto::configured() {
+        encrypted = crate::persona_linux_crypto::seal(raw)?;
+        encrypted.as_slice()
+    } else {
+        raw
+    };
+    #[cfg(target_os = "linux")]
+    if !crate::persona_linux_crypto::configured()
+        && serde_json::from_slice::<serde_json::Value>(raw)
+            .is_ok_and(|value| !value["owner_dialogue"].is_null())
+    {
+        return Err("protected Persona key required for dialogue".into());
+    }
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -71,4 +97,33 @@ pub(crate) fn commit_raw(path: &Path, raw: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&temp);
     }
     commit
+}
+
+#[cfg(target_os = "linux")]
+fn guard_existing_protection(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err("Persona store must be a regular file".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("Persona store metadata unavailable".into()),
+    }
+    let mut prefix = vec![0_u8; crate::persona_linux_crypto::PREFIX.len()];
+    let mut file = fs::File::open(path).map_err(|_| "Persona store unavailable")?;
+    match file.read_exact(&mut prefix) {
+        Ok(()) if prefix == crate::persona_linux_crypto::PREFIX.as_bytes() => {
+            // Authenticate the previous envelope before replacing it. A
+            // configured but incorrect key must not destroy existing history.
+            let mut raw =
+                String::from_utf8(prefix).map_err(|_| "Persona store protection check failed")?;
+            file.read_to_string(&mut raw)
+                .map_err(|_| "Persona store protection check failed")?;
+            crate::persona_linux_crypto::open(&raw).map(|_| ())
+        }
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(()),
+        Err(_) => Err("Persona store protection check failed".into()),
+    }
 }

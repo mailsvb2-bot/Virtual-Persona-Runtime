@@ -216,7 +216,7 @@ class Rt1TextEgressFenceTests(unittest.TestCase):
         admission = controls.split("pub(crate) fn admit_scoped_provider_egress", 1)[1].split(
             "/// Persist an owner-selected ceiling", 1
         )[0]
-        self.assertLess(admission.index("workspace.authorize_visitor("),
+        self.assertLess(admission.index("authority.authorize("),
                         admission.index("require_verified_provider_scope("))
         self.assertLess(admission.index("require_verified_provider_scope("),
                         admission.index("let lease = register()?;"))
@@ -225,7 +225,11 @@ class Rt1TextEgressFenceTests(unittest.TestCase):
         self.assertLess(admission.index("commit_current_record(&record)?;"),
                         admission.index("Ok(lease)"))
         self.assertIn("let _transaction = persona_transaction::begin_workspace(self.transaction)?;", admission)
-        self.assertIn("workspace.authorize_visitor(", admission)
+        self.assertIn("authority.authorize(", admission)
+        accounting = (OWNER / "rt1_provider_accounting.rs").read_text(encoding="utf-8")
+        self.assertIn("workspace.authorize_visitor(", accounting)
+        self.assertIn("service.admit_provider_for_authority(token, self, Some(scope), context, || Ok(()))", accounting)
+        self.assertNotIn(".bind_context(", accounting)
         self.assertIn("register()", admission)
         self.assertNotIn(".text_turn(", admission)
         self.assertNotIn(".voice_turn(", admission)

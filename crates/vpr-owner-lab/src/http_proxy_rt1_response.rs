@@ -4,18 +4,17 @@ use std::net::TcpStream;
 use std::time::Instant;
 use vpr_runtime::TcpWriteRevocation;
 
-use super::{
-    MAX_RESPONSE_BODY_BYTES, ResponseFraming, parse_response_framing, response_header_with_close,
-};
+use super::{ResponseFraming, parse_response_framing_with_limit, response_header_with_close};
 
 pub(crate) fn relay_revocable_response_body(
     upstream: &mut TcpStream,
     header: &[u8],
     deadline: Instant,
     cancellation: &TcpWriteRevocation,
+    max_body: usize,
     mut write: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    let (_, framing) = parse_response_framing(header)?;
+    let (_, framing) = parse_response_framing_with_limit(header, max_body)?;
     let normalized_header = response_header_with_close(header)?;
     write(&normalized_header)?;
     match framing {
@@ -23,10 +22,10 @@ pub(crate) fn relay_revocable_response_body(
             copy_exact_body(upstream, length, deadline, cancellation, &mut write)
         }
         ResponseFraming::Chunked => {
-            relay_chunked_body(upstream, deadline, cancellation, &mut write)
+            relay_chunked_body(upstream, deadline, cancellation, max_body, &mut write)
         }
         ResponseFraming::CloseDelimited => {
-            relay_close_delimited_body(upstream, deadline, cancellation, &mut write)
+            relay_close_delimited_body(upstream, deadline, cancellation, max_body, &mut write)
         }
     }
 }
@@ -139,6 +138,7 @@ fn relay_chunked_body(
     upstream: &mut TcpStream,
     deadline: Instant,
     cancellation: &TcpWriteRevocation,
+    max_body: usize,
     write: &mut impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut total = 0_usize;
@@ -149,7 +149,7 @@ fn relay_chunked_body(
         let size_text = size_line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_text, 16)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP chunk size"))?;
-        if size > MAX_RESPONSE_BODY_BYTES.saturating_sub(total) {
+        if size > max_body.saturating_sub(total) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "RT1 response body too large",
@@ -191,6 +191,7 @@ fn relay_close_delimited_body(
     upstream: &mut TcpStream,
     deadline: Instant,
     cancellation: &TcpWriteRevocation,
+    max_body: usize,
     write: &mut impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut total = 0_usize;
@@ -201,7 +202,7 @@ fn relay_close_delimited_body(
             Ok(0) => return Ok(()),
             Ok(count) => {
                 total = total.saturating_add(count);
-                if total > MAX_RESPONSE_BODY_BYTES {
+                if total > max_body {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "RT1 response body too large",

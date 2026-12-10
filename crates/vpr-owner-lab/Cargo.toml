@@ -36,6 +36,9 @@ vpr-provider-openai-compatible = { path = "../vpr-provider-openai-compatible" }
 vpr-provider-openai-transcription = { path = "../vpr-provider-openai-transcription" }
 vpr-runtime = { path = "../vpr-runtime" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ring = "0.17.14"
+
 [lints]
 workspace = true
 

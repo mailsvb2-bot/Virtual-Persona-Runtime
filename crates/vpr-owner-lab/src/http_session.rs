@@ -165,6 +165,9 @@ fn complete_deferred_session(
     if state.active_session_sequence.load(Ordering::Acquire) != expected_generation {
         return Err(error_response(409, "INVALID_STATE_TRANSITION"));
     }
+    if close && !super::http_h3_clip::gpu_stop_confirmed(state, expected_generation) {
+        return Err(error_response(502, "H3_GPU_STOP_UNCONFIRMED"));
+    }
     if close {
         engine.close()
     } else {
@@ -180,6 +183,7 @@ fn complete_deferred_session(
         state.voice_cancel_requested.store(false, Ordering::Release);
         state.voice_busy.store(false, Ordering::Release);
         *state.session_revocation.lock() = None;
+        *state.h3_session_hold.lock() = None;
         state.active_session_sequence.store(0, Ordering::Release);
         state.session_end_requested.store(false, Ordering::Release);
     }

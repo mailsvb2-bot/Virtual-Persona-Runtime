@@ -164,6 +164,7 @@ pub struct OwnerLabEngine {
     stt: Option<Box<dyn SttPort>>,
     llm: Option<Box<dyn LlmPort>>,
     pub(crate) memory_port: Option<Arc<dyn crate::memory_port::MemoryContextPort>>,
+    pub(crate) owner_dialogue: crate::memory_port::OwnerDialogue,
     tts: Option<Box<dyn TtsPort>>,
     tts_name: Option<String>,
     tts_fallback: Option<Box<dyn TtsPort>>,
@@ -198,6 +199,7 @@ impl OwnerLabEngine {
             stt: None,
             llm: None,
             memory_port: None,
+            owner_dialogue: crate::memory_port::OwnerDialogue::default(),
             tts: None,
             tts_name: None,
             tts_fallback: None,
@@ -238,6 +240,7 @@ impl OwnerLabEngine {
         }
         let context = ReviewedOwnerContext::new(profile).map_err(map_owner_context_error)?;
         self.readiness.reset_for_profile(context.profile())?;
+        self.owner_dialogue = crate::memory_port::OwnerDialogue::default();
         self.reviewed_owner_context = Some(context);
         Ok(())
     }
@@ -320,7 +323,6 @@ impl OwnerLabEngine {
             return Err(LabError::InvalidState);
         }
         self.voice_playback.clear();
-
         self.session_counter = self
             .session_counter
             .checked_add(1)
@@ -428,6 +430,7 @@ impl OwnerLabEngine {
             RealtimeSessionState::Created => return Err(LabError::InvalidState),
         }
         self.session_audience = None;
+        self.owner_dialogue = crate::memory_port::OwnerDialogue::default();
         if self.session_mode == SessionMode::Voice {
             self.voice_playback.clear();
         }
@@ -566,6 +569,7 @@ const fn map_owner_context_error(error: OwnerContextError) -> LabError {
 
 pub mod browser_audio;
 mod client_control;
+pub(crate) mod native_clip;
 mod persistence;
 mod provider_accounting;
 mod readiness;

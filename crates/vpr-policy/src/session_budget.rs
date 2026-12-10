@@ -238,6 +238,12 @@ impl SessionBudget {
         Ok((unbound, awaiting_stop, awaiting_receipt))
     }
 
+    /// Read the original verified context, including already settled operations.
+    #[must_use]
+    pub fn reservation_context(&self, operation: &str) -> Option<&ReservationContext> {
+        self.operations.get(operation)?.context.as_ref()
+    }
+
     /// Enumerate recoverable reservations without releasing any held funds.
     pub fn pending_contexts(&self) -> impl Iterator<Item = (&str, u64, &ReservationContext)> {
         self.operations.iter().filter_map(|(id, entry)| {

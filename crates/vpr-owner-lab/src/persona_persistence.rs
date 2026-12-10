@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -54,6 +53,8 @@ pub(crate) struct PersistedPersonaV2 {
     schema_version: String,
     pub(crate) snapshot: DurableReviewedOwnerContextSnapshot,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owner_dialogue: Option<crate::memory_port::DurableOwnerDialogue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) workspace: Option<OwnerWorkspaceRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) additional_owner_personas: BTreeMap<String, AdditionalOwnerPersona>,
@@ -64,6 +65,7 @@ impl PersistedPersonaV2 {
         Self {
             schema_version: STORE_SCHEMA_V2.into(),
             snapshot,
+            owner_dialogue: None,
             workspace: None,
             additional_owner_personas: BTreeMap::new(),
         }
@@ -93,6 +95,9 @@ impl PersistedPersonaV2 {
                 {
                     return Err("canonical Persona same-version write conflict".into());
                 }
+                if old.snapshot.persona_version == next.snapshot.persona_version {
+                    next.owner_dialogue = old.owner_dialogue;
+                }
                 next.workspace = old.workspace;
                 next.additional_owner_personas = old.additional_owner_personas;
                 if old.snapshot.persona_version < next.snapshot.persona_version {
@@ -111,6 +116,9 @@ impl PersistedPersonaV2 {
     pub(crate) fn validate(self) -> Result<DurableReviewedOwnerContextSnapshot, String> {
         if self.schema_version != STORE_SCHEMA_V2 {
             return Err("reviewed Persona store schema is unsupported".into());
+        }
+        if let Some(dialogue) = &self.owner_dialogue {
+            dialogue.validate(&self.snapshot.persona_id, self.snapshot.persona_version)?;
         }
         let mut known_owner_ids = HashSet::new();
         let mut known_persona_ids = HashSet::new();
@@ -295,14 +303,51 @@ fn explicit_store_path() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Encrypt an existing validated Linux Persona in place before runtime recovery.
+/// # Errors
+/// Denies invalid data, missing key, unsafe paths or failed atomic replacement.
+#[cfg(target_os = "linux")]
+pub fn migrate_linux_persona_encryption() -> Result<(), String> {
+    if !crate::persona_linux_crypto::configured() {
+        return Ok(());
+    }
+    crate::persona_store_lease::require_live_runtime_owner()?;
+    let path = explicit_store_path().ok_or("Persona encryption requires explicit store path")?;
+    let _transaction = persona_transaction::begin_for_path(&path)?;
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("Persona migration metadata unavailable".into()),
+    };
+    if !metadata.is_file() {
+        return Err("Persona migration requires a regular file".into());
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|_| "Persona migration read failed")?;
+    if raw.starts_with(crate::persona_linux_crypto::PREFIX) {
+        let plaintext = crate::persona_linux_crypto::open(&raw)?;
+        let decoded = decode_persisted(&plaintext)?;
+        ReviewedOwnerContext::from_durable_snapshot(&decoded.snapshot)
+            .map_err(|_| "Persona migration snapshot invalid")?;
+        return Ok(());
+    }
+    let decoded = decode_persisted(&raw)?;
+    ReviewedOwnerContext::from_durable_snapshot(&decoded.snapshot)
+        .map_err(|_| "Persona migration snapshot invalid")?;
+    let bytes = if decoded.migrated_legacy {
+        serde_json::to_vec_pretty(&PersistedPersonaV2::new(decoded.snapshot))
+            .map_err(|_| "Persona migration serialization failed")?
+    } else {
+        raw.into_bytes()
+    };
+    persona_file_io::commit_raw(&path, &bytes)
+}
+
 fn load_file(path: &Path) -> Result<Option<DurableReviewedOwnerContextSnapshot>, String> {
     // A legacy migration is a read-modify-commit and must not race a
     // workspace publication from another process.
     let _transaction = persona_transaction::begin_for_path(path)?;
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err("reviewed Persona file store read failed".into()),
+    let Some(raw) = persona_file_io::read_raw(path)? else {
+        return Ok(None);
     };
     let decoded = decode_persisted(&raw)?;
     if decoded.migrated_legacy {

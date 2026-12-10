@@ -219,17 +219,27 @@ export const assertProviderRequests = async (
   expect(stt.every((entry) => entry.bodyLength > 3_000)).toBeTruthy();
   expect(llm.every((entry) => entry.authorization === "Bearer voice-llm-e2e-secret")).toBeTruthy();
 
-  const ownerTextLlm = llm.find((entry) => entry.bodyText.includes("Текстовый вопрос владельца"));
-  const ownerVoiceLlm = llm.find((entry) => entry.bodyText.includes("Привет из браузера"));
-  const scopedVoiceLlms = llm.filter((entry) => entry.bodyText.includes("Что думает владелец?"));
+  const currentQuestion = (entry: { bodyText: string }): string => {
+    const payload = JSON.parse(entry.bodyText) as { messages: Array<{ role: string; content: string }> };
+    const user = payload.messages.find((message) => message.role === "user")?.content ?? "";
+    try {
+      const envelope = JSON.parse(user) as { current_user_input?: string };
+      return envelope.current_user_input ?? user;
+    } catch {
+      return user;
+    }
+  };
+  const ownerTextLlm = llm.find((entry) => currentQuestion(entry).includes("Текстовый вопрос владельца"));
+  const ownerVoiceLlm = llm.find((entry) => currentQuestion(entry).includes("Привет из браузера"));
+  const scopedVoiceLlms = llm.filter((entry) => currentQuestion(entry).includes("Что думает владелец?"));
   const interruptedOwnerVoiceLlm = scopedVoiceLlms.find((entry) =>
     ownerAnswers.some((answer) => entry.bodyText.includes(answer))
   );
-  const failedOwnerLlm = llm.find((entry) => entry.bodyText.includes("Спровоцируй отказ провайдера"));
-  const recoveredOwnerLlm = llm.find((entry) => entry.bodyText.includes("Восстановление после отказа"));
-  const revisedTextLlm = llm.find((entry) => entry.bodyText.includes("Вопрос после исправления владельцем"));
+  const failedOwnerLlm = llm.find((entry) => currentQuestion(entry).includes("Спровоцируй отказ провайдера"));
+  const recoveredOwnerLlm = llm.find((entry) => currentQuestion(entry).includes("Восстановление после отказа"));
+  const revisedTextLlm = llm.find((entry) => currentQuestion(entry).includes("Вопрос после исправления владельцем"));
   const revisedVoiceLlm = scopedVoiceLlms.find((entry) => entry.bodyText.includes(correctedOwnerClaim));
-  const visitorTextLlm = llm.find((entry) => entry.bodyText.includes("Текстовый вопрос visitor"));
+  const visitorTextLlm = llm.find((entry) => currentQuestion(entry).includes("Текстовый вопрос visitor"));
   const visitorVoiceLlm = scopedVoiceLlms.find((entry) =>
     entry.bodyText.includes("Visitor permissions do not expose owner-reviewed personal context")
   );
@@ -245,9 +255,9 @@ export const assertProviderRequests = async (
   expect(revisedVoiceLlm).toBeDefined();
   expect(visitorTextLlm).toBeDefined();
   expect(visitorVoiceLlm).toBeDefined();
-  const visitorOutageLlm = llm.filter((entry) => entry.bodyText.includes("Спровоцируй отказ провайдера")
+  const visitorOutageLlm = llm.filter((entry) => currentQuestion(entry).includes("Спровоцируй отказ провайдера")
     && entry.bodyText.includes("Visitor permissions do not expose owner-reviewed personal context"));
-  const visitorRecoveredLlm = llm.filter((entry) => entry.bodyText.includes("Восстановление после отказа")
+  const visitorRecoveredLlm = llm.filter((entry) => currentQuestion(entry).includes("Восстановление после отказа")
     && entry.bodyText.includes("Visitor permissions do not expose owner-reviewed personal context"));
   expect(visitorOutageLlm).toHaveLength(1);
   expect(visitorRecoveredLlm).toHaveLength(1);
