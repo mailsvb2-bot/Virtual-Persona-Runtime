@@ -77,10 +77,9 @@ impl OwnerLabEngine {
             .map_err(|error| terminalize_provider_error(&turn, error))?;
         turn.begin_output().map_err(LabError::Runtime)?;
         turn.complete().map_err(LabError::Runtime)?;
-        if dialogue {
-            self.memory_after_success(&question, self.turn_counter);
-            self.remember_owner_exchange(&question, &reply);
-        }
+        // A generated MP4 is not a browser playback receipt. Until native
+        // clip delivery has an authenticated acknowledgement, do not persist
+        // this exchange as spoken or feed it into durable memory.
         Ok(clip)
     }
 }

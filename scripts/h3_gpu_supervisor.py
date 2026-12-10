@@ -34,9 +34,22 @@ class Supervisor:
         if fields.get("ActiveState") != "inactive" or fields.get("MainPID") != "0":
             raise RuntimeError("worker stop unconfirmed")
 
+    def recover_at_startup(self):
+        """Quarantine any pre-existing journal before accepting ARM requests."""
+        with self.lock:
+            self.stop_worker()
+            try:
+                job = self.journal.read_text(encoding="ascii")
+            except FileNotFoundError:
+                return
+            if not JOB.fullmatch(job):
+                raise ValueError("invalid recovery journal")
+            self.stopped = job
+
     def arm(self, job, millis):
         with self.lock:
-            if self.active is not None or not JOB.fullmatch(job):
+            if (not isinstance(job, str) or not JOB.fullmatch(job)
+                    or self.active is not None or self.stopped == job):
                 raise ValueError("unresolved worker lease")
             if type(millis) is not int or not 1 <= millis <= 300000:
                 raise ValueError("invalid deadline")
@@ -57,6 +70,7 @@ class Supervisor:
                 systemctl("start", UNIT)
             except Exception:
                 self.stop_worker()
+                self.stopped = job
                 self.active = None
                 raise
 
@@ -112,7 +126,7 @@ def main():
     if len(secret) < 32 or not args.journal.is_absolute():
         parser.error("private journal and strong supervisor token required")
     supervisor = Supervisor(args.journal)
-    supervisor.stop_worker()
+    supervisor.recover_at_startup()
     import hmac
 
     class Handler(http.server.BaseHTTPRequestHandler):

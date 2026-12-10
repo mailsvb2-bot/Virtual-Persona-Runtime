@@ -87,6 +87,7 @@ impl OwnerLabEngine {
         }
         let context = ReviewedOwnerContext::from_durable_snapshot(snapshot)
             .map_err(map_owner_context_error)?;
+        self.readiness.reset_for_profile(context.profile())?;
         self.owner_dialogue = crate::memory_port::OwnerDialogue::default();
         self.reviewed_owner_context = Some(context);
         Ok(())
