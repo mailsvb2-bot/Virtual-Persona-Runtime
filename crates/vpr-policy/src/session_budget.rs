@@ -452,7 +452,10 @@ impl SessionBudget {
     pub fn receipt_used(&self, provider: &str, reference: &str, except: Option<&str>) -> bool {
         self.operations.iter().any(|(id, entry)| {
             except != Some(id.as_str())
-                && entry.context.as_ref().is_some_and(|c| c.provider == provider)
+                && entry
+                    .context
+                    .as_ref()
+                    .is_some_and(|c| c.provider == provider)
                 && entry.receipt_ref.as_deref() == Some(reference)
         })
     }
