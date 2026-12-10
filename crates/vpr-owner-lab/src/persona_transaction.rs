@@ -154,6 +154,7 @@ mod tests {
 
     #[test]
     fn competing_process_cannot_enter_uncommitted_persona_transaction() {
+        static PROBE_LOCK: Mutex<()> = Mutex::new(());
         let path = std::env::temp_dir().join(format!(
             "vpr-multiprocess-{}-{}.json",
             std::process::id(),
@@ -162,7 +163,9 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let held = begin_for_path(&path).unwrap();
+        // This probe tests the OS lock, not the process-global mutex. Holding
+        // that mutex across a child process would starve unrelated parallel tests.
+        let held = begin_with_mutex(&PROBE_LOCK, Some(&path)).unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
             .arg("persona_transaction::tests::child_transaction_lock_probe")
