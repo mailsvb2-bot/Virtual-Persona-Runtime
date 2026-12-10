@@ -19,6 +19,20 @@ pub(crate) struct ProviderExecutionPermit {
     #[allow(dead_code)] // Held for its Drop side effect, never read as a value.
     pub(crate) active_egress: Option<ProviderEgressGuard>,
     pub(crate) reservation: Option<Box<dyn ProviderReservation>>,
+    pub(crate) dispatched: std::sync::atomic::AtomicBool,
+}
+
+impl Drop for ProviderExecutionPermit {
+    fn drop(&mut self) {
+        // Only this linear permit knows whether provider I/O was admitted.
+        // A crash or uncertain dispatch retains the original durable hold.
+        if !self.dispatched.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(reservation) = &self.reservation
+            && reservation.cancel_before_dispatch().is_err()
+        {
+            eprintln!("VPR undispatched reservation cancellation failed; hold retained");
+        }
+    }
 }
 
 impl ProviderExecutionPermit {
@@ -35,6 +49,9 @@ impl ProviderExecutionPermit {
         if self.cancellation.is_cancelled() {
             return Err(RuntimeDenyReason::TurnCancelled.into());
         }
+        // A stream retains the same permit for subsequent chunk reads.
+        self.dispatched
+            .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 

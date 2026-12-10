@@ -94,6 +94,8 @@
       el("rights-id").value = "";
     }
     el("owner-refresh").disabled = visitorOnly || ownerBusy || !key;
+    el("owner-claims-load").disabled = Boolean(visitorOnly || ownerBusy || !authorized);
+    if (!authorized) el("owner-claims").replaceChildren();
     el("provision").disabled = visitorOnly || ownerBusy || Boolean(key);
     el("publish").disabled = visitorOnly || ownerBusy || !authorized || publication === "published";
     el("pause").disabled = visitorOnly || ownerBusy || !authorized || publication !== "published";
@@ -391,6 +393,37 @@
     if (path.endsWith("/revoke")) clearOwnerInvite();
     await refreshOwnerStatus();
   }
+
+  el("owner-claims-load").addEventListener("click", () => busy(async () => {
+    const token = ownerToken();
+    const epoch = ownerStatusEpoch;
+    const snapshot = await api("/api/rt1/owner/claims", { owner_token: token });
+    if (epoch !== ownerStatusEpoch || ownerSnapshotToken !== token ||
+        snapshot.persona_version !== ownerSnapshot?.persona_version) return;
+    const list = el("owner-claims");
+    list.replaceChildren();
+    for (const claim of snapshot.claims) {
+      const row = document.createElement("div");
+      const label = document.createElement("p");
+      label.textContent = claim.kind + " · редакция " + claim.revision;
+      const input = document.createElement("textarea");
+      input.value = claim.statement;
+      input.setAttribute("aria-label", "Утверждение " + claim.claim_id);
+      const save = document.createElement("button");
+      save.type = "button";
+      save.textContent = "Подтвердить исправление";
+      save.addEventListener("click", () => busy(async () => {
+        if (epoch !== ownerStatusEpoch || ownerSnapshotToken !== token) return;
+        if (!window.confirm("Сохранить новую версию Persona и отозвать старую публикацию?")) return;
+        await mutateOwnerControls("/api/rt1/owner/claims/correct", {
+          claim_id: claim.claim_id, statement: input.value, kind: claim.kind
+        });
+        list.replaceChildren();
+      }));
+      row.append(label, input, save);
+      list.append(row);
+    }
+  }));
 
   el("budget-save").addEventListener("click", () => busy(async () => {
     const raw = el("budget-limit").value.trim();

@@ -250,7 +250,7 @@ fn capture_error_response(error: OwnerCaptureError) -> HttpResponse {
     }
 }
 
-fn parse_claim_kind(value: &str) -> Option<ClaimKind> {
+pub(crate) fn parse_claim_kind(value: &str) -> Option<ClaimKind> {
     match value {
         "factual" => Some(ClaimKind::Factual),
         "opinion" => Some(ClaimKind::Opinion),

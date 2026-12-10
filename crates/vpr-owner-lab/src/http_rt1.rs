@@ -1,5 +1,4 @@
-//! Localhost-only RT1 browser entry. Uses the existing owner workspace and
-//! visitor conversation, never the owner RT0 engine as a visitor's authority.
+//! RT1 local browser entry using the owner workspace and visitor conversation as authority.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -213,6 +212,8 @@ pub(super) fn route_post(
     }
     let result = match path {
         "/api/rt1/owner/status" => owner_status(request),
+        "/api/rt1/owner/claims" => owner_controls::owner_claims(request),
+        "/api/rt1/owner/claims/correct" => owner_controls::owner_claim_correct(request),
         "/api/rt1/owner/budget" => owner_controls::owner_budget(request),
         "/api/rt1/owner/rights/revoke" => owner_controls::owner_rights_revoke(request),
         "/api/rt1/owner/provision" => owner_provision(request),

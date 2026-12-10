@@ -22,6 +22,42 @@ struct OwnerRightsRevoke {
     representation_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerClaimCorrection {
+    owner_token: String,
+    expected_persona_version: u64,
+    claim_id: String,
+    statement: String,
+    kind: String,
+}
+
+pub(super) fn owner_claims(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerToken = parse_json(request)?;
+    let claims = Rt1OwnerController::new()
+        .additional_owner_claims(&body.owner_token)
+        .map_err(|_| error_response(403, "RT1_OWNER_CLAIMS_DENIED"))?;
+    Ok(json_response(200, &claims))
+}
+
+pub(super) fn owner_claim_correct(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerClaimCorrection = parse_json(request)?;
+    let id = vpr_domain::ClaimId::new(body.claim_id)
+        .map_err(|_| error_response(400, "INVALID_INPUT"))?;
+    let kind = crate::http_owner_capture::parse_claim_kind(&body.kind)
+        .ok_or_else(|| error_response(400, "INVALID_INPUT"))?;
+    Rt1OwnerController::new()
+        .correct_additional_owner_claim(
+            &body.owner_token,
+            body.expected_persona_version,
+            &id,
+            body.statement,
+            kind,
+        )
+        .map_err(|_| error_response(409, "RT1_OWNER_CLAIM_CORRECTION_DENIED"))?;
+    Ok(json_response(200, &serde_json::json!({"ok": true})))
+}
+
 pub(super) fn owner_budget(request: &mut tiny_http::Request) -> Rt1HttpResult {
     let body: OwnerBudget = parse_json(request)?;
     Rt1OwnerController::new()

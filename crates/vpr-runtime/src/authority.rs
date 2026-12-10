@@ -241,6 +241,7 @@ impl AuthorizationController {
                 ),
                 active_egress: None,
                 reservation: None,
+                dispatched: std::sync::atomic::AtomicBool::new(false),
             }),
             EgressDecision::LocalOnly(_) => Err(RuntimeDenyReason::LocalOnlyRequired),
             EgressDecision::Deny(EgressReason::ConsentRequired) => {

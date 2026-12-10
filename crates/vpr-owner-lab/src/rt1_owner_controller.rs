@@ -210,6 +210,37 @@ impl Rt1OwnerController {
         self.workspace.owner_status(owner_token)
     }
 
+    /// Read only the authenticated additional owner's reviewed claims.
+    /// # Errors
+    /// Denies invalid credentials or unavailable canonical state.
+    pub fn additional_owner_claims(
+        &self,
+        token: &str,
+    ) -> Result<crate::ReviewedOwnerContextSnapshot, String> {
+        self.workspace.additional_owner_claims(token)
+    }
+
+    /// Correct one claim through the existing versioned owner transaction.
+    /// # Errors
+    /// Denies stale versions, invalid credentials or invalid corrections.
+    pub fn correct_additional_owner_claim(
+        &self,
+        token: &str,
+        version: u64,
+        id: &vpr_domain::ClaimId,
+        statement: String,
+        kind: vpr_domain::ClaimKind,
+    ) -> Result<(), String> {
+        self.workspace.correct_additional_owner_claim(
+            token,
+            version,
+            id,
+            statement,
+            kind,
+            &self.visitors,
+        )
+    }
+
     /// Persist the authenticated owner's spending ceiling.
     ///
     /// # Errors

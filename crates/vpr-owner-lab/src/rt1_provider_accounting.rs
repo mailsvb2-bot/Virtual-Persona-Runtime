@@ -219,6 +219,12 @@ impl vpr_runtime::ProviderReservation for OwnerProviderReservation {
             .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
     }
 
+    fn cancel_before_dispatch(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
+        self.workspace
+            .cancel_undispatched_budget(&self.owner_id, &self.operation_id)
+            .map_err(|_| vpr_runtime::RuntimeDenyReason::EgressDenied)
+    }
+
     fn confirm_avatar_stop(&self) -> Result<(), vpr_runtime::RuntimeDenyReason> {
         if self.operation != vpr_runtime::ProviderOperation::Avatar {
             return Err(vpr_runtime::RuntimeDenyReason::EgressDenied);

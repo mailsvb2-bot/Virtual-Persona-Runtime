@@ -9,6 +9,33 @@ pub struct BudgetRecoveryReport {
 }
 
 impl Rt1WorkspaceService {
+    pub(super) fn cancel_undispatched_budget(
+        &self,
+        owner: &str,
+        operation: &str,
+    ) -> Result<(), String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let mut record = super::required_persona()?;
+        let workspace = record
+            .workspace
+            .iter_mut()
+            .chain(
+                record
+                    .additional_owner_personas
+                    .values_mut()
+                    .map(|entry| &mut entry.workspace),
+            )
+            .find(|workspace| workspace.owner_id == owner)
+            .ok_or("provider owner not found")?;
+        workspace
+            .session_budget
+            .as_mut()
+            .ok_or("RT1_BUDGET_REQUIRED")?
+            .cancel_before_dispatch(operation)
+            .map_err(|_| "RT1_BUDGET_CANCELLATION_DENIED")?;
+        super::commit_current_record(&record)
+    }
     /// Record verified avatar STOP in the same canonical owner transaction.
     pub(super) fn confirm_avatar_budget_stop(
         &self,

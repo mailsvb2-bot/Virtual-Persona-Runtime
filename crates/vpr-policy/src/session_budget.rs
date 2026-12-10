@@ -9,6 +9,8 @@ struct Reservation {
     maximum: u64,
     confirmed: Option<u64>,
     #[serde(default)]
+    cancelled_before_dispatch: bool,
+    #[serde(default)]
     context: Option<ReservationContext>,
     #[serde(default)]
     avatar_stop_confirmed: bool,
@@ -108,6 +110,15 @@ impl SessionBudget {
             if entry.maximum == 0 || entry.confirmed.is_some_and(|v| v > entry.maximum) {
                 return Err(BudgetDenial::InvalidLedger);
             }
+            if entry.cancelled_before_dispatch {
+                if entry.confirmed.is_some()
+                    || entry.avatar_session_id.is_some()
+                    || entry.avatar_stop_confirmed
+                {
+                    return Err(BudgetDenial::InvalidLedger);
+                }
+                return Ok(sum);
+            }
             sum.checked_add(entry.confirmed.unwrap_or(entry.maximum))
                 .ok_or(BudgetDenial::InvalidLedger)
         })?;
@@ -125,6 +136,9 @@ impl SessionBudget {
         let mut spent = 0_u64;
         let mut held = 0_u64;
         for entry in self.operations.values() {
+            if entry.cancelled_before_dispatch {
+                continue;
+            }
             if let Some(amount) = entry.confirmed {
                 spent = spent
                     .checked_add(amount)
@@ -158,11 +172,31 @@ impl SessionBudget {
             Reservation {
                 maximum,
                 confirmed: None,
+                cancelled_before_dispatch: false,
                 context: None,
                 avatar_stop_confirmed: false,
                 avatar_session_id: None,
             },
         );
+        Ok(())
+    }
+
+    /// Release a hold only when the runtime proves no provider call began.
+    /// Keep the operation identity as a durable replay tombstone, not a receipt.
+    /// # Errors
+    /// Denies unknown, settled or allocated operations.
+    pub fn cancel_before_dispatch(&mut self, operation: &str) -> Result<(), BudgetDenial> {
+        let entry = self
+            .operations
+            .get_mut(operation)
+            .ok_or(BudgetDenial::UnknownReservation)?;
+        if entry.confirmed.is_some()
+            || entry.avatar_session_id.is_some()
+            || entry.avatar_stop_confirmed
+        {
+            return Err(BudgetDenial::ConflictingReceipt);
+        }
+        entry.cancelled_before_dispatch = true;
         Ok(())
     }
 
@@ -208,7 +242,11 @@ impl SessionBudget {
     pub fn unbound_pending_count(&self) -> usize {
         self.operations
             .values()
-            .filter(|entry| entry.confirmed.is_none() && entry.context.is_none())
+            .filter(|entry| {
+                !entry.cancelled_before_dispatch
+                    && entry.confirmed.is_none()
+                    && entry.context.is_none()
+            })
             .count()
     }
 
@@ -222,7 +260,7 @@ impl SessionBudget {
         let mut awaiting_stop = 0;
         let mut awaiting_receipt = 0;
         for entry in self.operations.values() {
-            if entry.confirmed.is_some() {
+            if entry.confirmed.is_some() || entry.cancelled_before_dispatch {
                 continue;
             }
             match &entry.context {
@@ -247,7 +285,7 @@ impl SessionBudget {
     /// Enumerate recoverable reservations without releasing any held funds.
     pub fn pending_contexts(&self) -> impl Iterator<Item = (&str, u64, &ReservationContext)> {
         self.operations.iter().filter_map(|(id, entry)| {
-            if entry.confirmed.is_none() {
+            if entry.confirmed.is_none() && !entry.cancelled_before_dispatch {
                 entry
                     .context
                     .as_ref()
@@ -268,7 +306,7 @@ impl SessionBudget {
             .operations
             .get(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
-        if entry.confirmed.is_some() {
+        if entry.confirmed.is_some() || entry.cancelled_before_dispatch {
             return Err(BudgetDenial::ConflictingReceipt);
         }
         Ok(())
@@ -299,7 +337,9 @@ impl SessionBudget {
             .operations
             .get(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
-        if entry.confirmed.is_some() || entry.context.is_some() {
+        if !entry.cancelled_before_dispatch
+            && (entry.confirmed.is_some() || entry.context.is_some())
+        {
             Ok(())
         } else {
             Err(BudgetDenial::InvalidOperation)
@@ -381,6 +421,9 @@ impl SessionBudget {
         {
             return Err(BudgetDenial::InvalidOperation);
         }
+        if entry.cancelled_before_dispatch {
+            return Err(BudgetDenial::InvalidOperation);
+        }
         entry.avatar_stop_confirmed = true;
         Ok(())
     }
@@ -393,11 +436,12 @@ impl SessionBudget {
             .operations
             .get(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
-        Ok(entry.avatar_stop_confirmed
-            || entry
-                .context
-                .as_ref()
-                .is_none_or(|context| context.operation_kind != "avatar"))
+        Ok(!entry.cancelled_before_dispatch
+            && (entry.avatar_stop_confirmed
+                || entry
+                    .context
+                    .as_ref()
+                    .is_none_or(|context| context.operation_kind != "avatar")))
     }
 
     /// Record an authenticated, final provider charge. Replaying the same
@@ -431,6 +475,22 @@ impl SessionBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn undispatched_cancellation_retains_identity_without_claiming_a_receipt() {
+        let mut budget = SessionBudget::new(100);
+        budget.reserve("cancelled", 70).unwrap();
+        budget.cancel_before_dispatch("cancelled").unwrap();
+        budget.cancel_before_dispatch("cancelled").unwrap();
+        let raw = serde_json::to_string(&budget).unwrap();
+        let mut restored: SessionBudget = serde_json::from_str(&raw).unwrap();
+        assert_eq!(restored.usage(), Ok((0, 0)));
+        assert_eq!(restored.remaining(), Ok(100));
+        assert_eq!(restored.pending_counts(), Ok((0, 0, 0)));
+        assert!(restored.reserve("cancelled", 70).is_err());
+        assert!(restored.require_continuable("cancelled").is_err());
+        assert!(restored.settle("cancelled", 0).is_err());
+    }
+
     #[test]
     fn avatar_receipt_waits_for_durable_stop() {
         let currency = crate::tariffs::Currency::USD;
