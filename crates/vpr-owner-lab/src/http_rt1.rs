@@ -213,6 +213,8 @@ pub(super) fn route_post(
     }
     let result = match path {
         "/api/rt1/owner/status" => owner_status(request),
+        "/api/rt1/owner/claims" => owner_controls::owner_claims(request),
+        "/api/rt1/owner/claims/correct" => owner_controls::owner_claim_correct(request),
         "/api/rt1/owner/budget" => owner_controls::owner_budget(request),
         "/api/rt1/owner/rights/revoke" => owner_controls::owner_rights_revoke(request),
         "/api/rt1/owner/provision" => owner_provision(request),

@@ -35,6 +35,8 @@
 <button id="provision" type="button" disabled>Создать кабинет владельца</button>
 <label>Ключ владельца <input id="owner-token" type="password" autocomplete="off" placeholder="Ключ владельца"></label>
 <button id="owner-refresh" type="button" disabled>Проверить доступ и состояние</button>
+<button id="owner-claims-load" type="button" disabled>Проверенные утверждения Persona</button>
+<div id="owner-claims" aria-live="polite"></div>
 <p id="owner-state" role="status" aria-live="polite">Введите ключ владельца для загрузки текущей версии и статуса.</p>
 <p id="owner-rights-budget" role="status" aria-live="polite"></p>
 <label>Лимит бюджета (учётные единицы) <input id="budget-limit" type="number" min="0" max="9007199254740991" step="1" disabled></label>
