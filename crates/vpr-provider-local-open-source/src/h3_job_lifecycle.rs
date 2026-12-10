@@ -2,7 +2,7 @@
 #[cfg(unix)]
 use std::fs::File;
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -47,68 +47,70 @@ fn sync_parent(path: &Path) -> Result<(), ProviderError> {
         .map_err(|_| unavailable())
 }
 
+fn remove_outputs(directory: &Path, id: &str) -> Result<(), ProviderError> {
+    if !valid_job_id(id) || !directory.is_absolute() {
+        return Err(unavailable());
+    }
+    let prefix = format!("vpr-h3-{id}_");
+    for entry in std::fs::read_dir(directory).map_err(|_| unavailable())? {
+        let entry = entry.map_err(|_| unavailable())?;
+        if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+            continue;
+        }
+        if !entry.file_type().map_err(|_| unavailable())?.is_file() {
+            return Err(unavailable());
+        }
+        std::fs::remove_file(entry.path()).map_err(|_| unavailable())?;
+    }
+    Ok(())
+}
+
+/// Clean an exact journal after the owner has durably confirmed STOP.
+/// Call only under the exclusive runtime lease before accepting new work.
+/// # Errors
+/// Denies malformed paths, identities and failed filesystem cleanup.
+pub fn cleanup_recovered_h3_job(
+    journal: &Path,
+    output_directory: &Path,
+    job_id: &str,
+) -> Result<(), ProviderError> {
+    if !valid_job_id(job_id)
+        || !journal.is_absolute()
+        || !std::fs::symlink_metadata(output_directory).is_ok_and(|meta| meta.is_dir())
+    {
+        return Err(unavailable());
+    }
+    match std::fs::symlink_metadata(journal) {
+        Ok(meta) if meta.is_file() && meta.len() == 36 => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => return Err(unavailable()),
+    }
+    if std::fs::read_to_string(journal).map_err(|_| unavailable())? != job_id {
+        return Err(unavailable());
+    }
+    remove_outputs(output_directory, job_id)?;
+    JobHold {
+        path: journal.to_owned(),
+    }
+    .release()
+}
+
 impl H3Clip {
     // Called only while the existing owner voice admission is held.
     // The dedicated worker and journal have a single runtime owner.
     pub(super) fn acquire_job(&self) -> Result<JobHold, ProviderError> {
-        match std::fs::symlink_metadata(&self.journal) {
-            Ok(meta) if meta.is_file() && meta.len() == 36 => {
-                let mut file = OpenOptions::new()
-                    .read(true)
-                    .open(&self.journal)
-                    .map_err(|_| unavailable())?;
-                let mut raw = [0_u8; 36];
-                file.read_exact(&mut raw).map_err(|_| unavailable())?;
-                if file.read(&mut [0_u8; 1]).map_err(|_| unavailable())? != 0 {
-                    return Err(unavailable());
-                }
-                let id = std::str::from_utf8(&raw).map_err(|_| unavailable())?;
-                if !valid_job_id(id) || !self.job_is_terminal(id) || !self.queue_excludes_job(id) {
-                    return Err(unavailable());
-                }
-                self.purge_completed_job(id)?;
-                // Do not recover merely from an empty queue: submission could
-                // have been lost. The exact terminal history is mandatory.
-                JobHold {
-                    path: self.journal.clone(),
-                }
-                .release()?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Err(unavailable()),
-        }
+        // An existing hold is released only after the canonical STOP commit.
         JobHold::acquire(&self.journal, &self.job_id)
     }
 
     pub(super) fn release_stopped_job(&self) -> Result<(), ProviderError> {
-        let recorded = std::fs::read_to_string(&self.journal).map_err(|_| unavailable())?;
-        if recorded != self.job_id {
-            return Err(unavailable());
-        }
-        JobHold {
-            path: self.journal.clone(),
-        }
-        .release()
+        cleanup_recovered_h3_job(&self.journal, &self.output_directory, &self.job_id)
     }
 
     // Only the dedicated, operator-configured output directory is scanned.
     // Never delete arbitrary paths supplied by worker history.
     pub(super) fn remove_job_outputs(&self, id: &str) -> Result<(), ProviderError> {
-        if !valid_job_id(id) {
-            return Err(unavailable());
-        }
-        let prefix = format!("vpr-h3-{id}_");
-        for entry in std::fs::read_dir(&self.output_directory).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if !entry.file_name().to_string_lossy().starts_with(&prefix) {
-                continue;
-            }
-            if !entry.file_type().map_err(|_| unavailable())?.is_file() {
-                return Err(unavailable());
-            }
-            std::fs::remove_file(entry.path()).map_err(|_| unavailable())?;
-        }
-        Ok(())
+        remove_outputs(&self.output_directory, id)
     }
 
     // Dedicated worker only: no global free or history deletion on a shared queue.

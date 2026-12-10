@@ -258,35 +258,76 @@ impl Rt1WorkspaceService {
         Ok(true)
     }
 
-    // The local H3 worker is configured only for the primary owner. Recovery
-    // uses its existing journal and supervisor, never a new financial ledger.
-    fn recover_h3_stop(
-        &self,
-        owner: &str,
-        operation: &str,
-        session_id: Option<&str>,
-    ) -> Result<bool, String> {
-        let Some(job_id) = session_id else {
-            return Ok(false);
+    // The single dedicated H3 journal is resolved before new work is accepted.
+    // Read authority under the existing transaction; stop/cleanup outside it.
+    fn recover_h3_journal_before_listener(&self) -> Result<(), String> {
+        use std::path::PathBuf;
+        use vpr_provider_local_open_source::h3_clip::{
+            cleanup_recovered_h3_job, recover_h3_job_stop,
         };
-        if job_id.replace('-', "") != operation {
-            return Ok(false);
+
+        #[derive(serde::Deserialize)]
+        struct RecoveryBinding {
+            job_journal_path: PathBuf,
+            output_directory: PathBuf,
         }
-        let primary = {
+
+        let raw = match std::env::var("VPR_H3_OWNER_PREVIEW") {
+            Ok(raw) => raw,
+            Err(std::env::VarError::NotPresent) => return Ok(()),
+            Err(_) => return Err("H3 recovery configuration invalid".into()),
+        };
+        let binding: RecoveryBinding =
+            serde_json::from_str(&raw).map_err(|_| "H3 recovery configuration invalid")?;
+        if !binding.job_journal_path.is_absolute() || !binding.output_directory.is_absolute() {
+            return Err("H3 recovery paths invalid".into());
+        }
+        match std::fs::symlink_metadata(&binding.job_journal_path) {
+            Ok(meta) if meta.is_file() && meta.len() == 36 => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            _ => return Err("H3 recovery journal invalid".into()),
+        }
+        let job = std::fs::read_to_string(&binding.job_journal_path)
+            .map_err(|_| "H3 recovery journal unreadable")?;
+        let operation = job.replace('-', "");
+        let (owner, ready) = {
             let _transaction = persona_transaction::begin_workspace(self.transaction)?;
-            super::required_persona()?
+            let record = super::required_persona()?;
+            let workspace = record
                 .workspace
                 .as_ref()
-                .is_some_and(|workspace| workspace.owner_id == owner)
+                .ok_or("H3 recovery owner missing")?;
+            let budget = workspace
+                .session_budget
+                .as_ref()
+                .ok_or("H3 recovery budget missing")?;
+            let context = budget
+                .reservation_context(&operation)
+                .ok_or("H3 recovery context missing")?;
+            if context.operation_kind != "avatar"
+                || context.provider != "minimax-h3-comfyui"
+                || context.model != "h3-ref2va"
+                || budget.avatar_session_id(&operation).ok().flatten() != Some(job.as_str())
+            {
+                return Err("H3 recovery identity mismatch".into());
+            }
+            (
+                workspace.owner_id.clone(),
+                budget
+                    .settlement_ready(&operation)
+                    .map_err(|_| "H3 recovery state invalid")?,
+            )
         };
-        if !primary {
-            return Ok(false);
+        recover_h3_job_stop(&job).map_err(|_| "H3 recovery STOP unconfirmed")?;
+        if !ready {
+            self.record_recovered_worker_stop(&owner, &operation, &job)?;
         }
-        if vpr_provider_local_open_source::h3_clip::recover_h3_job_stop(job_id).is_err() {
-            return Ok(false);
-        }
-        self.record_recovered_worker_stop(owner, operation, job_id)?;
-        Ok(true)
+        cleanup_recovered_h3_job(
+            &binding.job_journal_path,
+            &binding.output_directory,
+            &job,
+        )
+        .map_err(|_| "H3 recovery cleanup failed".into())
     }
 
     /// Recover exact reservations using a trusted final-receipt verifier.
@@ -319,6 +360,9 @@ impl Rt1WorkspaceService {
         after_restart: bool,
     ) -> Result<BudgetRecoveryReport, String> {
         crate::persona_store_lease::require_live_runtime_owner()?;
+        if after_restart {
+            self.recover_h3_journal_before_listener()?;
+        }
         let (pending, unbound) = {
             let _transaction = persona_transaction::begin_workspace(self.transaction)?;
             let Some(record) = load_current_record()? else {
@@ -368,20 +412,6 @@ impl Rt1WorkspaceService {
                     session_id.as_deref(),
                 ) else {
                     eprintln!("RT1 budget STOP recovery failed; reserve retained");
-                    report.unresolved += 1;
-                    continue;
-                };
-                confirmed
-            } else if !ready
-                && after_restart
-                && context.operation_kind == "avatar"
-                && context.provider == "minimax-h3-comfyui"
-                && context.model == "h3-ref2va"
-            {
-                let Ok(confirmed) =
-                    self.recover_h3_stop(&owner, &operation, session_id.as_deref())
-                else {
-                    eprintln!("H3 STOP recovery failed; reserve retained");
                     report.unresolved += 1;
                     continue;
                 };

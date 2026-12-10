@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 mod lifecycle;
 #[path = "h3_supervisor.rs"]
 mod supervisor;
+pub use lifecycle::cleanup_recovered_h3_job;
 pub use supervisor::recover_h3_job_stop;
 
 use reqwest::{Url, blocking::Client};
@@ -315,7 +316,6 @@ impl NativeClipPort for H3Clip {
         self.remove_job_outputs(&self.job_id)?;
         // The journal remains until the canonical ledger acknowledges STOP.
         // Dropping the hold does not remove its durable file.
-        let _held_job = job;
         cleanup?;
         result
     }
