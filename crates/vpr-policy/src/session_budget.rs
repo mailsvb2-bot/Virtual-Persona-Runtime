@@ -245,14 +245,12 @@ impl SessionBudget {
             .operations
             .get_mut(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
-        if tariff_settlement_allowed
-            && matches!(context.operation_kind.as_str(), "avatar" | "stt")
+        if tariff_settlement_allowed && matches!(context.operation_kind.as_str(), "avatar" | "stt")
         {
             return Err(BudgetDenial::InvalidOperation);
         }
         if let Some(previous) = &entry.context {
-            if previous != &context
-                || entry.tariff_settlement_allowed != tariff_settlement_allowed
+            if previous != &context || entry.tariff_settlement_allowed != tariff_settlement_allowed
             {
                 return Err(BudgetDenial::ConflictingReceipt);
             }
