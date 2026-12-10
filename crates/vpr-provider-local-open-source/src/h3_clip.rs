@@ -280,8 +280,6 @@ impl NativeClipPort for H3Clip {
         prompt: &str,
         cancellation: &dyn CancellationProbe,
     ) -> Result<NativeClip, ProviderError> {
-        check(cancellation)?;
-        let duration = MAX_WAIT.min(Self::financial_duration(cancellation)?);
         if cancellation
             .accounting_operation_id()
             .and_then(|id| self.reserved_job_identity(id))
@@ -291,6 +289,16 @@ impl NativeClipPort for H3Clip {
             return Err(invalid());
         }
         self.acquire_job()?;
+        let duration = match check(cancellation)
+            .and_then(|()| Self::financial_duration(cancellation))
+        {
+            Ok(duration) => MAX_WAIT.min(duration),
+            Err(error) => {
+                self.supervisor_command("recover", Duration::ZERO)?;
+                self.stopped.store(true, Ordering::Release);
+                return Err(error);
+            }
+        };
         if let Err(error) = check(cancellation) {
             // The exact journal is already durable. Verify that the dedicated
             // worker is stopped before handing STOP to the financial owner.

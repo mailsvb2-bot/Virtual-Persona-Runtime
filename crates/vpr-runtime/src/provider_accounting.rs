@@ -38,6 +38,13 @@ pub trait ProviderReservation: Debug + Send + Sync {
         Err(RuntimeDenyReason::EgressDenied)
     }
 
+    /// Release a reservation proven never to have entered provider I/O.
+    /// # Errors
+    /// Unsupported ledgers retain the hold.
+    fn cancel_before_dispatch(&self) -> Result<(), RuntimeDenyReason> {
+        Err(RuntimeDenyReason::EgressDenied)
+    }
+
     /// Record only authenticated final charges, never estimated usage.
     ///
     /// # Errors
