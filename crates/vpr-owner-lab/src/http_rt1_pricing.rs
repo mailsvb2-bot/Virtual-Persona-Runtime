@@ -172,6 +172,38 @@ impl VerifiedProviderPricing for ServerPricing {
         Some(&contract.evidence_ref)
     }
 
+    fn allows_tariff_settlement(
+        &self,
+        operation: ProviderOperation,
+        provider: &ProviderDescriptor,
+    ) -> bool {
+        let mut matching = self.contracts.iter().filter(|contract| {
+            contract.operation == operation_name(operation)
+                && contract.provider == provider.provider
+                && contract.model == provider.model
+                && contract.representation == provider.representation
+        });
+        let Some(contract) = matching.next() else {
+            return false;
+        };
+        if matching.next().is_some() {
+            return false;
+        }
+        match operation {
+            ProviderOperation::Llm => {
+                contract.final_token_tariff.is_some()
+                    && token_tariff::validate_quote(contract).is_ok()
+            }
+            ProviderOperation::Tts => {
+                (contract.final_speech_tariff.is_some()
+                    && speech_tariff::validate_quote(contract).is_ok())
+                    || (contract.local_no_provider_fee
+                        && matches!(provider.provider.as_str(), "piper" | "windows-sapi"))
+            }
+            _ => false,
+        }
+    }
+
     fn quote(
         &self,
         operation: ProviderOperation,
@@ -233,25 +265,25 @@ impl VerifiedProviderPricing for ServerPricing {
         Err(RuntimeDenyReason::EgressDenied)
     }
 
-    fn confirmed_reserved_charge(
+    fn final_receipt_or_pending(
         &self,
         operation_id: &str,
         operation: ProviderOperation,
         provider: &ProviderDescriptor,
         currency: Currency,
         evidence: &UsageEvidence,
-    ) -> Result<u64, RuntimeDenyReason> {
+    ) -> Result<Option<(u64, Option<String>)>, RuntimeDenyReason> {
         if operation == ProviderOperation::Llm
             && let Some(amount) =
                 token_tariff::confirmed_charge(self, provider, currency, evidence)?
         {
-            return Ok(amount);
+            return Ok(Some((amount, None)));
         }
         if operation == ProviderOperation::Tts {
             if let Some(amount) =
                 speech_tariff::confirmed_charge(self, provider, currency, evidence)?
             {
-                return Ok(amount);
+                return Ok(Some((amount, None)));
             }
             let mut matching = self.contracts.iter().filter(|contract| {
                 contract.operation == "tts"
@@ -266,7 +298,7 @@ impl VerifiedProviderPricing for ServerPricing {
                 && matches!(provider.provider.as_str(), "piper" | "windows-sapi")
                 && evidence.provider_charge_microunits == Some(0)
             {
-                return Ok(0);
+                return Ok(Some((0, None)));
             }
         }
         receipts::charge_or_pending(
@@ -276,8 +308,21 @@ impl VerifiedProviderPricing for ServerPricing {
             provider,
             currency,
             evidence,
-        )?
-        .ok_or(RuntimeDenyReason::EgressDenied)
+        )
+        .map(|charge| charge.map(|(amount, reference)| (amount, Some(reference))))
+    }
+
+    fn confirmed_reserved_charge(
+        &self,
+        operation_id: &str,
+        operation: ProviderOperation,
+        provider: &ProviderDescriptor,
+        currency: Currency,
+        evidence: &UsageEvidence,
+    ) -> Result<u64, RuntimeDenyReason> {
+        self.final_receipt_or_pending(operation_id, operation, provider, currency, evidence)?
+            .map(|(amount, _)| amount)
+            .ok_or(RuntimeDenyReason::EgressDenied)
     }
 
     fn final_charge_or_pending(
@@ -288,20 +333,7 @@ impl VerifiedProviderPricing for ServerPricing {
         currency: Currency,
         evidence: &UsageEvidence,
     ) -> Result<Option<u64>, RuntimeDenyReason> {
-        if operation != ProviderOperation::Avatar
-            && (operation != ProviderOperation::Stt || provider.provider != "deepgram")
-        {
-            return self
-                .confirmed_reserved_charge(operation_id, operation, provider, currency, evidence)
-                .map(Some);
-        }
-        receipts::charge_or_pending(
-            self,
-            operation_id,
-            operation_name(operation),
-            provider,
-            currency,
-            evidence,
-        )
+        self.final_receipt_or_pending(operation_id, operation, provider, currency, evidence)
+            .map(|charge| charge.map(|(amount, _)| amount))
     }
 }

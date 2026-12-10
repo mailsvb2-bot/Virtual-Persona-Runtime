@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 struct Reservation {
     maximum: u64,
     confirmed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_ref: Option<String>,
+    #[serde(default)]
+    tariff_settlement_allowed: bool,
     #[serde(default)]
     cancelled_before_dispatch: bool,
     #[serde(default)]
@@ -172,6 +176,8 @@ impl SessionBudget {
             Reservation {
                 maximum,
                 confirmed: None,
+                receipt_ref: None,
+                tariff_settlement_allowed: false,
                 cancelled_before_dispatch: false,
                 context: None,
                 avatar_stop_confirmed: false,
@@ -209,6 +215,18 @@ impl SessionBudget {
         operation: &str,
         context: ReservationContext,
     ) -> Result<(), BudgetDenial> {
+        self.bind_context_with_policy(operation, context, false)
+    }
+
+    /// Bind an immutable verified tariff exception before any provider I/O.
+    /// # Errors
+    /// Denies conflicting metadata or tariff policy.
+    pub fn bind_context_with_policy(
+        &mut self,
+        operation: &str,
+        context: ReservationContext,
+        tariff_settlement_allowed: bool,
+    ) -> Result<(), BudgetDenial> {
         self.require_currency(context.currency)?;
         self.require_outstanding(operation)?;
         if context.provider.trim().is_empty()
@@ -227,12 +245,18 @@ impl SessionBudget {
             .operations
             .get_mut(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
+        if tariff_settlement_allowed && matches!(context.operation_kind.as_str(), "avatar" | "stt")
+        {
+            return Err(BudgetDenial::InvalidOperation);
+        }
         if let Some(previous) = &entry.context {
-            if previous != &context {
+            if previous != &context || entry.tariff_settlement_allowed != tariff_settlement_allowed
+            {
                 return Err(BudgetDenial::ConflictingReceipt);
             }
         } else {
             entry.context = Some(context);
+            entry.tariff_settlement_allowed = tariff_settlement_allowed;
         }
         Ok(())
     }
@@ -444,12 +468,50 @@ impl SessionBudget {
                     .is_none_or(|context| context.operation_kind != "avatar")))
     }
 
+    /// Check whether an exact provider receipt was consumed by another operation.
+    #[must_use]
+    pub fn receipt_used(&self, provider: &str, reference: &str, except: Option<&str>) -> bool {
+        self.operations.iter().any(|(id, entry)| {
+            except != Some(id.as_str())
+                && entry
+                    .context
+                    .as_ref()
+                    .is_some_and(|c| c.provider == provider)
+                && entry.receipt_ref.as_deref() == Some(reference)
+        })
+    }
+
     /// Record an authenticated, final provider charge. Replaying the same
     /// receipt is harmless. An unknown outcome must not call this method.
     ///
     /// # Errors
     /// Denies missing reservations, conflicting or above-bound receipts.
     pub fn settle(&mut self, operation: &str, amount: u64) -> Result<(), BudgetDenial> {
+        self.settle_with_receipt(operation, amount, None)
+    }
+
+    /// Atomically bind an optional verified receipt to the existing reservation.
+    /// # Errors
+    /// Rejects replay, inconsistent evidence and unready operations.
+    pub fn settle_with_receipt(
+        &mut self,
+        operation: &str,
+        amount: u64,
+        receipt: Option<&str>,
+    ) -> Result<(), BudgetDenial> {
+        if let Some(reference) = receipt {
+            let context = self
+                .reservation_context(operation)
+                .ok_or(BudgetDenial::InvalidOperation)?;
+            if reference.is_empty()
+                || reference.len() > 256
+                || reference.trim() != reference
+                || reference.chars().any(char::is_control)
+                || self.receipt_used(&context.provider, reference, Some(operation))
+            {
+                return Err(BudgetDenial::ConflictingReceipt);
+            }
+        }
         if !self.settlement_ready(operation)? {
             return Err(BudgetDenial::ConflictingReceipt);
         }
@@ -457,8 +519,11 @@ impl SessionBudget {
             .operations
             .get_mut(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
+        if receipt.is_none() && entry.context.is_some() && !entry.tariff_settlement_allowed {
+            return Err(BudgetDenial::ConflictingReceipt);
+        }
         if let Some(previous) = entry.confirmed {
-            return if previous == amount {
+            return if previous == amount && entry.receipt_ref.as_deref() == receipt {
                 Ok(())
             } else {
                 Err(BudgetDenial::ConflictingReceipt)
@@ -468,111 +533,11 @@ impl SessionBudget {
             return Err(BudgetDenial::AboveReservation);
         }
         entry.confirmed = Some(amount);
+        entry.receipt_ref = receipt.map(str::to_owned);
         Ok(())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn undispatched_cancellation_retains_identity_without_claiming_a_receipt() {
-        let mut budget = SessionBudget::new(100);
-        budget.reserve("cancelled", 70).unwrap();
-        budget.cancel_before_dispatch("cancelled").unwrap();
-        budget.cancel_before_dispatch("cancelled").unwrap();
-        let raw = serde_json::to_string(&budget).unwrap();
-        let mut restored: SessionBudget = serde_json::from_str(&raw).unwrap();
-        assert_eq!(restored.usage(), Ok((0, 0)));
-        assert_eq!(restored.remaining(), Ok(100));
-        assert_eq!(restored.pending_counts(), Ok((0, 0, 0)));
-        assert!(restored.reserve("cancelled", 70).is_err());
-        assert!(restored.require_continuable("cancelled").is_err());
-        assert!(restored.settle("cancelled", 0).is_err());
-    }
-
-    #[test]
-    fn avatar_receipt_waits_for_durable_stop() {
-        let currency = crate::tariffs::Currency::USD;
-        let mut budget = SessionBudget::new_denominated(100, currency);
-        budget.reserve("video", 80).unwrap();
-        budget
-            .bind_context(
-                "video",
-                ReservationContext {
-                    operation_kind: "avatar".into(),
-                    provider: "rt1-operation-worker".into(),
-                    model: "durable-aiortc-pcm".into(),
-                    representation: None,
-                    persona_id: "persona".into(),
-                    persona_version: 1,
-                    currency,
-                    contract_evidence_ref: "verified-contract".into(),
-                },
-            )
-            .unwrap();
-        assert_eq!(budget.settlement_ready("video"), Ok(false));
-        assert_eq!(budget.pending_counts(), Ok((0, 1, 0)));
-        assert_eq!(
-            budget.settle("video", 20),
-            Err(BudgetDenial::ConflictingReceipt)
-        );
-        assert_eq!(budget.usage(), Ok((0, 80)));
-        assert_eq!(budget.require_continuable("video"), Ok(()));
-        budget.bind_avatar_session("video", "sender-a").unwrap();
-        assert_eq!(
-            budget.bind_avatar_session("video", "sender-b"),
-            Err(BudgetDenial::ConflictingReceipt)
-        );
-        budget.confirm_avatar_stop("video").unwrap();
-        let raw = serde_json::to_string(&budget).unwrap();
-        let mut restored: SessionBudget = serde_json::from_str(&raw).unwrap();
-        assert_eq!(restored.settlement_ready("video"), Ok(true));
-        assert_eq!(restored.avatar_session_id("video"), Ok(Some("sender-a")));
-        assert_eq!(restored.pending_counts(), Ok((0, 0, 1)));
-        assert_eq!(restored.require_outstanding("video"), Ok(()));
-        assert_eq!(
-            restored.require_continuable("video"),
-            Err(BudgetDenial::InvalidOperation)
-        );
-        assert_eq!(
-            restored.settle("video", 81),
-            Err(BudgetDenial::AboveReservation)
-        );
-        restored.settle("video", 20).unwrap();
-        restored.settle("video", 20).unwrap();
-        assert_eq!(restored.usage(), Ok((20, 0)));
-        assert_eq!(restored.pending_counts(), Ok((0, 0, 0)));
-        assert_eq!(restored.remaining(), Ok(80));
-    }
-
-    #[test]
-    fn unknown_outcomes_retain_funds_and_retries_never_dispatch_twice() {
-        let mut budget = SessionBudget::new(100);
-        assert_eq!(budget.reserve("a", 70), Ok(()));
-        assert_eq!(
-            budget.reserve("a", 70),
-            Err(BudgetDenial::DuplicateOperation)
-        );
-        assert_eq!(budget.reserve("b", 31), Err(BudgetDenial::Exhausted));
-        let raw = serde_json::to_string(&budget).unwrap();
-        let mut budget: SessionBudget = serde_json::from_str(&raw).unwrap();
-        assert_eq!(budget.remaining(), Ok(30));
-        assert_eq!(budget.usage(), Ok((0, 70)));
-        assert_eq!(budget.settle("a", 71), Err(BudgetDenial::AboveReservation));
-        assert_eq!(budget.require_outstanding("a"), Ok(()));
-        assert_eq!(budget.settle("a", 20), Ok(()));
-        assert_eq!(
-            budget.require_outstanding("a"),
-            Err(BudgetDenial::ConflictingReceipt)
-        );
-        assert_eq!(budget.settle("a", 20), Ok(()));
-        assert_eq!(
-            budget.settle("a", 21),
-            Err(BudgetDenial::ConflictingReceipt)
-        );
-        assert_eq!(budget.reserve("b", 80), Ok(()));
-        assert_eq!(budget.remaining(), Ok(0));
-        assert_eq!(budget.usage(), Ok((20, 80)));
-    }
-}
+#[path = "session_budget_tests.rs"]
+mod tests;

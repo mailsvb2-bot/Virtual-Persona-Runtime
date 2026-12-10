@@ -33,7 +33,7 @@ pub(super) fn charge_or_pending(
     provider: &ProviderDescriptor,
     currency: Currency,
     evidence: &UsageEvidence,
-) -> Result<Option<u64>, RuntimeDenyReason> {
+) -> Result<Option<(u64, String)>, RuntimeDenyReason> {
     let deny = RuntimeDenyReason::EgressDenied;
     let mut matching = pricing.contracts.iter().filter(|contract| {
         contract.operation == operation
@@ -56,7 +56,7 @@ pub(super) fn charge_or_pending(
         currency,
         contract_evidence_ref: contract.evidence_ref.clone(),
     };
-    let Some(amount) = inbox_charge(
+    let Some((amount, reference)) = inbox_charge(
         &pricing.owner_id,
         operation_id,
         contract.maximum_charge,
@@ -79,7 +79,7 @@ pub(super) fn charge_or_pending(
     {
         return Err(deny);
     }
-    Ok(Some(amount))
+    Ok(Some((amount, reference)))
 }
 
 // An existing malformed, inaccessible or conflicting receipt is not pending.
@@ -103,7 +103,7 @@ pub(crate) fn recover_charge(
     operation: &str,
     maximum: u64,
     context: &vpr_policy::session_budget::ReservationContext,
-) -> Option<u64> {
+) -> Option<(u64, String)> {
     if let Some(amount) = inbox_charge(owner, operation, maximum, context) {
         return Some(amount);
     }
@@ -121,7 +121,7 @@ fn inbox_charge(
     operation: &str,
     maximum: u64,
     context: &vpr_policy::session_budget::ReservationContext,
-) -> Option<u64> {
+) -> Option<(u64, String)> {
     if operation.len() != 32 || !operation.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
@@ -137,7 +137,7 @@ fn validate_receipt(
     operation: &str,
     maximum: u64,
     context: &vpr_policy::session_budget::ReservationContext,
-) -> Option<u64> {
+) -> Option<(u64, String)> {
     let receipt: Receipt = serde_json::from_slice(raw).ok()?;
     if receipt.operation_id != operation
         || receipt.owner_id != owner
@@ -155,7 +155,7 @@ fn validate_receipt(
     {
         return None;
     }
-    Some(receipt.charge_microunits)
+    Some((receipt.charge_microunits, receipt.provider_receipt_ref))
 }
 
 #[cfg(unix)]
@@ -275,7 +275,7 @@ mod tests {
         budget.bind_context(operation, context.clone()).unwrap();
         let mut restored: SessionBudget =
             serde_json::from_slice(&serde_json::to_vec(&budget).unwrap()).unwrap();
-        assert_eq!(verify(&receipt), Some(20));
+        assert_eq!(verify(&receipt), Some((20, "fixture-only".into())));
         assert!(restored.settle(operation, 20).is_err());
         assert_eq!(restored.usage(), Ok((0, 80)));
         restored.confirm_avatar_stop(operation).unwrap();
@@ -295,10 +295,10 @@ mod tests {
             assert_eq!(restored.usage(), Ok((0, 80)));
         }
         restored
-            .settle(operation, verify(&receipt).unwrap())
+            .settle_with_receipt(operation, verify(&receipt).unwrap().0, Some("fixture-only"))
             .unwrap();
         restored
-            .settle(operation, verify(&receipt).unwrap())
+            .settle_with_receipt(operation, verify(&receipt).unwrap().0, Some("fixture-only"))
             .unwrap();
         assert!(restored.settle(operation, 21).is_err());
         assert_eq!(restored.usage(), Ok((20, 0)));

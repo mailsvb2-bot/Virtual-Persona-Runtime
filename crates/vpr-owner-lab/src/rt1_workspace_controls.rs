@@ -79,7 +79,7 @@ impl Rt1WorkspaceService {
         bearer_token: &str,
         permit: &VisitorPermit,
         scope: Option<&VerifiedProviderScope<'_>>,
-        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str)>,
+        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str, bool)>,
         register: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         self.admit_provider_for_authority(
@@ -96,7 +96,7 @@ impl Rt1WorkspaceService {
         bearer_token: &str,
         authority: &AccountingAuthority,
         scope: Option<&VerifiedProviderScope<'_>>,
-        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str)>,
+        context: Option<(&str, &vpr_integration::ProviderDescriptor, &str, bool)>,
         register: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         crate::persona_store_lease::require_live_runtime_owner()?;
@@ -266,9 +266,45 @@ impl Rt1WorkspaceService {
         operation: &str,
         amount: u64,
     ) -> Result<(), String> {
+        self.settle_provider_receipt(owner_id, operation, amount, None)
+    }
+
+    /// Settle verified billing evidence in the same transaction across all owners.
+    /// # Errors
+    /// Rejects conflicting provider receipt identity or invalid reservations.
+    pub(crate) fn settle_provider_receipt(
+        &self,
+        owner_id: &str,
+        operation: &str,
+        amount: u64,
+        receipt: Option<&str>,
+    ) -> Result<(), String> {
         crate::persona_store_lease::require_live_runtime_owner()?;
         let _transaction = persona_transaction::begin_workspace(self.transaction)?;
         let mut record = required_persona()?;
+        if let Some(reference) = receipt {
+            let mut workspaces = record.workspace.iter().chain(
+                record
+                    .additional_owner_personas
+                    .values()
+                    .map(|entry| &entry.workspace),
+            );
+            let provider = workspaces
+                .clone()
+                .find(|workspace| workspace.owner_id == owner_id)
+                .and_then(|workspace| workspace.session_budget.as_ref())
+                .and_then(|budget| budget.reservation_context(operation))
+                .map(|context| context.provider.as_str())
+                .ok_or("RT1_BUDGET_UNKNOWN_RESERVATION")?;
+            if workspaces.any(|workspace| {
+                workspace.session_budget.as_ref().is_some_and(|budget| {
+                    let except = (workspace.owner_id == owner_id).then_some(operation);
+                    budget.receipt_used(provider, reference, except)
+                })
+            }) {
+                return Err("RT1_BUDGET_CONFLICTING_RECEIPT".into());
+            }
+        }
         let workspace = if record
             .workspace
             .as_ref()
@@ -289,7 +325,7 @@ impl Rt1WorkspaceService {
             .session_budget
             .as_mut()
             .ok_or("RT1_BUDGET_REQUIRED")?
-            .settle(operation, amount)
+            .settle_with_receipt(operation, amount, receipt)
             .map_err(|error| {
                 use vpr_policy::session_budget::BudgetDenial;
                 match error {
@@ -400,14 +436,14 @@ fn bind_verified_provider_context(
     persona_id: &str,
     version: u64,
     scope: &VerifiedProviderScope<'_>,
-    context: (&str, &vpr_integration::ProviderDescriptor, &str),
+    context: (&str, &vpr_integration::ProviderDescriptor, &str, bool),
 ) -> Result<(), String> {
-    let (kind, provider, contract) = context;
+    let (kind, provider, contract, tariff_settlement_allowed) = context;
     workspace
         .session_budget
         .as_mut()
         .ok_or("RT1_BUDGET_REQUIRED")?
-        .bind_context(
+        .bind_context_with_policy(
             scope.operation,
             vpr_policy::session_budget::ReservationContext {
                 operation_kind: kind.to_owned(),
@@ -419,6 +455,7 @@ fn bind_verified_provider_context(
                 currency: scope.currency,
                 contract_evidence_ref: contract.to_owned(),
             },
+            tariff_settlement_allowed,
         )
         .map_err(|_| "RT1_BUDGET_CONTEXT_DENIED".into())
 }
