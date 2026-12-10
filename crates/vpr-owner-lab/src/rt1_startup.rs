@@ -38,6 +38,9 @@ fn reconcile_budget_with_mode(after_restart: bool) -> Result<(), String> {
         cfg!(windows),
         env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH").as_deref(),
     ) {
+        if env::var_os("VPR_H3_OWNER_PREVIEW").is_some() {
+            return Err("H3 requires a durable Persona store for STOP recovery".into());
+        }
         return Ok(());
     }
     let workspace = vpr_owner_lab::Rt1WorkspaceService::new();

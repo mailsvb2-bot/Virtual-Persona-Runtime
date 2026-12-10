@@ -41,6 +41,12 @@ fn default_engine() -> String {
 }
 
 fn binding(engine: &OwnerLabEngine) -> Option<Binding> {
+    if !cfg!(windows)
+        && !std::env::var_os("VPR_OWNER_LAB_PERSONA_STORE_PATH")
+            .is_some_and(|path| !path.is_empty())
+    {
+        return None;
+    }
     let config: Binding =
         serde_json::from_str(&std::env::var("VPR_H3_OWNER_PREVIEW").ok()?).ok()?;
     (engine.reviewed_persona_binding() == Some((&config.persona_id, config.persona_version)))
