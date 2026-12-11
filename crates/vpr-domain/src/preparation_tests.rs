@@ -233,3 +233,35 @@ fn text_cannot_enter_provider_preparation_plane() {
         Err(ReadinessError::TextPreparationNotRequired)
     );
 }
+
+#[test]
+fn restored_projection_rejects_duplicate_and_foreign_attempts() {
+    let profile = reviewed_profile();
+    let mut readiness = PersonaReadiness::from_reviewed_profile(&profile).unwrap();
+    let mut job = readiness
+        .start_preparation(
+            PreparationJobId::new("voice-attempt").unwrap(),
+            Modality::Voice,
+        )
+        .unwrap();
+    job.begin().unwrap();
+    let projection = PersonaReadiness::from_reviewed_jobs(&profile, &[job.clone()]).unwrap();
+    assert_eq!(
+        projection.modality(Modality::Voice),
+        ModalityReadiness::Preparing
+    );
+    assert_eq!(
+        projection.modality(Modality::Video),
+        ModalityReadiness::NotReady
+    );
+    assert!(PersonaReadiness::from_reviewed_jobs(&profile, &[job.clone(), job]).is_err());
+    let foreign = PreparationJob::restore(
+        PreparationJobId::new("foreign").unwrap(),
+        PersonaId::new("foreign-persona").unwrap(),
+        PersonaVersion::new(1).unwrap(),
+        Modality::Voice,
+        PreparationJobState::Queued,
+    )
+    .unwrap();
+    assert!(PersonaReadiness::from_reviewed_jobs(&profile, &[foreign]).is_err());
+}

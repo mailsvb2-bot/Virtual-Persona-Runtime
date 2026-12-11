@@ -57,6 +57,28 @@ impl Rt1WorkspaceService {
         Ok(status)
     }
 
+    /// Persist the dispatch fence before handing work to a trusted executor.
+    ///
+    /// # Errors
+    /// Rejects stale versions, stale jobs, repeated dispatch and invalid credentials.
+    pub fn begin_preparation_dispatch(
+        &self,
+        token: &str,
+        version: u64,
+        kind: ReferenceKind,
+        id: &str,
+    ) -> Result<PreparationStatus, String> {
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let mut record = required_persona()?;
+        let (workspace, _, current) = authenticated_owner_workspace_mut(&mut record, token)?;
+        if version != current {
+            return Err("stale Persona version".into());
+        }
+        let status = workspace.preparation.begin_dispatch(kind, id)?;
+        commit_current_record(&record)?;
+        Ok(status)
+    }
+
     /// Cancel only the exact attempt without claiming external STOP or refund.
     ///
     /// # Errors

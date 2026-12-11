@@ -137,6 +137,23 @@ impl PreparationAttempts {
         Ok(())
     }
 
+    // A durable dispatch marker must precede any provider side effect.
+    // Unknown outcomes cannot be replaced by a new attempt.
+    pub(crate) fn begin_dispatch(
+        &mut self,
+        kind: ReferenceKind,
+        id: &str,
+    ) -> Result<PreparationStatus, String> {
+        let attempt = self.slot(kind).as_mut().ok_or("preparation missing")?;
+        if attempt.job_id != id {
+            return Err("stale preparation attempt".into());
+        }
+        let mut job = attempt.job()?;
+        job.begin().map_err(|e| e.to_string())?;
+        attempt.state = "preparing".into();
+        Ok(attempt.clone())
+    }
+
     // Only undispatched queued attempts are automatically recoverable.
     // Unknown external outcomes are retained, never silently retried.
     pub(crate) fn recover(&self) -> Result<(), String> {
