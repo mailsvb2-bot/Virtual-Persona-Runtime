@@ -6,7 +6,6 @@ mod llm_wire;
 mod owner_explicit;
 mod provider_state;
 mod tts_factory;
-pub(crate) use tts_factory::scoped_preparation_provider;
 use avatar_factory::build_selected_avatar;
 #[cfg(any(windows, test))]
 use avatar_selection::avatar_provider_config_complete_with;
@@ -14,6 +13,7 @@ use avatar_selection::select_environment_avatar_provider_with;
 use owner_explicit::{ProviderSource, provider_value};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
+pub(crate) use tts_factory::scoped_preparation_provider;
 use tts_factory::{build_tts, build_tts_fallback, ensure_avatar_pcm_compatible};
 
 use crate::provider_credentials::ProviderCredentialProfile;

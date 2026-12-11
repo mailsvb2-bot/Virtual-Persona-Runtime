@@ -107,11 +107,8 @@ impl Rt1WorkspaceService {
         if !status.dispatch_unresolved {
             return Ok(true);
         }
-        let provider = scoped_preparation_provider(
-            owner,
-            status.reference.kind,
-            &status.reference.sha256,
-        )?;
+        let provider =
+            scoped_preparation_provider(owner, status.reference.kind, &status.reference.sha256)?;
         if status.configuration_sha256 != Some(provider.configuration) {
             return Ok(false);
         }
@@ -172,11 +169,8 @@ impl Rt1WorkspaceService {
             .representation
             .as_deref()
             .ok_or("preparation representation missing")?;
-        let provider = scoped_preparation_provider(
-            &owner,
-            reference_kind(&admission.binding)?,
-            digest,
-        )?;
+        let provider =
+            scoped_preparation_provider(&owner, reference_kind(&admission.binding)?, digest)?;
         if admission.provider != provider.descriptor
             || admission.binding.configuration_sha256 != provider.configuration
         {

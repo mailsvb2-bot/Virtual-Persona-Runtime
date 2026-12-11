@@ -213,7 +213,9 @@ pub(crate) fn scoped_preparation_provider(
                 _ => Err("configured provider has no preparation adapter".into()),
             }
         }
-        crate::ReferenceKind::Appearance => Err("configured appearance preparation unavailable".into()),
+        crate::ReferenceKind::Appearance => {
+            Err("configured appearance preparation unavailable".into())
+        }
     }
 }
 
