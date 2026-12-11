@@ -100,8 +100,7 @@ impl Rt1WorkspaceService {
             workspace.session_budget.as_ref().ok_or("RT1_BUDGET_REQUIRED")?
                 .require_recoverable_hold(operation)
                 .map_err(|_| "preparation reserve unavailable")?;
-            workspace.preparation.statuses().into_iter()
-                .find(|status| status.job_id == operation)
+            workspace.preparation.find(operation)
                 .ok_or("preparation missing")?
         };
         if !status.dispatch_unresolved {

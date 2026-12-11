@@ -105,11 +105,16 @@ pub(crate) struct PreparationAttempts {
     appearance: Option<PreparationStatus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unresolved: Vec<PreparationStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    completed: Vec<PreparationStatus>,
 }
 
 impl PreparationAttempts {
     pub(crate) fn is_empty(&self) -> bool {
-        self.voice.is_none() && self.appearance.is_none() && self.unresolved.is_empty()
+        self.voice.is_none()
+            && self.appearance.is_none()
+            && self.unresolved.is_empty()
+            && self.completed.is_empty()
     }
 
     fn slot(&mut self, kind: ReferenceKind) -> &mut Option<PreparationStatus> {
@@ -126,6 +131,16 @@ impl PreparationAttempts {
             .chain(self.unresolved.iter())
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn find(&self, id: &str) -> Option<PreparationStatus> {
+        self.voice
+            .iter()
+            .chain(self.appearance.iter())
+            .chain(self.unresolved.iter())
+            .chain(self.completed.iter())
+            .find(|attempt| attempt.job_id == id)
+            .cloned()
     }
 
     pub(crate) fn require_resolved(&self, kind: ReferenceKind) -> Result<(), String> {
@@ -145,9 +160,13 @@ impl PreparationAttempts {
     }
 
     pub(crate) fn invalidate(&mut self, kind: ReferenceKind) -> Result<(), String> {
-        if let Some(mut attempt) = self.slot(kind).take()
-            && is_unresolved(&attempt)
-        {
+        if let Some(mut attempt) = self.slot(kind).take() {
+            if !is_unresolved(&attempt) {
+                if attempt.configuration_sha256.is_some() {
+                    self.completed.push(attempt);
+                }
+                return Ok(());
+            }
             let mut job = attempt.job()?;
             if job.state() != PreparationJobState::Cancelled {
                 job.cancel().map_err(|e| e.to_string())?;
@@ -190,6 +209,17 @@ impl PreparationAttempts {
             }
             attempt.job()?;
         }
+        for attempt in &self.completed {
+            if is_unresolved(attempt)
+                || !matches!(attempt.state.as_str(), "cancelled" | "failed")
+                || attempt.configuration_sha256.is_none()
+                || attempt.reference.persona_id != persona
+                || attempt.reference.persona_version > version
+            {
+                return Err("invalid terminal preparation evidence".into());
+            }
+            attempt.job()?;
+        }
         Ok(())
     }
 
@@ -220,7 +250,11 @@ impl PreparationAttempts {
             configuration_sha256: None,
             external_operation_id: None,
         };
-        *self.slot(kind) = Some(status.clone());
+        if let Some(previous) = self.slot(kind).replace(status.clone())
+            && previous.configuration_sha256.is_some()
+        {
+            self.completed.push(previous);
+        }
         Ok(status)
     }
 
@@ -344,7 +378,9 @@ impl PreparationAttempts {
                     attempt.dispatch_unresolved = false;
                 }
                 if detached {
+                    let terminal = attempt.clone();
                     self.unresolved.retain(|entry| entry.job_id != id);
+                    self.completed.push(terminal);
                 }
             }
             PreparationObservation::Pending | PreparationObservation::Unknown => {}
@@ -355,7 +391,7 @@ impl PreparationAttempts {
     // Only undispatched queued attempts are automatically recoverable.
     // Unknown external outcomes are retained, never silently retried.
     pub(crate) fn recover(&self) -> Result<(), String> {
-        for attempt in self.statuses() {
+        for attempt in self.statuses().iter().chain(self.completed.iter()) {
             attempt.job()?;
         }
         Ok(())
@@ -394,6 +430,33 @@ mod tests {
         assert!(attempts.require_resolved(ReferenceKind::Voice).is_err());
         assert!(attempts.statuses()[0].dispatch_unresolved);
         assert!(attempts.recover().is_ok());
+    }
+
+    #[test]
+    fn detached_cleanup_retains_financial_correlation() {
+        let mut status = validating_attempt();
+        status.configuration_sha256 = Some([3; 32]);
+        let operation = PreparationOperation {
+            binding: status.binding([3; 32]).unwrap(),
+            external_id: "voice-1".into(),
+        };
+        let mut attempts = PreparationAttempts {
+            voice: Some(status),
+            ..PreparationAttempts::default()
+        };
+        attempts.invalidate(ReferenceKind::Voice).unwrap();
+        attempts
+            .apply_observation(&operation, &PreparationObservation::Cancelled)
+            .unwrap();
+        assert!(attempts.require_resolved(ReferenceKind::Voice).is_ok());
+        let terminal = attempts.find("job-1").unwrap();
+        assert_eq!(terminal.state, "cancelled");
+        assert!(!terminal.dispatch_unresolved);
+        assert_eq!(terminal.external_operation_id.as_deref(), Some("voice-1"));
+        let restored: PreparationAttempts =
+            serde_json::from_str(&serde_json::to_string(&attempts).unwrap()).unwrap();
+        assert_eq!(restored.find("job-1"), Some(terminal));
+        assert!(restored.recover().is_ok());
     }
 
     #[test]
