@@ -34,8 +34,17 @@ pub(crate) fn commit_raw(path: &Path, raw: &[u8]) -> Result<(), String> {
     };
     #[cfg(target_os = "linux")]
     if !crate::persona_linux_crypto::configured()
-        && serde_json::from_slice::<serde_json::Value>(raw)
-            .is_ok_and(|value| !value["owner_dialogue"].is_null() || value["workspace"]["references"].is_object() || value["additional_owner_personas"].as_object().is_some_and(|owners| owners.values().any(|owner| owner["workspace"]["references"].is_object())))
+        && serde_json::from_slice::<serde_json::Value>(raw).is_ok_and(|value| {
+            !value["owner_dialogue"].is_null()
+                || value["workspace"]["references"].is_object()
+                || value["additional_owner_personas"]
+                    .as_object()
+                    .is_some_and(|owners| {
+                        owners
+                            .values()
+                            .any(|owner| owner["workspace"]["references"].is_object())
+                    })
+        })
     {
         return Err("protected Persona key required for dialogue".into());
     }

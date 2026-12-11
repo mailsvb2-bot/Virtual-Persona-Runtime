@@ -86,7 +86,9 @@ impl ReferenceAssets {
         media_type: String,
         payload: Vec<u8>,
     ) -> Result<ReferenceSummary, String> {
-        if payload.is_empty() || payload.len() > MAX_BYTES || !valid_media(kind, &media_type, &payload)
+        if payload.is_empty()
+            || payload.len() > MAX_BYTES
+            || !valid_media(kind, &media_type, &payload)
         {
             return Err("unsupported or oversized reference".into());
         }
@@ -163,7 +165,13 @@ mod tests {
         assert!(restored.validate("persona", 3).is_err());
         assert!(
             restored
-                .replace("persona".into(), 2, ReferenceKind::Voice, "audio/wav".into(), vec![1; 44])
+                .replace(
+                    "persona".into(),
+                    2,
+                    ReferenceKind::Voice,
+                    "audio/wav".into(),
+                    vec![1; 44]
+                )
                 .is_err()
         );
         restored.clear(ReferenceKind::Voice);

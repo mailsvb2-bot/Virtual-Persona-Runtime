@@ -11,14 +11,14 @@ use crate::persona_persistence::{PersistedPersonaV2, commit_current_record, load
 use crate::persona_transaction::{self, CANONICAL_TRANSACTION};
 use crate::rt1_visitor_session_manager::{PendingVisitorRevocations, VisitorSessionManager};
 use crate::rt1_workspace::OwnerWorkspaceRecord;
-#[path = "rt1_workspace_references.rs"]
-mod references;
 #[path = "rt1_workspace_accounts.rs"]
 mod accounts;
 #[path = "rt1_budget_recovery.rs"]
 mod budget_recovery;
 #[path = "rt1_workspace_controls.rs"]
 mod controls;
+#[path = "rt1_workspace_references.rs"]
+mod references;
 pub use budget_recovery::BudgetRecoveryReport;
 pub use controls::{VerifiedProviderPricing, VerifiedProviderQuote};
 

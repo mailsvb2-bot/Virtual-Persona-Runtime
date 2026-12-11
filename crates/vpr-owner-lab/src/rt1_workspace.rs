@@ -21,7 +21,10 @@ pub(crate) struct OwnerWorkspaceRecord {
     pub(crate) representation_rights: Vec<vpr_policy::representation_rights::RepresentationGrant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) session_budget: Option<vpr_policy::session_budget::SessionBudget>,
-    #[serde(default, skip_serializing_if = "crate::rt1_reference_assets::ReferenceAssets::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::rt1_reference_assets::ReferenceAssets::is_empty"
+    )]
     pub(crate) references: crate::rt1_reference_assets::ReferenceAssets,
 }
 
@@ -39,7 +42,7 @@ impl OwnerWorkspaceRecord {
                 visitor_token_sha256: None,
                 representation_rights: Vec::new(),
                 session_budget: None,
-                references: Default::default(),
+                references: crate::rt1_reference_assets::ReferenceAssets::default(),
             },
             token,
         ))
@@ -102,7 +105,7 @@ impl OwnerWorkspaceRecord {
     /// Invalidates stale derived/public state in the SAME durable commit that
     /// advances the canonical reviewed Persona revision.
     pub fn on_persona_correction(&mut self, new_persona_version: u64) -> Result<(), String> {
-        self.references = Default::default();
+        self.references = crate::rt1_reference_assets::ReferenceAssets::default();
         if let Some(snapshot) = self.publication.as_ref() {
             let mut publication = CanonicalPublication::from_durable_snapshot(snapshot.clone())
                 .map_err(|_| "invalid canonical publication")?;

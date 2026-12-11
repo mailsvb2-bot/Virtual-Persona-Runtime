@@ -36,7 +36,9 @@ impl Rt1WorkspaceService {
         if version != current {
             return Err("stale Persona version".into());
         }
-        let summary = workspace.references.replace(persona, version, kind, media_type, payload)?;
+        let summary = workspace
+            .references
+            .replace(persona, version, kind, media_type, payload)?;
         commit_current_record(&record)?;
         Ok(summary)
     }
