@@ -71,7 +71,90 @@ fn require_preparation_policy(admission: &PreparationAdmission) -> Result<(), St
     Ok(())
 }
 
+fn elevenlabs_configuration(owner: &str, credential: &crate::StoredTtsCredential) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"vpr-elevenlabs-preparation-v1");
+    for field in [owner, credential.provider.as_str(), credential.endpoint.as_str(),
+        credential.model.as_str(), credential.api_key.as_str()] {
+        digest.update((field.len() as u64).to_be_bytes());
+        digest.update(field.as_bytes());
+    }
+    digest.finalize().into()
+}
+
 impl Rt1WorkspaceService {
+    /// Recover scoped ElevenLabs operations without a new biometric upload.
+    pub(super) fn recover_scoped_preparation(
+        &self,
+        owner: &str,
+        operation: &str,
+    ) -> Result<bool, String> {
+        let status = {
+            let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+            let record = required_persona()?;
+            let workspace = record.workspace.iter()
+                .chain(record.additional_owner_personas.values().map(|entry| &entry.workspace))
+                .find(|workspace| workspace.owner_id == owner)
+                .ok_or("preparation owner missing")?;
+            workspace.session_budget.as_ref().ok_or("RT1_BUDGET_REQUIRED")?
+                .require_recoverable_hold(operation)
+                .map_err(|_| "preparation reserve unavailable")?;
+            workspace.preparation.statuses().into_iter()
+                .find(|status| status.job_id == operation)
+                .ok_or("preparation missing")?
+        };
+        if !status.dispatch_unresolved {
+            return Ok(true);
+        }
+        let profile = crate::rt1_owner_provider_profile::profile_for_owner(owner)?
+            .ok_or("preparation scoped credentials unavailable")?;
+        let credential = profile.profile.tts.ok_or("preparation TTS credentials unavailable")?;
+        if credential.provider != "elevenlabs" || status.reference.kind != ReferenceKind::Voice {
+            return Ok(false);
+        }
+        let configuration = elevenlabs_configuration(owner, &credential);
+        if status.configuration_sha256 != Some(configuration) {
+            return Ok(false);
+        }
+        let provider = vpr_provider_elevenlabs_tts::ElevenLabsPreparation::new(
+            credential.api_key, configuration,
+        ).map_err(|_| "preparation adapter unavailable")?;
+        let observation = self.reconcile_preparation_for_owner(owner, &status, &provider)?;
+        Ok(matches!(observation, PreparationObservation::Created { .. }
+            | PreparationObservation::Cancelled | PreparationObservation::Failed))
+    }
+
+    /// Execute only through the authenticated owner's scoped ElevenLabs credentials.
+    ///
+    /// # Errors
+    /// Denies an absent scoped profile, mismatched binding, rights or budget.
+    pub fn execute_scoped_voice_preparation(
+        &self,
+        token: &str,
+        admission: &PreparationAdmission,
+    ) -> Result<PreparationOperation, String> {
+        let owner = self.owner_status(token)?.owner_id;
+        let profile = crate::rt1_owner_provider_profile::profile_for_owner(&owner)?
+            .ok_or("preparation scoped credentials unavailable")?;
+        let credential = profile.profile.tts.ok_or("preparation TTS credentials unavailable")?;
+        if credential.provider != "elevenlabs"
+            || admission.provider.provider != "elevenlabs"
+            || admission.provider.model != "instant-voice-cloning"
+            || !admission.binding.is_voice()
+        {
+            return Err("preparation provider mismatch".into());
+        }
+        let configuration = elevenlabs_configuration(&owner, &credential);
+        if admission.binding.configuration_sha256 != configuration {
+            return Err("preparation configuration mismatch".into());
+        }
+        let provider = vpr_provider_elevenlabs_tts::ElevenLabsPreparation::new(
+            credential.api_key, configuration,
+        ).map_err(|_| "preparation adapter unavailable")?;
+        self.execute_preparation(token, admission, &provider)
+    }
+
     /// Queue a private attempt for an exact retained reference.
     ///
     /// # Errors
