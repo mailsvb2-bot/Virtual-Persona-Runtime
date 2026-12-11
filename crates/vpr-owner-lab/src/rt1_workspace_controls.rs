@@ -326,15 +326,18 @@ impl Rt1WorkspaceService {
             .session_budget
             .as_mut()
             .ok_or("RT1_BUDGET_REQUIRED")?;
-        if budget.reservation_context(operation).is_some_and(|context| {
-            matches!(
-                context.operation_kind.as_str(),
-                "voice_preparation" | "appearance_preparation"
-            )
-        }) && workspace
-            .preparation
-            .find(operation)
-            .is_none_or(|attempt| attempt.dispatch_unresolved)
+        if budget
+            .reservation_context(operation)
+            .is_some_and(|context| {
+                matches!(
+                    context.operation_kind.as_str(),
+                    "voice_preparation" | "appearance_preparation"
+                )
+            })
+            && workspace
+                .preparation
+                .find(operation)
+                .is_none_or(|attempt| attempt.dispatch_unresolved)
         {
             return Err("RT1_PREPARATION_SETTLEMENT_UNRESOLVED".into());
         }

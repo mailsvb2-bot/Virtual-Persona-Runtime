@@ -80,7 +80,8 @@ impl OwnerWorkspaceRecord {
         if !self.authenticate_owner(owner_token) {
             return Err("owner authorization denied".into());
         }
-        self.preparation.require_resolved(crate::ReferenceKind::Voice)?;
+        self.preparation
+            .require_resolved(crate::ReferenceKind::Voice)?;
         self.preparation
             .require_resolved(crate::ReferenceKind::Appearance)?;
         let mut publication = match &self.publication {
