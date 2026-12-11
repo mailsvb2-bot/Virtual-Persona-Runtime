@@ -3,6 +3,7 @@ use super::{Rt1WorkspaceService, authenticated_owner_workspace_mut, required_per
 use crate::owner_context::ReviewedOwnerContext;
 use crate::persona_persistence::commit_current_record;
 use crate::{PreparationStatus, ReferenceKind, persona_transaction};
+use std::fmt::Write as _;
 use vpr_domain::PreparationJobId;
 
 impl Rt1WorkspaceService {
@@ -34,19 +35,24 @@ impl Rt1WorkspaceService {
         let profile = ReviewedOwnerContext::from_durable_snapshot(snapshot)
             .map_err(|_| "invalid reviewed Persona")?;
         let (workspace, _, _) = authenticated_owner_workspace_mut(&mut record, token)?;
-        let reference = workspace.references.summary(kind).ok_or("reference missing")?.clone();
+        let reference = workspace
+            .references
+            .summary(kind)
+            .ok_or("reference missing")?
+            .clone();
         if reference.persona_id != persona || reference.persona_version != version {
             return Err("stale reference".into());
         }
         let mut random = [0_u8; 16];
         getrandom::fill(&mut random).map_err(|_| "preparation ID unavailable")?;
-        use std::fmt::Write as _;
         let mut id = String::new();
         for byte in random {
             write!(&mut id, "{byte:02x}").expect("writing to String cannot fail");
         }
         let id = PreparationJobId::new(id).map_err(|e| e.to_string())?;
-        let status = workspace.preparation.queue(reference, profile.profile(), id)?;
+        let status = workspace
+            .preparation
+            .queue(reference, profile.profile(), id)?;
         commit_current_record(&record)?;
         Ok(status)
     }

@@ -17,10 +17,10 @@ mod accounts;
 mod budget_recovery;
 #[path = "rt1_workspace_controls.rs"]
 mod controls;
-#[path = "rt1_workspace_references.rs"]
-mod references;
 #[path = "rt1_workspace_preparation.rs"]
 mod preparation;
+#[path = "rt1_workspace_references.rs"]
+mod references;
 pub use budget_recovery::BudgetRecoveryReport;
 pub use controls::{VerifiedProviderPricing, VerifiedProviderQuote};
 

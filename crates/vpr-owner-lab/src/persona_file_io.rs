@@ -41,12 +41,10 @@ pub(crate) fn commit_raw(path: &Path, raw: &[u8]) -> Result<(), String> {
                 || value["additional_owner_personas"]
                     .as_object()
                     .is_some_and(|owners| {
-                        owners
-                            .values()
-                            .any(|owner| {
-                                owner["workspace"]["references"].is_object()
-                                    || owner["workspace"]["preparation"].is_object()
-                            })
+                        owners.values().any(|owner| {
+                            owner["workspace"]["references"].is_object()
+                                || owner["workspace"]["preparation"].is_object()
+                        })
                     })
         })
     {

@@ -63,7 +63,11 @@ impl PreparationAttempts {
     }
 
     pub(crate) fn statuses(&self) -> Vec<PreparationStatus> {
-        self.voice.iter().chain(self.appearance.iter()).cloned().collect()
+        self.voice
+            .iter()
+            .chain(self.appearance.iter())
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn invalidate(&mut self, kind: ReferenceKind) {

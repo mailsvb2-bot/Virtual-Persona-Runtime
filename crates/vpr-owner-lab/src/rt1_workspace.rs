@@ -26,7 +26,10 @@ pub(crate) struct OwnerWorkspaceRecord {
         skip_serializing_if = "crate::rt1_reference_assets::ReferenceAssets::is_empty"
     )]
     pub(crate) references: crate::rt1_reference_assets::ReferenceAssets,
-    #[serde(default, skip_serializing_if = "crate::rt1_preparation::PreparationAttempts::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::rt1_preparation::PreparationAttempts::is_empty"
+    )]
     pub(crate) preparation: crate::rt1_preparation::PreparationAttempts,
 }
 
@@ -204,7 +207,8 @@ impl OwnerWorkspaceRecord {
             return Err("representation rights identity mismatch".into());
         }
         self.references.validate(persona_id, persona_version)?;
-        self.preparation.validate(&self.references, persona_id, persona_version)?;
+        self.preparation
+            .validate(&self.references, persona_id, persona_version)?;
         if let Some(budget) = &self.session_budget {
             budget
                 .remaining()
