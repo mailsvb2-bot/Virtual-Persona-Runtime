@@ -180,9 +180,10 @@ impl PreparationAttempts {
 
     pub(crate) fn revoke_reference(&mut self, digest: &str) -> Result<(), String> {
         for kind in [ReferenceKind::Voice, ReferenceKind::Appearance] {
-            let matches = self.slot(kind).as_ref().is_some_and(|attempt| {
-                attempt.reference.sha256 == digest
-            });
+            let matches = self
+                .slot(kind)
+                .as_ref()
+                .is_some_and(|attempt| attempt.reference.sha256 == digest);
             if matches {
                 self.invalidate(kind)?;
             }
