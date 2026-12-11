@@ -252,6 +252,44 @@ impl PreparationJob {
         self.state
     }
 
+    /// Reconstructs an authenticated durable attempt using the same transitions
+    /// as live execution. Storage must first verify the owner and reference binding.
+    ///
+    /// # Errors
+    /// Rejects text preparation and invalid state transitions.
+    pub fn restore(
+        id: PreparationJobId,
+        persona_id: PersonaId,
+        persona_version: PersonaVersion,
+        modality: Modality,
+        state: PreparationJobState,
+    ) -> Result<Self, ReadinessError> {
+        if modality == Modality::Text {
+            return Err(ReadinessError::TextPreparationNotRequired);
+        }
+        let mut job = Self {
+            id,
+            persona_id,
+            persona_version,
+            modality,
+            state: PreparationJobState::Queued,
+        };
+        // Each stored state has a reachable path in the canonical FSM.
+        let result = match state {
+            PreparationJobState::Queued => Ok(()),
+            PreparationJobState::Preparing => job.begin(),
+            PreparationJobState::Validating => job.begin().and_then(|()| job.begin_validation()),
+            PreparationJobState::Ready => job
+                .begin()
+                .and_then(|()| job.begin_validation())
+                .and_then(|()| job.mark_ready()),
+            PreparationJobState::Failed => job.begin().and_then(|()| job.fail()),
+            PreparationJobState::Cancelled => job.cancel(),
+        };
+        result.map_err(|_| ReadinessError::StalePreparationJob)?;
+        Ok(job)
+    }
+
     /// Starts provider-neutral preparation work.
     ///
     /// # Errors
@@ -376,6 +414,50 @@ mod tests {
         profile.approve_claim(&id).unwrap();
         profile.approve_initial_review().unwrap();
         profile
+    }
+
+    #[test]
+    fn durable_attempt_restore_preserves_identity_and_terminal_fence() {
+        for state in [
+            PreparationJobState::Queued,
+            PreparationJobState::Preparing,
+            PreparationJobState::Validating,
+            PreparationJobState::Ready,
+            PreparationJobState::Failed,
+            PreparationJobState::Cancelled,
+        ] {
+            let mut job = PreparationJob::restore(
+                PreparationJobId::new("durable-job").unwrap(),
+                PersonaId::new("persona").unwrap(),
+                PersonaVersion::new(4).unwrap(),
+                Modality::Voice,
+                state,
+            )
+            .unwrap();
+            assert_eq!(job.state(), state);
+            assert_eq!(job.id().as_str(), "durable-job");
+            assert_eq!(job.persona_id().as_str(), "persona");
+            assert_eq!(job.persona_version().get(), 4);
+            if matches!(
+                state,
+                PreparationJobState::Ready
+                    | PreparationJobState::Failed
+                    | PreparationJobState::Cancelled
+            ) {
+                assert!(job.begin().is_err());
+                assert!(job.cancel().is_err());
+            }
+        }
+        assert!(
+            PreparationJob::restore(
+                PreparationJobId::new("text-job").unwrap(),
+                PersonaId::new("persona").unwrap(),
+                PersonaVersion::new(4).unwrap(),
+                Modality::Text,
+                PreparationJobState::Queued,
+            )
+            .is_err()
+        );
     }
 
     #[test]
