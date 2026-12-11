@@ -128,6 +128,12 @@ class SpeechBridgeContract(unittest.TestCase):
             200,
         )
 
+    def test_clone_voice_identity_is_not_silently_substituted(self):
+        for voice in ("foreign-voice", "vpr-0123456789abcdef0123456789abcdef", "", None):
+            self.assertEqual(self.post(payload={"input": "Привет", "voice": voice})[0], 400)
+        self.assertEqual(self.phrases, [])
+        self.assertEqual(self.post(payload={"input": "Привет", "voice": "local"})[0], 200)
+
     def test_reverse_model_selection_requires_new_provider_configuration(self):
         self.server.shutdown()
         self.server.server_close()

@@ -114,11 +114,11 @@ impl Rt1WorkspaceService {
         }
         let observation =
             self.reconcile_preparation_for_owner(owner, &status, provider.port.as_ref())?;
+        // Resource existence is not terminal: cancellation or quality
+        // rejection may still require provider cleanup under this hold.
         Ok(matches!(
             observation,
-            PreparationObservation::Created { .. }
-                | PreparationObservation::Cancelled
-                | PreparationObservation::Failed
+            PreparationObservation::Cancelled | PreparationObservation::Failed
         ))
     }
 
@@ -145,7 +145,7 @@ impl Rt1WorkspaceService {
                     && status.state == "queued"
                     && status.reference.sha256 == digest
             })
-            .ok_or("queued voice reference missing")?;
+            .ok_or("queued reference missing")?;
         let provider = scoped_preparation_provider(
             &owner.owner_id,
             status.reference.kind,
@@ -252,6 +252,7 @@ impl Rt1WorkspaceService {
             bytes: &payload,
         };
         // Any failure after the durable admission retains the full hold.
+        self.check_preparation_dispatch(token, admission)?;
         let operation = provider
             .start(&input, &cancellation)
             .map_err(|_| "RT1_PREPARATION_OUTCOME_UNRESOLVED")?;
