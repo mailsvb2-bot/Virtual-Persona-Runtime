@@ -98,7 +98,7 @@
     el("reference-panel").disabled = !enabled;
     el("reference-file").disabled = !enabled || !available;
     el("reference-consent").disabled = !enabled || !available;
-    el("reference-retain").disabled = !enabled || !available;
+    el("reference-retain").disabled = !enabled || !available || !el("reference-file").files[0] || !el("reference-consent").checked;
     el("reference-erase").disabled = !enabled;
     if (!snapshot) {
       el("reference-file").value = "";
@@ -480,6 +480,8 @@
     });
     if (epoch !== ownerStatusEpoch || ownerSnapshotToken !== token) return;
     if (!response.ok) throw new Error("Не удалось сохранить референс (RT1_REFERENCE_DENIED).");
+    el("reference-file").value = "";
+    el("reference-consent").checked = false;
     await refreshOwnerStatus();
     if (ownerSnapshotToken === token) message("Референс сохранён. Индивидуальная модель ещё не подготовлена.");
   }));
@@ -489,7 +491,16 @@
     await mutateOwnerControls("/api/rt1/owner/reference-erase", { kind: el("reference-kind").value });
   }));
 
-  el("reference-kind").addEventListener("change", () => renderReferences(ownerSnapshot));
+  el("reference-file").addEventListener("change", () => {
+    el("reference-consent").checked = false;
+    renderOwnerControls();
+  });
+  el("reference-consent").addEventListener("change", renderOwnerControls);
+  el("reference-kind").addEventListener("change", () => {
+    el("reference-file").value = "";
+    el("reference-consent").checked = false;
+    renderOwnerControls();
+  });
   el("preparation-queue").addEventListener("click", () => busy(async () => {
     await mutateOwnerControls("/api/rt1/owner/reference-queue", { kind: el("reference-kind").value });
   }));
