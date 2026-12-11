@@ -121,7 +121,7 @@
     const kind = el("reference-kind").value;
     const relevant = attempts.filter((item) => item.reference?.kind === kind);
     const current = relevant.find((item) => item.reference.persona_version === snapshot.persona_version && items.some((ref) => ref.kind === kind && ref.sha256 === item.reference.sha256));
-    const unresolved = relevant.some((item) => item.dispatch_unresolved || item.state === "preparing");
+    const unresolved = relevant.some((item) => item.dispatch_unresolved || ["preparing", "validating"].includes(item.state));
     const active = current && ["queued", "preparing", "validating"].includes(current.state);
     el("preparation-queue").disabled = !enabled || !available || unresolved || Boolean(active) || !items.some((item) => item.kind === kind);
     el("preparation-cancel").disabled = !enabled || !active;
