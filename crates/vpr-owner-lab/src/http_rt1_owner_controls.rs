@@ -134,3 +134,57 @@ pub(super) fn owner_revoke(request: &mut tiny_http::Request, unpublish: bool) ->
         }),
     ))
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerReference {
+    owner_token: String,
+    expected_persona_version: u64,
+    kind: vpr_owner_lab::ReferenceKind,
+}
+
+pub(super) fn reference_status(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerToken = parse_json(request)?;
+    let references = vpr_owner_lab::Rt1WorkspaceService::new()
+        .reference_status(&body.owner_token)
+        .map_err(|_| error_response(403, "RT1_REFERENCE_DENIED"))?;
+    Ok(json_response(200, &references))
+}
+
+pub(super) fn reference_erase(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerReference = parse_json(request)?;
+    vpr_owner_lab::Rt1WorkspaceService::new()
+        .erase_reference(&body.owner_token, body.expected_persona_version, body.kind)
+        .map_err(|_| error_response(403, "RT1_REFERENCE_DENIED"))?;
+    Ok(json_response(200, &serde_json::json!({"ok": true})))
+}
+
+pub(super) fn reference_retain(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let header = |name| {
+        crate::header_value(request, name)
+            .map(str::to_owned)
+            .ok_or_else(|| error_response(400, "INVALID_INPUT"))
+    };
+    let token = header("X-VPR-Owner-Token")?;
+    let version = header("X-VPR-Persona-Version")?
+        .parse::<u64>()
+        .map_err(|_| error_response(400, "INVALID_INPUT"))?;
+    let kind = match header("X-VPR-Reference-Kind")?.as_str() {
+        "voice" => vpr_owner_lab::ReferenceKind::Voice,
+        "appearance" => vpr_owner_lab::ReferenceKind::Appearance,
+        _ => return Err(error_response(400, "INVALID_INPUT")),
+    };
+    let media = header("X-VPR-Reference-Media-Type")?;
+    if header("X-VPR-Reference-Consent")? != "retain-confirmed" {
+        return Err(error_response(403, "CONSENT_REQUIRED"));
+    }
+    let service = vpr_owner_lab::Rt1WorkspaceService::new();
+    service
+        .reference_status(&token)
+        .map_err(|_| error_response(403, "RT1_REFERENCE_DENIED"))?;
+    let payload = crate::http_json::read_body(request, 2 * 1024 * 1024)?;
+    let result = service
+        .retain_reference(&token, version, kind, media, payload)
+        .map_err(|_| error_response(403, "RT1_REFERENCE_DENIED"))?;
+    Ok(json_response(201, &result))
+}

@@ -20,6 +20,8 @@ mod rt1_remote_media_revocation;
 mod rt1_visitor_conversation;
 mod rt1_visitor_session;
 mod rt1_visitor_session_manager;
+mod rt1_reference_assets;
+pub use rt1_reference_assets::{ReferenceKind, ReferenceSummary};
 mod rt1_workspace;
 mod rt1_workspace_service;
 mod state;
