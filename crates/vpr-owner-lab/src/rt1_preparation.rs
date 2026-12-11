@@ -28,7 +28,10 @@ impl PreparationStatus {
             _ => return Err("unsupported persisted preparation state".into()),
         };
         if self.dispatch_unresolved
-            && !matches!(state, PreparationJobState::Preparing | PreparationJobState::Cancelled)
+            && !matches!(
+                state,
+                PreparationJobState::Preparing | PreparationJobState::Cancelled
+            )
         {
             return Err("invalid unresolved dispatch state".into());
         }
@@ -90,7 +93,10 @@ impl PreparationAttempts {
             ReferenceKind::Appearance => &self.appearance,
         };
         if attempt.as_ref().is_some_and(is_unresolved)
-            || self.unresolved.iter().any(|attempt| attempt.reference.kind == kind)
+            || self
+                .unresolved
+                .iter()
+                .any(|attempt| attempt.reference.kind == kind)
         {
             return Err("preparation dispatch requires reconciliation".into());
         }
@@ -98,16 +104,16 @@ impl PreparationAttempts {
     }
 
     pub(crate) fn invalidate(&mut self, kind: ReferenceKind) -> Result<(), String> {
-        if let Some(mut attempt) = self.slot(kind).take() {
-            if is_unresolved(&attempt) {
-                let mut job = attempt.job()?;
-                if job.state() != PreparationJobState::Cancelled {
-                    job.cancel().map_err(|e| e.to_string())?;
-                }
-                attempt.state = "cancelled".into();
-                attempt.dispatch_unresolved = true;
-                self.unresolved.push(attempt);
+        if let Some(mut attempt) = self.slot(kind).take()
+            && is_unresolved(&attempt)
+        {
+            let mut job = attempt.job()?;
+            if job.state() != PreparationJobState::Cancelled {
+                job.cancel().map_err(|e| e.to_string())?;
             }
+            attempt.state = "cancelled".into();
+            attempt.dispatch_unresolved = true;
+            self.unresolved.push(attempt);
         }
         Ok(())
     }

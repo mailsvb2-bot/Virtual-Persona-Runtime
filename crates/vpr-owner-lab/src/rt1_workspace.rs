@@ -112,7 +112,8 @@ impl OwnerWorkspaceRecord {
     /// advances the canonical reviewed Persona revision.
     pub fn on_persona_correction(&mut self, new_persona_version: u64) -> Result<(), String> {
         self.preparation.invalidate(crate::ReferenceKind::Voice)?;
-        self.preparation.invalidate(crate::ReferenceKind::Appearance)?;
+        self.preparation
+            .invalidate(crate::ReferenceKind::Appearance)?;
         self.references = crate::rt1_reference_assets::ReferenceAssets::default();
         if let Some(snapshot) = self.publication.as_ref() {
             let mut publication = CanonicalPublication::from_durable_snapshot(snapshot.clone())
