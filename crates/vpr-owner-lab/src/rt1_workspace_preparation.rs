@@ -198,6 +198,7 @@ impl Rt1WorkspaceService {
         if version != current {
             return Err("stale Persona version".into());
         }
+        workspace.require_private_preparation()?;
         let owner = workspace.owner_id.clone();
         let snapshot = if let Some(additional) = record.additional_owner_personas.get(&owner) {
             &additional.snapshot
@@ -283,6 +284,7 @@ impl Rt1WorkspaceService {
         {
             return Err("stale preparation binding".into());
         }
+        workspace.require_private_preparation()?;
         let status = workspace
             .preparation
             .begin_dispatch(kind, id, &admission.binding)?;

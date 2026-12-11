@@ -59,6 +59,15 @@ impl OwnerWorkspaceRecord {
         token_matches(&self.owner_token_sha256, token)
     }
 
+    // Reference mutation and provider preparation must not race a live
+    // publication. Reuse the canonical pause/STOP authority before changes.
+    pub(crate) fn require_private_preparation(&self) -> Result<(), String> {
+        if self.status() == Some(PublicationStatus::Published) {
+            return Err("RT1_PREPARATION_REQUIRES_PAUSE".into());
+        }
+        Ok(())
+    }
+
     /// Establish a version-pinned publication after the real server has
     /// independently verified consent, readiness and the cost gate.
     pub fn publish(
@@ -71,6 +80,9 @@ impl OwnerWorkspaceRecord {
         if !self.authenticate_owner(owner_token) {
             return Err("owner authorization denied".into());
         }
+        self.preparation.require_resolved(crate::ReferenceKind::Voice)?;
+        self.preparation
+            .require_resolved(crate::ReferenceKind::Appearance)?;
         let mut publication = match &self.publication {
             Some(state) => CanonicalPublication::from_durable_snapshot(state.clone())
                 .map_err(|_| "invalid canonical publication")?,

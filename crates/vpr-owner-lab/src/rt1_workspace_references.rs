@@ -36,6 +36,7 @@ impl Rt1WorkspaceService {
         if version != current {
             return Err("stale Persona version".into());
         }
+        workspace.require_private_preparation()?;
         let summary = workspace
             .references
             .replace(persona, version, kind, media_type, payload)?;
@@ -60,6 +61,7 @@ impl Rt1WorkspaceService {
         if version != current {
             return Err("stale Persona version".into());
         }
+        workspace.require_private_preparation()?;
         workspace.references.clear(kind);
         workspace.preparation.invalidate(kind)?;
         commit_current_record(&record)
