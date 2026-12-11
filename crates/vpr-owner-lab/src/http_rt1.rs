@@ -187,20 +187,16 @@ pub(super) fn route_post(
     if let Some(response) = memory::route(path, request, state) {
         return Some(response);
     }
-    if path == "/api/rt1/visitor/start" {
-        return Some(guarded_reply(visitor_start(request, state)));
-    }
-    if path == "/api/rt1/visitor/text" {
-        return Some(guarded_reply(visitor_text(request, state)));
-    }
-    if path == "/api/rt1/visitor/voice" {
-        return Some(guarded_reply(visitor_voice(request, state)));
-    }
-    if path == "/api/rt1/visitor/answer" {
-        return Some(guarded_reply(visitor_answer(request, state)));
-    }
-    if path == "/api/rt1/visitor/ice" {
-        return Some(guarded_reply(visitor_ice(request, state)));
+    let visitor = match path {
+        "/api/rt1/visitor/start" => Some(visitor_start(request, state)),
+        "/api/rt1/visitor/text" => Some(visitor_text(request, state)),
+        "/api/rt1/visitor/voice" => Some(visitor_voice(request, state)),
+        "/api/rt1/visitor/answer" => Some(visitor_answer(request, state)),
+        "/api/rt1/visitor/ice" => Some(visitor_ice(request, state)),
+        _ => None,
+    };
+    if let Some(result) = visitor {
+        return Some(guarded_reply(result));
     }
     if let Some(action) = path.strip_prefix("/api/rt1/owner/register/") {
         if let Some(result) = enrollment::route(action, request) {
@@ -215,9 +211,11 @@ pub(super) fn route_post(
         "/api/rt1/owner/claims" => owner_controls::owner_claims(request),
         "/api/rt1/owner/claims/correct" => owner_controls::owner_claim_correct(request),
         "/api/rt1/owner/budget" => owner_controls::owner_budget(request),
-        path if path.starts_with("/api/rt1/owner/reference-") => {
-            owner_controls::reference_route(path, request)
-        }
+        "/api/rt1/owner/reference-status"
+        | "/api/rt1/owner/reference-retain"
+        | "/api/rt1/owner/reference-erase"
+        | "/api/rt1/owner/reference-queue"
+        | "/api/rt1/owner/reference-cancel" => owner_controls::reference_route(path, request),
         "/api/rt1/owner/rights/revoke" => owner_controls::owner_rights_revoke(request),
         "/api/rt1/owner/provision" => owner_provision(request),
         "/api/rt1/owner/publish" => owner_publish(request, state),
