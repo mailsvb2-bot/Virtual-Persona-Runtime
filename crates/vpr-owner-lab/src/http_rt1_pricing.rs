@@ -37,6 +37,8 @@ struct Contract {
     #[serde(default)]
     local_no_provider_fee: bool,
     #[serde(default)]
+    biometric_preparation_egress: bool,
+    #[serde(default)]
     final_token_tariff: Option<token_tariff::TokenTariff>,
     #[serde(default)]
     final_speech_tariff: Option<speech_tariff::SpeechTariff>,
@@ -72,6 +74,46 @@ fn now() -> Result<u64, RuntimeDenyReason> {
 }
 
 impl ServerPricing {
+    pub(crate) fn preparation_quote(
+        &self,
+        digest: &str,
+    ) -> Result<(VerifiedProviderQuote, String), RuntimeDenyReason> {
+        let deny = RuntimeDenyReason::EgressDenied;
+        let mut matching = self.contracts.iter().filter(|contract| {
+            contract.operation == "voice_preparation"
+                && contract.provider == "elevenlabs"
+                && contract.model == "instant-voice-cloning"
+                && contract.representation.as_deref() == Some(digest)
+        });
+        let contract = matching.next().ok_or(deny)?;
+        if matching.next().is_some()
+            || !contract.biometric_preparation_egress
+            || contract.maximum_charge == 0
+            || contract.evidence_ref.trim().is_empty()
+            || contract.expires_at_millis <= now()?
+            || contract.commercial
+            || contract.territory.is_some()
+            || contract.local_no_provider_fee
+            || contract.final_token_tariff.is_some()
+            || contract.final_speech_tariff.is_some()
+            || contract.stt_tariff.is_some()
+            || contract.avatar_tariff.is_some()
+            || contract.representations != [(digest.to_owned(), RepresentationKind::Voice)]
+        {
+            return Err(deny);
+        }
+        Ok((
+            VerifiedProviderQuote {
+                maximum_charge: contract.maximum_charge,
+                currency: contract.currency,
+                representations: contract.representations.clone(),
+                commercial: false,
+                territory: None,
+            },
+            contract.evidence_ref.clone(),
+        ))
+    }
+
     pub(crate) fn load(
         owner: &VisitorOwnerBinding,
         worker_operation_id: &str,

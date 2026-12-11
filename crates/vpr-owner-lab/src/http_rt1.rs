@@ -221,6 +221,8 @@ pub(super) fn route_post(
         "/api/rt1/owner/reference-erase" => owner_controls::reference_erase(request),
         "/api/rt1/owner/reference-queue" => owner_controls::preparation_queue(request),
         "/api/rt1/owner/reference-cancel" => owner_controls::preparation_cancel(request),
+        "/api/rt1/owner/reference-quote" => owner_controls::preparation_quote(request),
+        "/api/rt1/owner/reference-start" => owner_controls::preparation_start(request),
         "/api/rt1/owner/rights/revoke" => owner_controls::owner_rights_revoke(request),
         "/api/rt1/owner/provision" => owner_provision(request),
         "/api/rt1/owner/publish" => owner_publish(request, state),

@@ -150,6 +150,43 @@ impl Rt1WorkspaceService {
         ))
     }
 
+    /// Build the exact server-side binding for a queued voice reference.
+    ///
+    /// # Errors
+    /// Denies stale jobs, references or missing scoped credentials.
+    pub fn scoped_voice_preparation_binding(
+        &self,
+        token: &str,
+        version: u64,
+        job_id: &str,
+        digest: &str,
+    ) -> Result<PreparationBinding, String> {
+        let owner = self.owner_status(token)?;
+        if owner.persona_version != version {
+            return Err("stale Persona version".into());
+        }
+        let status = owner
+            .preparation
+            .iter()
+            .find(|status| {
+                status.job_id == job_id
+                    && status.state == "queued"
+                    && status.reference.kind == ReferenceKind::Voice
+                    && status.reference.sha256 == digest
+            })
+            .ok_or("queued voice reference missing")?;
+        let profile = crate::rt1_owner_provider_profile::profile_for_owner(&owner.owner_id)?
+            .ok_or("preparation scoped credentials unavailable")?;
+        let credential = profile
+            .profile
+            .tts
+            .ok_or("preparation TTS credentials unavailable")?;
+        if credential.provider != "elevenlabs" {
+            return Err("preparation provider mismatch".into());
+        }
+        status.binding(elevenlabs_configuration(&owner.owner_id, &credential))
+    }
+
     /// Execute only through the authenticated owner's scoped `ElevenLabs` credentials.
     ///
     /// # Errors

@@ -218,3 +218,102 @@ pub(super) fn preparation_cancel(request: &mut tiny_http::Request) -> Rt1HttpRes
         .map_err(|_| error_response(403, "RT1_PREPARATION_DENIED"))?;
     Ok(json_response(200, &serde_json::json!({"ok": true})))
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoicePreparationQuote {
+    owner_token: String,
+    expected_persona_version: u64,
+    job_id: String,
+    reference_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoicePreparationStart {
+    owner_token: String,
+    expected_persona_version: u64,
+    job_id: String,
+    reference_sha256: String,
+    accepted_maximum_charge: u64,
+    accepted_currency: vpr_policy::tariffs::Currency,
+    accepted_contract_evidence_ref: String,
+    biometric_egress_confirmed: bool,
+}
+
+fn voice_preparation_terms(
+    request: &VoicePreparationQuote,
+) -> Result<(vpr_integration::PreparationBinding, vpr_owner_lab::VerifiedProviderQuote, String), super::HttpResponse> {
+    let deny = || error_response(403, "RT1_PREPARATION_DENIED");
+    let service = vpr_owner_lab::Rt1WorkspaceService::new();
+    let status = service.owner_status(&request.owner_token).map_err(|_| deny())?;
+    let binding = service.scoped_voice_preparation_binding(
+        &request.owner_token,
+        request.expected_persona_version,
+        &request.job_id,
+        &request.reference_sha256,
+    ).map_err(|_| deny())?;
+    let owner = vpr_owner_lab::VisitorOwnerBinding {
+        owner_id: status.owner_id,
+        persona_id: status.persona_id,
+        persona_version: status.persona_version,
+        is_primary: false,
+    };
+    let pricing = super::start::pricing::ServerPricing::load(&owner, &request.job_id)
+        .map_err(|_| deny())?;
+    let (quote, evidence) = pricing.preparation_quote(&request.reference_sha256)
+        .map_err(|_| deny())?;
+    Ok((binding, quote, evidence))
+}
+
+pub(super) fn preparation_quote(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: VoicePreparationQuote = parse_json(request)?;
+    let (_, quote, evidence) = voice_preparation_terms(&body)?;
+    Ok(json_response(200, &serde_json::json!({
+        "provider": "elevenlabs",
+        "model": "instant-voice-cloning",
+        "maximum_charge": quote.maximum_charge,
+        "currency": quote.currency,
+        "contract_evidence_ref": evidence,
+        "job_id": body.job_id,
+        "reference_sha256": body.reference_sha256,
+    })))
+}
+
+pub(super) fn preparation_start(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: VoicePreparationStart = parse_json(request)?;
+    if !body.biometric_egress_confirmed {
+        return Err(error_response(403, "CONSENT_REQUIRED"));
+    }
+    let identity = VoicePreparationQuote {
+        owner_token: body.owner_token,
+        expected_persona_version: body.expected_persona_version,
+        job_id: body.job_id,
+        reference_sha256: body.reference_sha256,
+    };
+    let (binding, quote, evidence) = voice_preparation_terms(&identity)?;
+    if body.accepted_maximum_charge != quote.maximum_charge
+        || body.accepted_currency != quote.currency
+        || body.accepted_contract_evidence_ref != evidence
+    {
+        return Err(error_response(409, "RT1_PREPARATION_QUOTE_CHANGED"));
+    }
+    let admission = vpr_owner_lab::PreparationAdmission {
+        binding,
+        provider: vpr_integration::ProviderDescriptor {
+            provider: "elevenlabs".into(),
+            model: "instant-voice-cloning".into(),
+            representation: Some(identity.reference_sha256),
+        },
+        consent: vpr_policy::ConsentState::Granted,
+        provider_policy_allows: true,
+        local_only_required: false,
+        maximum_charge: quote.maximum_charge,
+        currency: quote.currency,
+        contract_evidence_ref: evidence,
+    };
+    vpr_owner_lab::Rt1WorkspaceService::new()
+        .execute_scoped_voice_preparation(&identity.owner_token, &admission)
+        .map_err(|_| error_response(409, "RT1_PREPARATION_START_UNCONFIRMED"))?;
+    Ok(json_response(202, &serde_json::json!({"ok": true})))
+}
