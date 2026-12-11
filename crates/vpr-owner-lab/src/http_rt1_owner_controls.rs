@@ -198,30 +198,23 @@ struct CancelPreparation {
     job_id: String,
 }
 
-pub(super) fn reference_route(path: &str, request: &mut tiny_http::Request) -> Rt1HttpResult {
-    match path {
-        "/api/rt1/owner/reference-status" => reference_status(request),
-        "/api/rt1/owner/reference-retain" => reference_retain(request),
-        "/api/rt1/owner/reference-erase" => reference_erase(request),
-        "/api/rt1/owner/reference-queue" => {
-            let body: OwnerReference = parse_json(request)?;
-            let status = Rt1OwnerController::new()
-                .queue_preparation(&body.owner_token, body.expected_persona_version, body.kind)
-                .map_err(|_| error_response(403, "RT1_PREPARATION_DENIED"))?;
-            Ok(json_response(201, &status))
-        }
-        "/api/rt1/owner/reference-cancel" => {
-            let body: CancelPreparation = parse_json(request)?;
-            Rt1OwnerController::new()
-                .cancel_preparation(
-                    &body.owner_token,
-                    body.expected_persona_version,
-                    body.kind,
-                    &body.job_id,
-                )
-                .map_err(|_| error_response(403, "RT1_PREPARATION_DENIED"))?;
-            Ok(json_response(200, &serde_json::json!({"ok": true})))
-        }
-        _ => Err(error_response(404, "NOT_FOUND")),
-    }
+pub(super) fn preparation_queue(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerReference = parse_json(request)?;
+    let status = Rt1OwnerController::new()
+        .queue_preparation(&body.owner_token, body.expected_persona_version, body.kind)
+        .map_err(|_| error_response(403, "RT1_PREPARATION_DENIED"))?;
+    Ok(json_response(201, &status))
+}
+
+pub(super) fn preparation_cancel(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: CancelPreparation = parse_json(request)?;
+    Rt1OwnerController::new()
+        .cancel_preparation(
+            &body.owner_token,
+            body.expected_persona_version,
+            body.kind,
+            &body.job_id,
+        )
+        .map_err(|_| error_response(403, "RT1_PREPARATION_DENIED"))?;
+    Ok(json_response(200, &serde_json::json!({"ok": true})))
 }
