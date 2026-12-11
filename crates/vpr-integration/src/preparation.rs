@@ -32,7 +32,9 @@ pub struct PreparationOperation {
 pub enum PreparationObservation {
     Pending,
     /// A resource exists; this is not yet a quality or readiness certificate.
-    Created { resource_id: String },
+    Created {
+        resource_id: String,
+    },
     /// A confirmed failure with no surviving resource or pending operation.
     Failed,
     /// The provider confirmed cancellation and cleanup, not just receipt of STOP.

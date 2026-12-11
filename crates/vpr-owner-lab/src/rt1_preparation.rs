@@ -1,9 +1,9 @@
 //! Durable projection of the canonical domain attempt. No separate queue or readiness authority.
 use serde::{Deserialize, Serialize};
-use vpr_integration::{PreparationBinding, PreparationOperation};
 use vpr_domain::{
     Modality, PersonaId, PersonaVersion, PreparationJob, PreparationJobId, PreparationJobState,
 };
+use vpr_integration::{PreparationBinding, PreparationOperation};
 
 use crate::rt1_reference_assets::{ReferenceAssets, ReferenceKind, ReferenceSummary};
 
@@ -22,7 +22,10 @@ pub struct PreparationStatus {
 }
 
 impl PreparationStatus {
-    pub(crate) fn binding(&self, configuration_sha256: [u8; 32]) -> Result<PreparationBinding, String> {
+    pub(crate) fn binding(
+        &self,
+        configuration_sha256: [u8; 32],
+    ) -> Result<PreparationBinding, String> {
         let job = self.job()?;
         let mut reference_sha256 = [0_u8; 32];
         let digest = self.reference.sha256.as_bytes();
@@ -69,7 +72,8 @@ impl PreparationStatus {
                 || id.trim().is_empty()
                 || id.len() > 512
                 || id.chars().any(char::is_control)
-        }) || (self.configuration_sha256.is_some() && state == PreparationJobState::Queued) {
+        }) || (self.configuration_sha256.is_some() && state == PreparationJobState::Queued)
+        {
             return Err("invalid preparation operation binding".into());
         }
         PreparationJob::restore(
@@ -285,9 +289,11 @@ impl PreparationAttempts {
         if !is_unresolved(attempt) || !operation.matches(&expected) {
             return Err("foreign preparation operation".into());
         }
-        if attempt.external_operation_id.as_ref().is_some_and(|existing| {
-            existing != &operation.external_id
-        }) {
+        if attempt
+            .external_operation_id
+            .as_ref()
+            .is_some_and(|existing| existing != &operation.external_id)
+        {
             return Err("conflicting preparation operation".into());
         }
         attempt.external_operation_id = Some(operation.external_id.clone());

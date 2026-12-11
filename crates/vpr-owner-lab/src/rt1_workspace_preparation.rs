@@ -1,14 +1,18 @@
 //! Authenticated preparation commands inside the canonical workspace transaction.
+use super::controls::{
+    VerifiedProviderScope, bind_verified_provider_context, require_verified_provider_scope,
+};
 use super::{Rt1WorkspaceService, authenticated_owner_workspace_mut, required_persona};
 use crate::owner_context::ReviewedOwnerContext;
 use crate::persona_persistence::commit_current_record;
 use crate::{PreparationStatus, ReferenceKind, persona_transaction};
 use std::fmt::Write as _;
 use vpr_domain::PreparationJobId;
-use vpr_integration::{PreparationBinding, PreparationInput, PreparationOperation, PreparationPort, ProviderDescriptor};
-use vpr_policy::{ConsentState, DataClass, EgressDecision, EgressRequest, decide_egress};
+use vpr_integration::{
+    PreparationBinding, PreparationInput, PreparationOperation, PreparationPort, ProviderDescriptor,
+};
 use vpr_policy::representation_rights::{RepresentationKind, RightsUse};
-use super::controls::{VerifiedProviderScope, require_verified_provider_scope, bind_verified_provider_context};
+use vpr_policy::{ConsentState, DataClass, EgressDecision, EgressRequest, decide_egress};
 
 /// Trusted server-verified preparation terms, never accepted directly from HTTP.
 pub struct PreparationAdmission {
@@ -30,7 +34,9 @@ struct PreparationCancellation<'a> {
 
 impl vpr_integration::CancellationProbe for PreparationCancellation<'_> {
     fn is_cancelled(&self) -> bool {
-        self.workspace.check_preparation_dispatch(self.token, self.admission).is_err()
+        self.workspace
+            .check_preparation_dispatch(self.token, self.admission)
+            .is_err()
     }
 
     fn accounting_operation_id(&self) -> Option<&str> {
@@ -165,8 +171,12 @@ impl Rt1WorkspaceService {
         {
             return Err("stale preparation binding".into());
         }
-        let status = workspace.preparation.begin_dispatch(kind, id, &admission.binding)?;
-        let payload = workspace.references.preparation_payload(&status.reference)?;
+        let status = workspace
+            .preparation
+            .begin_dispatch(kind, id, &admission.binding)?;
+        let payload = workspace
+            .references
+            .preparation_payload(&status.reference)?;
         // A verified representation grant is scoped to the exact reference digest.
         let representation = status.reference.sha256.as_str();
         if admission.provider.representation.as_deref() != Some(representation) {
@@ -186,11 +196,23 @@ impl Rt1WorkspaceService {
             territory: None,
         };
         require_verified_provider_scope(
-            workspace, &persona, super::server_now_millis()?, Some(&scope), RightsUse::Preparation,
+            workspace,
+            &persona,
+            super::server_now_millis()?,
+            Some(&scope),
+            RightsUse::Preparation,
         )?;
         bind_verified_provider_context(
-            workspace, &persona, version, &scope,
-            (operation_kind, &admission.provider, &admission.contract_evidence_ref, false),
+            workspace,
+            &persona,
+            version,
+            &scope,
+            (
+                operation_kind,
+                &admission.provider,
+                &admission.contract_evidence_ref,
+                false,
+            ),
         )?;
         commit_current_record(&record)?;
         Ok((status, payload))
@@ -206,7 +228,10 @@ impl Rt1WorkspaceService {
         let mut record = required_persona()?;
         let (workspace, persona, version) = authenticated_owner_workspace_mut(&mut record, token)?;
         let id = admission.binding.job_id.as_str();
-        let status = workspace.preparation.statuses().into_iter()
+        let status = workspace
+            .preparation
+            .statuses()
+            .into_iter()
             .find(|status| status.job_id == id && status.state == "preparing")
             .ok_or("preparation no longer active")?;
         if persona != admission.binding.persona_id.as_str()
@@ -217,9 +242,16 @@ impl Rt1WorkspaceService {
         {
             return Err("stale preparation binding".into());
         }
-        let budget = workspace.session_budget.as_ref().ok_or("RT1_BUDGET_REQUIRED")?;
-        budget.require_outstanding(id).map_err(|_| "preparation reserve unavailable")?;
-        let context = budget.reservation_context(id).ok_or("preparation context unavailable")?;
+        let budget = workspace
+            .session_budget
+            .as_ref()
+            .ok_or("RT1_BUDGET_REQUIRED")?;
+        budget
+            .require_outstanding(id)
+            .map_err(|_| "preparation reserve unavailable")?;
+        let context = budget
+            .reservation_context(id)
+            .ok_or("preparation context unavailable")?;
         if context.provider != admission.provider.provider
             || context.model != admission.provider.model
             || context.representation != admission.provider.representation
@@ -241,7 +273,11 @@ impl Rt1WorkspaceService {
             territory: None,
             now_millis: super::server_now_millis()?,
         };
-        if !workspace.representation_rights.iter().any(|grant| grant.authorize(&request).is_ok()) {
+        if !workspace
+            .representation_rights
+            .iter()
+            .any(|grant| grant.authorize(&request).is_ok())
+        {
             return Err("preparation rights revoked".into());
         }
         Ok(())

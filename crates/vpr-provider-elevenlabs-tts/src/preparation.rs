@@ -107,13 +107,22 @@ impl ElevenLabsPreparation {
         if !valid_id(&operation.external_id) {
             return Err(invalid_response());
         }
-        Ok(format!("https://api.elevenlabs.io/v1/voices/{}", operation.external_id))
+        Ok(format!(
+            "https://api.elevenlabs.io/v1/voices/{}",
+            operation.external_id
+        ))
     }
 
-    fn lookup(&self, operation: &PreparationOperation) -> Result<Option<VoiceMetadata>, ProviderError> {
-        let response = self.client.get(self.resource_url(operation)?)
+    fn lookup(
+        &self,
+        operation: &PreparationOperation,
+    ) -> Result<Option<VoiceMetadata>, ProviderError> {
+        let response = self
+            .client
+            .get(self.resource_url(operation)?)
             .header("xi-api-key", &self.api_key)
-            .send().map_err(|_| unavailable())?;
+            .send()
+            .map_err(|_| unavailable())?;
         if response.status().as_u16() == 404 {
             return Ok(None);
         }
@@ -149,7 +158,11 @@ impl PreparationPort for ElevenLabsPreparation {
         // Bounded multipart encoding, with a collision check against the
         // complete reference. No filesystem staging or credential in URLs.
         let boundary = format!("vpr-boundary-{}", input.binding.job_id.as_str());
-        if input.bytes.windows(boundary.len()).any(|part| part == boundary.as_bytes()) {
+        if input
+            .bytes
+            .windows(boundary.len())
+            .any(|part| part == boundary.as_bytes())
+        {
             return Err(invalid_response());
         }
         let mut body = format!(
@@ -161,10 +174,17 @@ impl PreparationPort for ElevenLabsPreparation {
         if cancellation.is_cancelled() {
             return Err(cancelled());
         }
-        let response = self.client.post("https://api.elevenlabs.io/v1/voices/add")
+        let response = self
+            .client
+            .post("https://api.elevenlabs.io/v1/voices/add")
             .header("xi-api-key", &self.api_key)
-            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
-            .body(body).send().map_err(|_| unavailable())?;
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .send()
+            .map_err(|_| unavailable())?;
         // Retain a late CREATE receipt even after local cancellation.
         let created: CreatedVoice = decode(response, None)?;
         if !valid_id(&created.voice_id) {
@@ -178,21 +198,32 @@ impl PreparationPort for ElevenLabsPreparation {
         })
     }
 
-    fn observe(&self, operation: &PreparationOperation) -> Result<PreparationObservation, ProviderError> {
+    fn observe(
+        &self,
+        operation: &PreparationOperation,
+    ) -> Result<PreparationObservation, ProviderError> {
         if self.lookup(operation)?.is_some() {
-            Ok(PreparationObservation::Created { resource_id: operation.external_id.clone() })
+            Ok(PreparationObservation::Created {
+                resource_id: operation.external_id.clone(),
+            })
         } else {
             Ok(PreparationObservation::Unknown)
         }
     }
 
-    fn cancel(&self, operation: &PreparationOperation) -> Result<PreparationObservation, ProviderError> {
+    fn cancel(
+        &self,
+        operation: &PreparationOperation,
+    ) -> Result<PreparationObservation, ProviderError> {
         if self.lookup(operation)?.is_none() {
             return Ok(PreparationObservation::Unknown);
         }
-        let response = self.client.delete(self.resource_url(operation)?)
+        let response = self
+            .client
+            .delete(self.resource_url(operation)?)
             .header("xi-api-key", &self.api_key)
-            .send().map_err(|_| unavailable())?;
+            .send()
+            .map_err(|_| unavailable())?;
         let deleted: DeletedVoice = decode(response, None)?;
         if deleted.status == "ok" && self.lookup(operation)?.is_none() {
             Ok(PreparationObservation::Cancelled)
@@ -201,7 +232,10 @@ impl PreparationPort for ElevenLabsPreparation {
         }
     }
 
-    fn reconcile(&self, binding: &PreparationBinding) -> Result<Option<PreparationOperation>, ProviderError> {
+    fn reconcile(
+        &self,
+        binding: &PreparationBinding,
+    ) -> Result<Option<PreparationOperation>, ProviderError> {
         self.validate_binding(binding)?;
         let name = voice_name(binding);
         let mut cursor: Option<String> = None;
@@ -209,7 +243,8 @@ impl PreparationPort for ElevenLabsPreparation {
         for _ in 0..20 {
             let mut url = reqwest::Url::parse("https://api.elevenlabs.io/v2/voices")
                 .map_err(|_| invalid_response())?;
-            url.query_pairs_mut().append_pair("search", &name)
+            url.query_pairs_mut()
+                .append_pair("search", &name)
                 .append_pair("voice_type", "personal")
                 .append_pair("category", "cloned")
                 .append_pair("page_size", "100")
@@ -217,8 +252,12 @@ impl PreparationPort for ElevenLabsPreparation {
             if let Some(token) = &cursor {
                 url.query_pairs_mut().append_pair("next_page_token", token);
             }
-            let response = self.client.get(url).header("xi-api-key", &self.api_key)
-                .send().map_err(|_| unavailable())?;
+            let response = self
+                .client
+                .get(url)
+                .header("xi-api-key", &self.api_key)
+                .send()
+                .map_err(|_| unavailable())?;
             let page: VoicePage = decode(response, None)?;
             for voice in page.voices {
                 if voice.name == name && voice.category == "cloned" {
@@ -234,7 +273,9 @@ impl PreparationPort for ElevenLabsPreparation {
             if !page.has_more {
                 return Ok(found);
             }
-            let next = page.next_page_token.filter(|token| !token.is_empty() && token.len() <= 1024)
+            let next = page
+                .next_page_token
+                .filter(|token| !token.is_empty() && token.len() <= 1024)
                 .ok_or_else(invalid_response)?;
             if cursor.as_ref() == Some(&next) {
                 return Err(invalid_response());
