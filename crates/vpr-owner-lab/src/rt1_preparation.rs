@@ -1,5 +1,6 @@
 //! Durable projection of the canonical domain attempt. No separate queue or readiness authority.
 use serde::{Deserialize, Serialize};
+use vpr_integration::{PreparationBinding, PreparationOperation};
 use vpr_domain::{
     Modality, PersonaId, PersonaVersion, PreparationJob, PreparationJobId, PreparationJobState,
 };
@@ -14,9 +15,35 @@ pub struct PreparationStatus {
     pub state: String,
     #[serde(default)]
     pub dispatch_unresolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration_sha256: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_operation_id: Option<String>,
 }
 
 impl PreparationStatus {
+    fn binding(&self, configuration_sha256: [u8; 32]) -> Result<PreparationBinding, String> {
+        let job = self.job()?;
+        let mut reference_sha256 = [0_u8; 32];
+        let digest = self.reference.sha256.as_bytes();
+        if digest.len() != 64 || !digest.iter().all(u8::is_ascii_hexdigit) {
+            return Err("invalid reference digest".into());
+        }
+        for (index, byte) in reference_sha256.iter_mut().enumerate() {
+            let pair = std::str::from_utf8(&digest[index * 2..index * 2 + 2])
+                .map_err(|_| "invalid reference digest")?;
+            *byte = u8::from_str_radix(pair, 16).map_err(|_| "invalid reference digest")?;
+        }
+        Ok(PreparationBinding {
+            job_id: job.id().clone(),
+            persona_id: job.persona_id().clone(),
+            persona_version: job.persona_version(),
+            modality: job.modality(),
+            reference_sha256,
+            configuration_sha256,
+        })
+    }
+
     fn job(&self) -> Result<PreparationJob, String> {
         let state = match self.state.as_str() {
             "queued" => PreparationJobState::Queued,
@@ -36,6 +63,14 @@ impl PreparationStatus {
             )
         {
             return Err("invalid unresolved dispatch state".into());
+        }
+        if self.external_operation_id.as_ref().is_some_and(|id| {
+            self.configuration_sha256.is_none()
+                || id.trim().is_empty()
+                || id.len() > 512
+                || id.chars().any(char::is_control)
+        }) || (self.configuration_sha256.is_some() && state == PreparationJobState::Queued) {
+            return Err("invalid preparation operation binding".into());
         }
         PreparationJob::restore(
             PreparationJobId::new(&self.job_id).map_err(|e| e.to_string())?,
@@ -178,6 +213,8 @@ impl PreparationAttempts {
             reference,
             state: "queued".into(),
             dispatch_unresolved: false,
+            configuration_sha256: None,
+            external_operation_id: None,
         };
         *self.slot(kind) = Some(status.clone());
         Ok(status)
@@ -208,16 +245,53 @@ impl PreparationAttempts {
         &mut self,
         kind: ReferenceKind,
         id: &str,
+        binding: &PreparationBinding,
     ) -> Result<PreparationStatus, String> {
         let attempt = self.slot(kind).as_mut().ok_or("preparation missing")?;
         if attempt.job_id != id {
             return Err("stale preparation attempt".into());
         }
         let mut job = attempt.job()?;
+        if &attempt.binding(binding.configuration_sha256)? != binding {
+            return Err("foreign preparation dispatch binding".into());
+        }
         job.begin().map_err(|e| e.to_string())?;
+        attempt.configuration_sha256 = Some(binding.configuration_sha256);
         attempt.state = "preparing".into();
         attempt.dispatch_unresolved = true;
         Ok(attempt.clone())
+    }
+
+    // Persist an authenticated provider operation even if the owner cancelled
+    // or replaced its reference during CREATE. Detached operations stay fenced.
+    pub(crate) fn bind_operation(
+        &mut self,
+        operation: &PreparationOperation,
+    ) -> Result<(), String> {
+        let kind = match operation.binding.modality {
+            Modality::Voice => ReferenceKind::Voice,
+            Modality::Video => ReferenceKind::Appearance,
+            Modality::Text => return Err("invalid preparation modality".into()),
+        };
+        let id = operation.binding.job_id.as_str();
+        let attempt = if self.slot(kind).as_ref().is_some_and(|a| a.job_id == id) {
+            self.slot(kind).as_mut()
+        } else {
+            self.unresolved.iter_mut().find(|a| a.job_id == id)
+        }
+        .ok_or("preparation missing")?;
+        let configuration = attempt.configuration_sha256.ok_or("dispatch not bound")?;
+        let expected = attempt.binding(configuration)?;
+        if !is_unresolved(attempt) || !operation.matches(&expected) {
+            return Err("foreign preparation operation".into());
+        }
+        if attempt.external_operation_id.as_ref().is_some_and(|existing| {
+            existing != &operation.external_id
+        }) {
+            return Err("conflicting preparation operation".into());
+        }
+        attempt.external_operation_id = Some(operation.external_id.clone());
+        Ok(())
     }
 
     // Only undispatched queued attempts are automatically recoverable.
@@ -247,6 +321,8 @@ mod tests {
             },
             state: "validating".into(),
             dispatch_unresolved: false,
+            configuration_sha256: None,
+            external_operation_id: None,
         }
     }
 

@@ -67,6 +67,7 @@ impl Rt1WorkspaceService {
         version: u64,
         kind: ReferenceKind,
         id: &str,
+        binding: &vpr_integration::PreparationBinding,
     ) -> Result<PreparationStatus, String> {
         let _transaction = persona_transaction::begin_workspace(self.transaction)?;
         let mut record = required_persona()?;
@@ -74,9 +75,26 @@ impl Rt1WorkspaceService {
         if version != current {
             return Err("stale Persona version".into());
         }
-        let status = workspace.preparation.begin_dispatch(kind, id)?;
+        let status = workspace.preparation.begin_dispatch(kind, id, binding)?;
         commit_current_record(&record)?;
         Ok(status)
+    }
+
+    /// Persist the exact authenticated provider operation, including late
+    /// CREATE responses after reference invalidation. No readiness is granted.
+    ///
+    /// # Errors
+    /// Rejects foreign attempts, invalid credentials and conflicting operation IDs.
+    pub fn bind_preparation_operation(
+        &self,
+        token: &str,
+        operation: &vpr_integration::PreparationOperation,
+    ) -> Result<(), String> {
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let mut record = required_persona()?;
+        let (workspace, _, _) = authenticated_owner_workspace_mut(&mut record, token)?;
+        workspace.preparation.bind_operation(operation)?;
+        commit_current_record(&record)
     }
 
     /// Cancel only the exact attempt without claiming external STOP or refund.
