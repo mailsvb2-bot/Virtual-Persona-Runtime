@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use vpr_domain::{
     Modality, PersonaId, PersonaVersion, PreparationJob, PreparationJobId, PreparationJobState,
 };
-use vpr_integration::{PreparationBinding, PreparationOperation};
+use vpr_integration::{PreparationBinding, PreparationObservation, PreparationOperation};
 
 use crate::rt1_reference_assets::{ReferenceAssets, ReferenceKind, ReferenceSummary};
 
@@ -297,6 +297,58 @@ impl PreparationAttempts {
             return Err("conflicting preparation operation".into());
         }
         attempt.external_operation_id = Some(operation.external_id.clone());
+        Ok(())
+    }
+
+    pub(crate) fn apply_observation(
+        &mut self,
+        operation: &PreparationOperation,
+        observation: &PreparationObservation,
+    ) -> Result<(), String> {
+        self.bind_operation(operation)?;
+        let kind = match operation.binding.modality {
+            Modality::Voice => ReferenceKind::Voice,
+            Modality::Video => ReferenceKind::Appearance,
+            Modality::Text => return Err("invalid preparation modality".into()),
+        };
+        let id = operation.binding.job_id.as_str();
+        let detached = self.unresolved.iter().any(|attempt| attempt.job_id == id);
+        let attempt = if detached {
+            self.unresolved.iter_mut().find(|attempt| attempt.job_id == id)
+        } else {
+            self.slot(kind).as_mut()
+        }
+        .ok_or("preparation missing")?;
+        let mut job = attempt.job()?;
+        match observation {
+            PreparationObservation::Created { resource_id } => {
+                if resource_id != &operation.external_id {
+                    return Err("foreign preparation resource".into());
+                }
+                if job.state() == PreparationJobState::Preparing {
+                    job.begin_validation().map_err(|error| error.to_string())?;
+                    attempt.state = "validating".into();
+                }
+            }
+            PreparationObservation::Cancelled | PreparationObservation::Failed => {
+                if job.state() == PreparationJobState::Cancelled {
+                    attempt.dispatch_unresolved = false;
+                } else {
+                    if *observation == PreparationObservation::Cancelled {
+                        job.cancel().map_err(|error| error.to_string())?;
+                        attempt.state = "cancelled".into();
+                    } else {
+                        job.fail().map_err(|error| error.to_string())?;
+                        attempt.state = "failed".into();
+                    }
+                    attempt.dispatch_unresolved = false;
+                }
+                if detached {
+                    self.unresolved.retain(|entry| entry.job_id != id);
+                }
+            }
+            PreparationObservation::Pending | PreparationObservation::Unknown => {}
+        }
         Ok(())
     }
 

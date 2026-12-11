@@ -9,7 +9,8 @@ use crate::{PreparationStatus, ReferenceKind, persona_transaction};
 use std::fmt::Write as _;
 use vpr_domain::PreparationJobId;
 use vpr_integration::{
-    PreparationBinding, PreparationInput, PreparationOperation, PreparationPort, ProviderDescriptor,
+    PreparationBinding, PreparationInput, PreparationObservation, PreparationOperation, PreparationPort,
+    ProviderDescriptor,
 };
 use vpr_policy::representation_rights::{RepresentationKind, RightsUse};
 use vpr_policy::{ConsentState, DataClass, EgressDecision, EgressRequest, decide_egress};
@@ -147,6 +148,9 @@ impl Rt1WorkspaceService {
         let operation = provider
             .start(&input, &cancellation)
             .map_err(|_| "RT1_PREPARATION_OUTCOME_UNRESOLVED")?;
+        if !operation.matches(&admission.binding) {
+            return Err("foreign preparation operation".into());
+        }
         self.bind_preparation_operation(token, &operation)?;
         Ok(operation)
     }
@@ -297,6 +301,101 @@ impl Rt1WorkspaceService {
         let mut record = required_persona()?;
         let (workspace, _, _) = authenticated_owner_workspace_mut(&mut record, token)?;
         workspace.preparation.bind_operation(operation)?;
+        commit_current_record(&record)
+    }
+
+    /// Reconcile an existing attempt without sending the biometric reference again.
+    /// The caller supplies the same trusted provider configuration as at admission.
+    ///
+    /// # Errors
+    /// Denies mismatched configuration, missing holds or unverifiable operations.
+    pub fn reconcile_preparation(
+        &self,
+        token: &str,
+        binding: &PreparationBinding,
+        provider: &dyn PreparationPort,
+    ) -> Result<PreparationObservation, String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let (status, owner) = {
+            let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+            let mut record = required_persona()?;
+            let (workspace, _, _) = authenticated_owner_workspace_mut(&mut record, token)?;
+            let status = workspace
+                .preparation
+                .statuses()
+                .into_iter()
+                .find(|status| status.job_id == binding.job_id.as_str())
+                .ok_or("preparation missing")?;
+            if !status.dispatch_unresolved
+                || status.configuration_sha256 != Some(binding.configuration_sha256)
+                || status.binding(binding.configuration_sha256)? != *binding
+            {
+                return Err("preparation reconciliation binding denied".into());
+            }
+            workspace
+                .session_budget
+                .as_ref()
+                .ok_or("RT1_BUDGET_REQUIRED")?
+                .require_recoverable_hold(binding.job_id.as_str())
+                .map_err(|_| "preparation reserve unavailable")?;
+            (status, workspace.owner_id.clone())
+        };
+        self.reconcile_preparation_for_owner(&owner, &status, provider)
+    }
+
+    pub(super) fn reconcile_preparation_for_owner(
+        &self,
+        owner: &str,
+        status: &PreparationStatus,
+        provider: &dyn PreparationPort,
+    ) -> Result<PreparationObservation, String> {
+        let binding = status.binding(
+            status.configuration_sha256.ok_or("preparation configuration missing")?,
+        )?;
+        let operation = if let Some(external_id) = &status.external_operation_id {
+            PreparationOperation {
+                binding: binding.clone(),
+                external_id: external_id.clone(),
+            }
+        } else {
+            let Some(operation) = provider
+                .reconcile(&binding)
+                .map_err(|_| "preparation lookup unresolved")?
+            else {
+                return Ok(PreparationObservation::Unknown);
+            };
+            operation
+        };
+        if !operation.matches(&binding) {
+            return Err("foreign preparation operation".into());
+        }
+        // Persist the discovered identity before attempting external cleanup.
+        self.record_preparation_observation(owner, &operation, &PreparationObservation::Unknown)?;
+        let observation = if status.state == "cancelled" {
+            provider.cancel(&operation)
+        } else {
+            provider.observe(&operation)
+        }
+        .map_err(|_| "preparation observation unresolved")?;
+        self.record_preparation_observation(owner, &operation, &observation)?;
+        Ok(observation)
+    }
+
+    fn record_preparation_observation(
+        &self,
+        owner: &str,
+        operation: &PreparationOperation,
+        observation: &PreparationObservation,
+    ) -> Result<(), String> {
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let mut record = required_persona()?;
+        let workspace = record
+            .workspace
+            .iter_mut()
+            .chain(record.additional_owner_personas.values_mut().map(|entry| &mut entry.workspace))
+            .find(|workspace| workspace.owner_id == owner)
+            .ok_or("preparation owner missing")?;
+        workspace.preparation.apply_observation(operation, observation)?;
         commit_current_record(&record)
     }
 
