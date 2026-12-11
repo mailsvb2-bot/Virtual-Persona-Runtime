@@ -133,3 +133,16 @@ pub(crate) fn spawn_cleanup_reconciler(state: &Arc<AppState>) -> std::io::Result
     // to start. The caller propagates this error during startup.
     Ok(())
 }
+
+pub(super) fn completed_stop_response() -> super::HttpResponse {
+    super::json_response(
+        200,
+        &serde_json::json!({
+            "ok": true,
+            "active": false,
+            "local_stop_confirmed": true,
+            "remote_stop_confirmed": true,
+            "remote_video_stop_confirmed": true,
+        }),
+    )
+}

@@ -65,6 +65,7 @@ pub(super) struct Rt1HttpState {
 
 #[path = "http_rt1_cleanup.rs"]
 mod cleanup;
+use cleanup::completed_stop_response;
 pub(super) use cleanup::spawn_cleanup_reconciler;
 #[path = "http_rt1_start.rs"]
 pub(crate) mod start;
@@ -187,16 +188,20 @@ pub(super) fn route_post(
     if let Some(response) = memory::route(path, request, state) {
         return Some(response);
     }
-    let visitor = match path {
-        "/api/rt1/visitor/start" => Some(visitor_start(request, state)),
-        "/api/rt1/visitor/text" => Some(visitor_text(request, state)),
-        "/api/rt1/visitor/voice" => Some(visitor_voice(request, state)),
-        "/api/rt1/visitor/answer" => Some(visitor_answer(request, state)),
-        "/api/rt1/visitor/ice" => Some(visitor_ice(request, state)),
-        _ => None,
-    };
-    if let Some(result) = visitor {
-        return Some(guarded_reply(result));
+    if path == "/api/rt1/visitor/start" {
+        return Some(guarded_reply(visitor_start(request, state)));
+    }
+    if path == "/api/rt1/visitor/text" {
+        return Some(guarded_reply(visitor_text(request, state)));
+    }
+    if path == "/api/rt1/visitor/voice" {
+        return Some(guarded_reply(visitor_voice(request, state)));
+    }
+    if path == "/api/rt1/visitor/answer" {
+        return Some(guarded_reply(visitor_answer(request, state)));
+    }
+    if path == "/api/rt1/visitor/ice" {
+        return Some(guarded_reply(visitor_ice(request, state)));
     }
     if let Some(action) = path.strip_prefix("/api/rt1/owner/register/") {
         if let Some(result) = enrollment::route(action, request) {
@@ -519,19 +524,6 @@ impl Rt1HttpState {
     fn completed_stop(&self, id: &str) -> bool {
         self.completed_stops.lock().iter().any(|entry| entry == id)
     }
-}
-
-fn completed_stop_response() -> HttpResponse {
-    json_response(
-        200,
-        &serde_json::json!({
-            "ok": true,
-            "active": false,
-            "local_stop_confirmed": true,
-            "remote_stop_confirmed": true,
-            "remote_video_stop_confirmed": true,
-        }),
-    )
 }
 
 fn visitor_status(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpResult {
