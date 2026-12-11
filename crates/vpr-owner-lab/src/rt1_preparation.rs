@@ -83,7 +83,10 @@ impl PreparationStatus {
                 || id.trim().is_empty()
                 || id.len() > 512
                 || id.chars().any(char::is_control)
-                || matches!(state, PreparationJobState::Queued | PreparationJobState::Preparing)
+                || matches!(
+                    state,
+                    PreparationJobState::Queued | PreparationJobState::Preparing
+                )
         }) {
             return Err("invalid preparation resource binding".into());
         }
