@@ -19,6 +19,8 @@ pub struct PreparationStatus {
     pub configuration_sha256: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_id: Option<String>,
 }
 
 impl PreparationStatus {
@@ -75,6 +77,15 @@ impl PreparationStatus {
         }) || (self.configuration_sha256.is_some() && state == PreparationJobState::Queued)
         {
             return Err("invalid preparation operation binding".into());
+        }
+        if self.resource_id.as_ref().is_some_and(|id| {
+            self.external_operation_id.is_none()
+                || id.trim().is_empty()
+                || id.len() > 512
+                || id.chars().any(char::is_control)
+                || matches!(state, PreparationJobState::Queued | PreparationJobState::Preparing)
+        }) {
+            return Err("invalid preparation resource binding".into());
         }
         PreparationJob::restore(
             PreparationJobId::new(&self.job_id).map_err(|e| e.to_string())?,
@@ -262,6 +273,7 @@ impl PreparationAttempts {
             dispatch_unresolved: false,
             configuration_sha256: None,
             external_operation_id: None,
+            resource_id: None,
         };
         if let Some(previous) = self.slot(kind).replace(status.clone())
             && previous.configuration_sha256.is_some()
@@ -371,9 +383,17 @@ impl PreparationAttempts {
         let mut job = attempt.job()?;
         match observation {
             PreparationObservation::Created { resource_id } => {
-                if resource_id != &operation.external_id {
-                    return Err("foreign preparation resource".into());
+                if resource_id.trim().is_empty()
+                    || resource_id.len() > 512
+                    || resource_id.chars().any(char::is_control)
+                    || attempt
+                        .resource_id
+                        .as_ref()
+                        .is_some_and(|existing| existing != resource_id)
+                {
+                    return Err("conflicting preparation resource".into());
                 }
+                attempt.resource_id = Some(resource_id.clone());
                 if job.state() == PreparationJobState::Preparing {
                     job.begin_validation().map_err(|error| error.to_string())?;
                     attempt.state = "validating".into();
@@ -432,6 +452,7 @@ mod tests {
             dispatch_unresolved: false,
             configuration_sha256: None,
             external_operation_id: None,
+            resource_id: None,
         }
     }
 
@@ -488,6 +509,40 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&attempts).unwrap()).unwrap();
         assert_eq!(restored.find("job-1"), Some(terminal));
         assert!(restored.recover().is_ok());
+    }
+
+    #[test]
+    fn asynchronous_resource_identity_is_durable_and_immutable() {
+        let mut status = validating_attempt();
+        status.configuration_sha256 = Some([3; 32]);
+        let operation = PreparationOperation {
+            binding: status.binding([3; 32]).unwrap(),
+            external_id: "operation-1".into(),
+        };
+        let mut attempts = PreparationAttempts {
+            voice: Some(status),
+            ..PreparationAttempts::default()
+        };
+        let created = PreparationObservation::Created {
+            resource_id: "resource-1".into(),
+        };
+        attempts.apply_observation(&operation, &created).unwrap();
+        let restored: PreparationAttempts =
+            serde_json::from_str(&serde_json::to_string(&attempts).unwrap()).unwrap();
+        let status = restored.find("job-1").unwrap();
+        assert_eq!(status.resource_id.as_deref(), Some("resource-1"));
+        assert_eq!(status.external_operation_id.as_deref(), Some("operation-1"));
+        assert_eq!(status.state, "validating");
+        assert!(
+            attempts
+                .apply_observation(
+                    &operation,
+                    &PreparationObservation::Created {
+                        resource_id: "resource-2".into(),
+                    },
+                )
+                .is_err()
+        );
     }
 
     #[test]
