@@ -431,7 +431,7 @@ fn require_representation_rights_for_use(
     Ok(())
 }
 
-fn bind_verified_provider_context(
+pub(super) fn bind_verified_provider_context(
     workspace: &mut crate::rt1_workspace::OwnerWorkspaceRecord,
     persona_id: &str,
     version: u64,

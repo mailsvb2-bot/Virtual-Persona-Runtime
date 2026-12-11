@@ -78,6 +78,21 @@ impl ReferenceAssets {
         .map(|asset| &asset.summary)
     }
 
+    pub(crate) fn preparation_payload(
+        &self,
+        expected: &ReferenceSummary,
+    ) -> Result<Vec<u8>, String> {
+        let asset = match expected.kind {
+            ReferenceKind::Voice => self.voice.as_ref(),
+            ReferenceKind::Appearance => self.appearance.as_ref(),
+        }
+        .ok_or("reference missing")?;
+        if &asset.summary != expected || digest(&asset.payload) != expected.sha256 {
+            return Err("preparation reference changed".into());
+        }
+        Ok(asset.payload.clone())
+    }
+
     pub(crate) fn summaries(&self) -> Vec<ReferenceSummary> {
         self.voice
             .iter()

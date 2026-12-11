@@ -22,7 +22,7 @@ pub struct PreparationStatus {
 }
 
 impl PreparationStatus {
-    fn binding(&self, configuration_sha256: [u8; 32]) -> Result<PreparationBinding, String> {
+    pub(crate) fn binding(&self, configuration_sha256: [u8; 32]) -> Result<PreparationBinding, String> {
         let job = self.job()?;
         let mut reference_sha256 = [0_u8; 32];
         let digest = self.reference.sha256.as_bytes();
