@@ -26,6 +26,8 @@ pub(crate) struct OwnerWorkspaceRecord {
         skip_serializing_if = "crate::rt1_reference_assets::ReferenceAssets::is_empty"
     )]
     pub(crate) references: crate::rt1_reference_assets::ReferenceAssets,
+    #[serde(default, skip_serializing_if = "crate::rt1_preparation::PreparationAttempts::is_empty")]
+    pub(crate) preparation: crate::rt1_preparation::PreparationAttempts,
 }
 
 impl OwnerWorkspaceRecord {
@@ -43,6 +45,7 @@ impl OwnerWorkspaceRecord {
                 representation_rights: Vec::new(),
                 session_budget: None,
                 references: crate::rt1_reference_assets::ReferenceAssets::default(),
+                preparation: crate::rt1_preparation::PreparationAttempts::default(),
             },
             token,
         ))
@@ -106,6 +109,7 @@ impl OwnerWorkspaceRecord {
     /// advances the canonical reviewed Persona revision.
     pub fn on_persona_correction(&mut self, new_persona_version: u64) -> Result<(), String> {
         self.references = crate::rt1_reference_assets::ReferenceAssets::default();
+        self.preparation = crate::rt1_preparation::PreparationAttempts::default();
         if let Some(snapshot) = self.publication.as_ref() {
             let mut publication = CanonicalPublication::from_durable_snapshot(snapshot.clone())
                 .map_err(|_| "invalid canonical publication")?;
@@ -200,6 +204,7 @@ impl OwnerWorkspaceRecord {
             return Err("representation rights identity mismatch".into());
         }
         self.references.validate(persona_id, persona_version)?;
+        self.preparation.validate(&self.references, persona_id, persona_version)?;
         if let Some(budget) = &self.session_budget {
             budget
                 .remaining()

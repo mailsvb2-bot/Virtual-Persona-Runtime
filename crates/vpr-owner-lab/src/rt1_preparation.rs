@@ -1,0 +1,144 @@
+//! Durable projection of the canonical domain attempt. No separate queue or readiness authority.
+use serde::{Deserialize, Serialize};
+use vpr_domain::{
+    Modality, PersonaId, PersonaVersion, PreparationJob, PreparationJobId, PreparationJobState,
+};
+
+use crate::rt1_reference_assets::{ReferenceAssets, ReferenceKind, ReferenceSummary};
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PreparationStatus {
+    pub job_id: String,
+    pub reference: ReferenceSummary,
+    pub state: String,
+}
+
+impl PreparationStatus {
+    fn job(&self) -> Result<PreparationJob, String> {
+        let state = match self.state.as_str() {
+            "queued" => PreparationJobState::Queued,
+            "preparing" => PreparationJobState::Preparing,
+            "validating" => PreparationJobState::Validating,
+            "failed" => PreparationJobState::Failed,
+            "cancelled" => PreparationJobState::Cancelled,
+            // No provider result can be promoted until a verified adapter exists.
+            _ => return Err("unsupported persisted preparation state".into()),
+        };
+        PreparationJob::restore(
+            PreparationJobId::new(&self.job_id).map_err(|e| e.to_string())?,
+            PersonaId::new(&self.reference.persona_id).map_err(|e| e.to_string())?,
+            PersonaVersion::new(self.reference.persona_version).ok_or("invalid Persona version")?,
+            modality(self.reference.kind),
+            state,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+pub(crate) const fn modality(kind: ReferenceKind) -> Modality {
+    match kind {
+        ReferenceKind::Voice => Modality::Voice,
+        ReferenceKind::Appearance => Modality::Video,
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreparationAttempts {
+    voice: Option<PreparationStatus>,
+    appearance: Option<PreparationStatus>,
+}
+
+impl PreparationAttempts {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.voice.is_none() && self.appearance.is_none()
+    }
+
+    fn slot(&mut self, kind: ReferenceKind) -> &mut Option<PreparationStatus> {
+        match kind {
+            ReferenceKind::Voice => &mut self.voice,
+            ReferenceKind::Appearance => &mut self.appearance,
+        }
+    }
+
+    pub(crate) fn statuses(&self) -> Vec<PreparationStatus> {
+        self.voice.iter().chain(self.appearance.iter()).cloned().collect()
+    }
+
+    pub(crate) fn invalidate(&mut self, kind: ReferenceKind) {
+        *self.slot(kind) = None;
+    }
+
+    pub(crate) fn validate(
+        &self,
+        references: &ReferenceAssets,
+        persona: &str,
+        version: u64,
+    ) -> Result<(), String> {
+        for (kind, attempt) in [
+            (ReferenceKind::Voice, &self.voice),
+            (ReferenceKind::Appearance, &self.appearance),
+        ] {
+            if let Some(attempt) = attempt {
+                if attempt.reference.kind != kind
+                    || attempt.reference.persona_id != persona
+                    || attempt.reference.persona_version != version
+                    || references.summary(kind) != Some(&attempt.reference)
+                {
+                    return Err("stale preparation reference binding".into());
+                }
+                attempt.job()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn queue(
+        &mut self,
+        reference: ReferenceSummary,
+        profile: &vpr_domain::PersonaProfile,
+        id: PreparationJobId,
+    ) -> Result<PreparationStatus, String> {
+        let jobs = self
+            .statuses()
+            .iter()
+            .map(PreparationStatus::job)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut readiness = vpr_domain::PersonaReadiness::from_reviewed_jobs(profile, &jobs)
+            .map_err(|e| e.to_string())?;
+        let job = readiness
+            .start_preparation(id, modality(reference.kind))
+            .map_err(|e| e.to_string())?;
+        let kind = reference.kind;
+        let status = PreparationStatus {
+            job_id: job.id().as_str().to_owned(),
+            reference,
+            state: "queued".into(),
+        };
+        *self.slot(kind) = Some(status.clone());
+        Ok(status)
+    }
+
+    pub(crate) fn cancel(&mut self, kind: ReferenceKind, id: &str) -> Result<(), String> {
+        let attempt = self.slot(kind).as_mut().ok_or("preparation missing")?;
+        if attempt.job_id != id {
+            return Err("stale preparation attempt".into());
+        }
+        let mut job = attempt.job()?;
+        if job.state() != PreparationJobState::Cancelled {
+            job.cancel().map_err(|e| e.to_string())?;
+            attempt.state = "cancelled".into();
+        }
+        Ok(())
+    }
+
+    // Only undispatched queued attempts are automatically recoverable.
+    // Unknown external outcomes are retained, never silently retried.
+    pub(crate) fn recover(&self) -> Result<(), String> {
+        for attempt in self.statuses() {
+            attempt.job()?;
+        }
+        Ok(())
+    }
+}

@@ -19,6 +19,8 @@ mod budget_recovery;
 mod controls;
 #[path = "rt1_workspace_references.rs"]
 mod references;
+#[path = "rt1_workspace_preparation.rs"]
+mod preparation;
 pub use budget_recovery::BudgetRecoveryReport;
 pub use controls::{VerifiedProviderPricing, VerifiedProviderQuote};
 
@@ -30,6 +32,7 @@ pub struct WorkspaceStatus {
     pub publication_status: Option<&'static str>,
     pub representation_rights_count: usize,
     pub references: Vec<crate::ReferenceSummary>,
+    pub preparation: Vec<crate::PreparationStatus>,
     pub reference_storage_available: bool,
     pub budget_currency: Option<vpr_policy::tariffs::Currency>,
     pub budget_remaining_minor_units: Option<u64>,
@@ -352,9 +355,11 @@ impl Rt1WorkspaceService {
         };
         if let Some(workspace) = record.workspace.as_mut() {
             workspace.invalidate_restart_leases()?;
+            workspace.preparation.recover()?;
         }
         for additional in record.additional_owner_personas.values_mut() {
             additional.workspace.invalidate_restart_leases()?;
+            additional.workspace.preparation.recover()?;
         }
         commit_current_record(&record)?;
         Ok(())

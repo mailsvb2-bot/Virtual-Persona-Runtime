@@ -17,6 +17,8 @@ mod rt1_owner_controller;
 mod rt1_owner_enrollment;
 mod rt1_owner_provider_profile;
 mod rt1_reference_assets;
+mod rt1_preparation;
+pub use rt1_preparation::PreparationStatus;
 mod rt1_remote_media_revocation;
 mod rt1_visitor_conversation;
 mod rt1_visitor_session;

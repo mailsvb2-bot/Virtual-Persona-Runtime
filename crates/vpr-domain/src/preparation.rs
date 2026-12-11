@@ -53,6 +53,33 @@ impl PersonaReadiness {
         })
     }
 
+    /// Rebuild the projection from authenticated, current-version attempts.
+    ///
+    /// # Errors
+    /// Rejects foreign, stale or duplicate modality attempts.
+    pub fn from_reviewed_jobs(
+        profile: &PersonaProfile,
+        jobs: &[PreparationJob],
+    ) -> Result<Self, ReadinessError> {
+        let mut readiness = Self::from_reviewed_profile(profile)?;
+        let mut voice_seen = false;
+        let mut video_seen = false;
+        for job in jobs {
+            let seen = match job.modality() {
+                Modality::Text => return Err(ReadinessError::TextPreparationNotRequired),
+                Modality::Voice => &mut voice_seen,
+                Modality::Video => &mut video_seen,
+            };
+            if *seen {
+                return Err(ReadinessError::PreparationAlreadyActive);
+            }
+            *seen = true;
+            readiness.start_preparation(job.id().clone(), job.modality())?;
+            readiness.apply_job(job)?;
+        }
+        Ok(readiness)
+    }
+
     #[must_use]
     pub fn persona_id(&self) -> &PersonaId {
         &self.persona_id

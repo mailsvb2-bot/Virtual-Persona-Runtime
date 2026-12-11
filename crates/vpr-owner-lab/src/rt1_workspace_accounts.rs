@@ -63,6 +63,7 @@ fn workspace_status(
         publication_status,
         representation_rights_count: workspace.representation_rights.len(),
         references: workspace.references.summaries(),
+        preparation: workspace.preparation.statuses(),
         reference_storage_available: super::references::protected_reference_store(),
         budget_currency: workspace
             .session_budget

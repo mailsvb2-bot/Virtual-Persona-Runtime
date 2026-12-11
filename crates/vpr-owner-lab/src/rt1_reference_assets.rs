@@ -70,6 +70,14 @@ impl ReferenceAssets {
         self.voice.is_none() && self.appearance.is_none()
     }
 
+    pub(crate) fn summary(&self, kind: ReferenceKind) -> Option<&ReferenceSummary> {
+        match kind {
+            ReferenceKind::Voice => self.voice.as_ref(),
+            ReferenceKind::Appearance => self.appearance.as_ref(),
+        }
+        .map(|asset| &asset.summary)
+    }
+
     pub(crate) fn summaries(&self) -> Vec<ReferenceSummary> {
         self.voice
             .iter()

@@ -39,6 +39,7 @@ impl Rt1WorkspaceService {
         let summary = workspace
             .references
             .replace(persona, version, kind, media_type, payload)?;
+        workspace.preparation.invalidate(kind);
         commit_current_record(&record)?;
         Ok(summary)
     }
@@ -60,6 +61,7 @@ impl Rt1WorkspaceService {
             return Err("stale Persona version".into());
         }
         workspace.references.clear(kind);
+        workspace.preparation.invalidate(kind);
         commit_current_record(&record)
     }
 }
