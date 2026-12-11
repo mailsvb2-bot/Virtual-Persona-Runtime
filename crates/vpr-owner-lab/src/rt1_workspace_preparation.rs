@@ -9,8 +9,8 @@ use crate::{PreparationStatus, ReferenceKind, persona_transaction};
 use std::fmt::Write as _;
 use vpr_domain::PreparationJobId;
 use vpr_integration::{
-    PreparationBinding, PreparationInput, PreparationObservation, PreparationOperation, PreparationPort,
-    ProviderDescriptor,
+    PreparationBinding, PreparationInput, PreparationObservation, PreparationOperation,
+    PreparationPort, ProviderDescriptor,
 };
 use vpr_policy::representation_rights::{RepresentationKind, RightsUse};
 use vpr_policy::{ConsentState, DataClass, EgressDecision, EgressRequest, decide_egress};
@@ -75,8 +75,13 @@ fn elevenlabs_configuration(owner: &str, credential: &crate::StoredTtsCredential
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     digest.update(b"vpr-elevenlabs-preparation-v1");
-    for field in [owner, credential.provider.as_str(), credential.endpoint.as_str(),
-        credential.model.as_str(), credential.api_key.as_str()] {
+    for field in [
+        owner,
+        credential.provider.as_str(),
+        credential.endpoint.as_str(),
+        credential.model.as_str(),
+        credential.api_key.as_str(),
+    ] {
         digest.update((field.len() as u64).to_be_bytes());
         digest.update(field.as_bytes());
     }
@@ -84,7 +89,7 @@ fn elevenlabs_configuration(owner: &str, credential: &crate::StoredTtsCredential
 }
 
 impl Rt1WorkspaceService {
-    /// Recover scoped ElevenLabs operations without a new biometric upload.
+    /// Recover scoped `ElevenLabs` operations without a new biometric upload.
     pub(super) fn recover_scoped_preparation(
         &self,
         owner: &str,
@@ -93,14 +98,26 @@ impl Rt1WorkspaceService {
         let status = {
             let _transaction = persona_transaction::begin_workspace(self.transaction)?;
             let record = required_persona()?;
-            let workspace = record.workspace.iter()
-                .chain(record.additional_owner_personas.values().map(|entry| &entry.workspace))
+            let workspace = record
+                .workspace
+                .iter()
+                .chain(
+                    record
+                        .additional_owner_personas
+                        .values()
+                        .map(|entry| &entry.workspace),
+                )
                 .find(|workspace| workspace.owner_id == owner)
                 .ok_or("preparation owner missing")?;
-            workspace.session_budget.as_ref().ok_or("RT1_BUDGET_REQUIRED")?
+            workspace
+                .session_budget
+                .as_ref()
+                .ok_or("RT1_BUDGET_REQUIRED")?
                 .require_recoverable_hold(operation)
                 .map_err(|_| "preparation reserve unavailable")?;
-            workspace.preparation.find(operation)
+            workspace
+                .preparation
+                .find(operation)
                 .ok_or("preparation missing")?
         };
         if !status.dispatch_unresolved {
@@ -108,7 +125,10 @@ impl Rt1WorkspaceService {
         }
         let profile = crate::rt1_owner_provider_profile::profile_for_owner(owner)?
             .ok_or("preparation scoped credentials unavailable")?;
-        let credential = profile.profile.tts.ok_or("preparation TTS credentials unavailable")?;
+        let credential = profile
+            .profile
+            .tts
+            .ok_or("preparation TTS credentials unavailable")?;
         if credential.provider != "elevenlabs" || status.reference.kind != ReferenceKind::Voice {
             return Ok(false);
         }
@@ -117,14 +137,20 @@ impl Rt1WorkspaceService {
             return Ok(false);
         }
         let provider = vpr_provider_elevenlabs_tts::ElevenLabsPreparation::new(
-            credential.api_key, configuration,
-        ).map_err(|_| "preparation adapter unavailable")?;
+            credential.api_key,
+            configuration,
+        )
+        .map_err(|_| "preparation adapter unavailable")?;
         let observation = self.reconcile_preparation_for_owner(owner, &status, &provider)?;
-        Ok(matches!(observation, PreparationObservation::Created { .. }
-            | PreparationObservation::Cancelled | PreparationObservation::Failed))
+        Ok(matches!(
+            observation,
+            PreparationObservation::Created { .. }
+                | PreparationObservation::Cancelled
+                | PreparationObservation::Failed
+        ))
     }
 
-    /// Execute only through the authenticated owner's scoped ElevenLabs credentials.
+    /// Execute only through the authenticated owner's scoped `ElevenLabs` credentials.
     ///
     /// # Errors
     /// Denies an absent scoped profile, mismatched binding, rights or budget.
@@ -136,7 +162,10 @@ impl Rt1WorkspaceService {
         let owner = self.owner_status(token)?.owner_id;
         let profile = crate::rt1_owner_provider_profile::profile_for_owner(&owner)?
             .ok_or("preparation scoped credentials unavailable")?;
-        let credential = profile.profile.tts.ok_or("preparation TTS credentials unavailable")?;
+        let credential = profile
+            .profile
+            .tts
+            .ok_or("preparation TTS credentials unavailable")?;
         if credential.provider != "elevenlabs"
             || admission.provider.provider != "elevenlabs"
             || admission.provider.model != "instant-voice-cloning"
@@ -149,8 +178,10 @@ impl Rt1WorkspaceService {
             return Err("preparation configuration mismatch".into());
         }
         let provider = vpr_provider_elevenlabs_tts::ElevenLabsPreparation::new(
-            credential.api_key, configuration,
-        ).map_err(|_| "preparation adapter unavailable")?;
+            credential.api_key,
+            configuration,
+        )
+        .map_err(|_| "preparation adapter unavailable")?;
         self.execute_preparation(token, admission, &provider)
     }
 
@@ -432,7 +463,9 @@ impl Rt1WorkspaceService {
         provider: &dyn PreparationPort,
     ) -> Result<PreparationObservation, String> {
         let binding = status.binding(
-            status.configuration_sha256.ok_or("preparation configuration missing")?,
+            status
+                .configuration_sha256
+                .ok_or("preparation configuration missing")?,
         )?;
         let operation = if let Some(external_id) = &status.external_operation_id {
             PreparationOperation {
@@ -474,10 +507,17 @@ impl Rt1WorkspaceService {
         let workspace = record
             .workspace
             .iter_mut()
-            .chain(record.additional_owner_personas.values_mut().map(|entry| &mut entry.workspace))
+            .chain(
+                record
+                    .additional_owner_personas
+                    .values_mut()
+                    .map(|entry| &mut entry.workspace),
+            )
             .find(|workspace| workspace.owner_id == owner)
             .ok_or("preparation owner missing")?;
-        workspace.preparation.apply_observation(operation, observation)?;
+        workspace
+            .preparation
+            .apply_observation(operation, observation)?;
         commit_current_record(&record)
     }
 

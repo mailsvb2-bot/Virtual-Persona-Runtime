@@ -348,7 +348,9 @@ impl PreparationAttempts {
         let id = operation.binding.job_id.as_str();
         let detached = self.unresolved.iter().any(|attempt| attempt.job_id == id);
         let attempt = if detached {
-            self.unresolved.iter_mut().find(|attempt| attempt.job_id == id)
+            self.unresolved
+                .iter_mut()
+                .find(|attempt| attempt.job_id == id)
         } else {
             self.slot(kind).as_mut()
         }

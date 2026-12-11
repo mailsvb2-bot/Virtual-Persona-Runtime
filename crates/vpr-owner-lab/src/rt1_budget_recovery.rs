@@ -424,8 +424,14 @@ impl Rt1WorkspaceService {
             unresolved: unbound,
         };
         for (ready, session_id, owner, operation, maximum, context) in pending {
-            let ready = if matches!(context.operation_kind.as_str(), "voice_preparation" | "appearance_preparation") {
-                ready && self.recover_scoped_preparation(&owner, &operation).unwrap_or(false)
+            let ready = if matches!(
+                context.operation_kind.as_str(),
+                "voice_preparation" | "appearance_preparation"
+            ) {
+                ready
+                    && self
+                        .recover_scoped_preparation(&owner, &operation)
+                        .unwrap_or(false)
             } else if !ready
                 && context.operation_kind == "avatar"
                 && context.provider == "rt1-operation-worker"
