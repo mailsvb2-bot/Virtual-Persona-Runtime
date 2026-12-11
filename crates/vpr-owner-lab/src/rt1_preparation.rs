@@ -12,6 +12,8 @@ pub struct PreparationStatus {
     pub job_id: String,
     pub reference: ReferenceSummary,
     pub state: String,
+    #[serde(default)]
+    pub dispatch_unresolved: bool,
 }
 
 impl PreparationStatus {
@@ -25,6 +27,11 @@ impl PreparationStatus {
             // No provider result can be promoted until a verified adapter exists.
             _ => return Err("unsupported persisted preparation state".into()),
         };
+        if self.dispatch_unresolved
+            && !matches!(state, PreparationJobState::Preparing | PreparationJobState::Cancelled)
+        {
+            return Err("invalid unresolved dispatch state".into());
+        }
         PreparationJob::restore(
             PreparationJobId::new(&self.job_id).map_err(|e| e.to_string())?,
             PersonaId::new(&self.reference.persona_id).map_err(|e| e.to_string())?,
@@ -70,6 +77,19 @@ impl PreparationAttempts {
             .collect()
     }
 
+    pub(crate) fn require_resolved(&self, kind: ReferenceKind) -> Result<(), String> {
+        let attempt = match kind {
+            ReferenceKind::Voice => &self.voice,
+            ReferenceKind::Appearance => &self.appearance,
+        };
+        if attempt.as_ref().is_some_and(|attempt| {
+            attempt.dispatch_unresolved || attempt.state == "preparing"
+        }) {
+            return Err("preparation dispatch requires reconciliation".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn invalidate(&mut self, kind: ReferenceKind) {
         *self.slot(kind) = None;
     }
@@ -104,6 +124,11 @@ impl PreparationAttempts {
         profile: &vpr_domain::PersonaProfile,
         id: PreparationJobId,
     ) -> Result<PreparationStatus, String> {
+        if self.slot(reference.kind).as_ref().is_some_and(|attempt| {
+            attempt.dispatch_unresolved || attempt.state == "preparing"
+        }) {
+            return Err("previous preparation dispatch requires reconciliation".into());
+        }
         let jobs = self
             .statuses()
             .iter()
@@ -119,6 +144,7 @@ impl PreparationAttempts {
             job_id: job.id().as_str().to_owned(),
             reference,
             state: "queued".into(),
+            dispatch_unresolved: false,
         };
         *self.slot(kind) = Some(status.clone());
         Ok(status)
@@ -130,6 +156,9 @@ impl PreparationAttempts {
             return Err("stale preparation attempt".into());
         }
         let mut job = attempt.job()?;
+        if job.state() == PreparationJobState::Preparing {
+            attempt.dispatch_unresolved = true;
+        }
         if job.state() != PreparationJobState::Cancelled {
             job.cancel().map_err(|e| e.to_string())?;
             attempt.state = "cancelled".into();
@@ -151,6 +180,7 @@ impl PreparationAttempts {
         let mut job = attempt.job()?;
         job.begin().map_err(|e| e.to_string())?;
         attempt.state = "preparing".into();
+        attempt.dispatch_unresolved = true;
         Ok(attempt.clone())
     }
 
