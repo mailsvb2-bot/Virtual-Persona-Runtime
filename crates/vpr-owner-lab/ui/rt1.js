@@ -529,20 +529,27 @@
       ownerSnapshotToken === token && el("owner-token").value.trim() === token &&
       el("reference-kind").value === "voice";
     if (!stillCurrent()) return;
-    if (quote.provider !== "elevenlabs" || quote.model !== "instant-voice-cloning" ||
+    if (typeof quote.provider !== "string" || !quote.provider ||
+        typeof quote.model !== "string" || !quote.model ||
+        !Array.isArray(quote.configuration_sha256) || quote.configuration_sha256.length !== 32 ||
+        !quote.configuration_sha256.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255) ||
         quote.job_id !== identity.job_id || quote.reference_sha256 !== identity.reference_sha256 ||
         !Number.isSafeInteger(quote.maximum_charge) || quote.maximum_charge <= 0 ||
         !["USD", "EUR", "RUB", "CNY"].includes(quote.currency) ||
         typeof quote.contract_evidence_ref !== "string" || !quote.contract_evidence_ref) {
       throw new Error("Сервер не подтвердил условия подготовки.");
     }
-    if (!window.confirm("Разрешаете передать сохранённую запись вашего голоса в ElevenLabs для создания индивидуальной модели? Максимальный резерв: " +
+    if (!window.confirm("Разрешаете передать сохранённую запись вашего голоса поставщику " + quote.provider +
+        " (" + quote.model + ") для создания индивидуальной модели? Максимальный резерв: " +
         formatBudget(quote.maximum_charge, quote.currency) +
         ". Создание ресурса не означает готовность или публикацию Persona.")) return;
     if (!stillCurrent()) return;
     try {
       await api("/api/rt1/owner/reference-start", {
         ...identity,
+        accepted_provider: quote.provider,
+        accepted_model: quote.model,
+        accepted_configuration_sha256: quote.configuration_sha256,
         accepted_maximum_charge: quote.maximum_charge,
         accepted_currency: quote.currency,
         accepted_contract_evidence_ref: quote.contract_evidence_ref,

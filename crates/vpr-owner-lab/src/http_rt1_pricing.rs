@@ -76,14 +76,21 @@ fn now() -> Result<u64, RuntimeDenyReason> {
 impl ServerPricing {
     pub(crate) fn preparation_quote(
         &self,
-        digest: &str,
+        provider: &ProviderDescriptor,
+        voice: bool,
     ) -> Result<(VerifiedProviderQuote, String), RuntimeDenyReason> {
         let deny = RuntimeDenyReason::EgressDenied;
+        let digest = provider.representation.as_deref().ok_or(deny)?;
+        let (operation, kind) = if voice {
+            ("voice_preparation", RepresentationKind::Voice)
+        } else {
+            ("appearance_preparation", RepresentationKind::Face)
+        };
         let mut matching = self.contracts.iter().filter(|contract| {
-            contract.operation == "voice_preparation"
-                && contract.provider == "elevenlabs"
-                && contract.model == "instant-voice-cloning"
-                && contract.representation.as_deref() == Some(digest)
+            contract.operation == operation
+                && contract.provider == provider.provider
+                && contract.model == provider.model
+                && contract.representation == provider.representation
         });
         let contract = matching.next().ok_or(deny)?;
         if matching.next().is_some()
@@ -98,7 +105,7 @@ impl ServerPricing {
             || contract.final_speech_tariff.is_some()
             || contract.stt_tariff.is_some()
             || contract.avatar_tariff.is_some()
-            || contract.representations != [(digest.to_owned(), RepresentationKind::Voice)]
+            || contract.representations != [(digest.to_owned(), kind)]
         {
             return Err(deny);
         }
