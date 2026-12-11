@@ -30,7 +30,9 @@ impl PreparationStatus {
         if self.dispatch_unresolved
             && !matches!(
                 state,
-                PreparationJobState::Preparing | PreparationJobState::Cancelled
+                PreparationJobState::Preparing
+                    | PreparationJobState::Validating
+                    | PreparationJobState::Cancelled
             )
         {
             return Err("invalid unresolved dispatch state".into());
@@ -47,7 +49,7 @@ impl PreparationStatus {
 }
 
 fn is_unresolved(attempt: &PreparationStatus) -> bool {
-    attempt.dispatch_unresolved || attempt.state == "preparing"
+    attempt.dispatch_unresolved || matches!(attempt.state.as_str(), "preparing" | "validating")
 }
 
 pub(crate) const fn modality(kind: ReferenceKind) -> Modality {
@@ -187,7 +189,10 @@ impl PreparationAttempts {
             return Err("stale preparation attempt".into());
         }
         let mut job = attempt.job()?;
-        if job.state() == PreparationJobState::Preparing {
+        if matches!(
+            job.state(),
+            PreparationJobState::Preparing | PreparationJobState::Validating
+        ) {
             attempt.dispatch_unresolved = true;
         }
         if job.state() != PreparationJobState::Cancelled {
@@ -222,5 +227,51 @@ impl PreparationAttempts {
             attempt.job()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validating_attempt() -> PreparationStatus {
+        PreparationStatus {
+            job_id: "job-1".into(),
+            reference: ReferenceSummary {
+                kind: ReferenceKind::Voice,
+                persona_id: "persona-1".into(),
+                persona_version: 1,
+                media_type: "audio/wav".into(),
+                sha256: "a".repeat(64),
+                bytes: 44,
+            },
+            state: "validating".into(),
+            dispatch_unresolved: false,
+        }
+    }
+
+    #[test]
+    fn validating_attempt_cancellation_preserves_dispatch_fence() {
+        let mut attempts = PreparationAttempts {
+            voice: Some(validating_attempt()),
+            ..PreparationAttempts::default()
+        };
+        attempts.cancel(ReferenceKind::Voice, "job-1").unwrap();
+        assert!(attempts.require_resolved(ReferenceKind::Voice).is_err());
+        assert!(attempts.statuses()[0].dispatch_unresolved);
+        assert!(attempts.recover().is_ok());
+    }
+
+    #[test]
+    fn invalidating_validating_attempt_retains_detached_dispatch() {
+        let mut attempts = PreparationAttempts {
+            voice: Some(validating_attempt()),
+            ..PreparationAttempts::default()
+        };
+        attempts.invalidate(ReferenceKind::Voice).unwrap();
+        assert!(attempts.voice.is_none());
+        assert!(attempts.require_resolved(ReferenceKind::Voice).is_err());
+        assert!(attempts.require_resolved(ReferenceKind::Appearance).is_ok());
+        assert!(attempts.recover().is_ok());
     }
 }
