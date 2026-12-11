@@ -107,6 +107,7 @@
       el("reference-status").textContent = "";
       el("preparation-status").textContent = "";
       el("preparation-queue").disabled = true;
+      el("preparation-start").disabled = true;
       el("preparation-cancel").disabled = true;
       return;
     }
@@ -124,9 +125,10 @@
     const unresolved = relevant.some((item) => item.dispatch_unresolved || ["preparing", "validating"].includes(item.state));
     const active = current && ["queued", "preparing", "validating"].includes(current.state);
     el("preparation-queue").disabled = !enabled || !available || unresolved || Boolean(active) || !items.some((item) => item.kind === kind);
+    el("preparation-start").disabled = !enabled || !available || kind !== "voice" || current?.state !== "queued" || unresolved;
     el("preparation-cancel").disabled = !enabled || !active;
     const labels = { queued: "В очереди", preparing: "Подготовка", validating: "Проверка", failed: "Ошибка", cancelled: "Отменено" };
-    el("preparation-status").textContent = relevant.map((item) => (labels[item.state] || "Неизвестный статус") + (item.dispatch_unresolved ? " — требуется сверка" : "")).join(" · ") || "Заданий нет. Исполнитель поставщика пока недоступен.";
+    el("preparation-status").textContent = relevant.map((item) => (labels[item.state] || "Неизвестный статус") + (item.dispatch_unresolved ? " — требуется сверка" : "")).join(" · ") || "Заданий нет. Создайте задание для сохранённого материала.";
   }
 
   function renderOwnerControls() {
@@ -503,6 +505,52 @@
   });
   el("preparation-queue").addEventListener("click", () => busy(async () => {
     await mutateOwnerControls("/api/rt1/owner/reference-queue", { kind: el("reference-kind").value });
+  }));
+  el("preparation-start").addEventListener("click", () => busy(async () => {
+    const token = ownerToken();
+    const snapshot = ownerSnapshot;
+    const epoch = ownerStatusEpoch;
+    if (!snapshot || ownerSnapshotToken !== token || el("reference-kind").value !== "voice") {
+      throw new Error("Сначала выберите собственный голос и подтвердите ключ владельца.");
+    }
+    const current = (snapshot.preparation || []).find((item) =>
+      item.state === "queued" && item.reference?.kind === "voice" &&
+      item.reference.persona_version === snapshot.persona_version &&
+      (snapshot.references || []).some((ref) => ref.kind === "voice" && ref.sha256 === item.reference.sha256));
+    if (!current) throw new Error("Нет задания для текущего голосового референса.");
+    const identity = {
+      owner_token: token,
+      expected_persona_version: snapshot.persona_version,
+      job_id: current.job_id,
+      reference_sha256: current.reference.sha256
+    };
+    const quote = await api("/api/rt1/owner/reference-quote", identity);
+    const stillCurrent = () => epoch === ownerStatusEpoch &&
+      ownerSnapshotToken === token && el("owner-token").value.trim() === token &&
+      el("reference-kind").value === "voice";
+    if (!stillCurrent()) return;
+    if (quote.provider !== "elevenlabs" || quote.model !== "instant-voice-cloning" ||
+        quote.job_id !== identity.job_id || quote.reference_sha256 !== identity.reference_sha256 ||
+        !Number.isSafeInteger(quote.maximum_charge) || quote.maximum_charge <= 0 ||
+        !["USD", "EUR", "RUB", "CNY"].includes(quote.currency) ||
+        typeof quote.contract_evidence_ref !== "string" || !quote.contract_evidence_ref) {
+      throw new Error("Сервер не подтвердил условия подготовки.");
+    }
+    if (!window.confirm("Разрешаете передать сохранённую запись вашего голоса в ElevenLabs для создания индивидуальной модели? Максимальный резерв: " +
+        formatBudget(quote.maximum_charge, quote.currency) +
+        ". Создание ресурса не означает готовность или публикацию Persona.")) return;
+    if (!stillCurrent()) return;
+    try {
+      await api("/api/rt1/owner/reference-start", {
+        ...identity,
+        accepted_maximum_charge: quote.maximum_charge,
+        accepted_currency: quote.currency,
+        accepted_contract_evidence_ref: quote.contract_evidence_ref,
+        biometric_egress_confirmed: true
+      });
+    } finally {
+      if (stillCurrent()) await refreshOwnerStatus();
+    }
   }));
   el("preparation-cancel").addEventListener("click", () => busy(async () => {
     const kind = el("reference-kind").value;

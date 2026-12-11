@@ -241,18 +241,28 @@ struct VoicePreparationStart {
     biometric_egress_confirmed: bool,
 }
 
+type VoicePreparationTerms = (
+    vpr_integration::PreparationBinding,
+    vpr_owner_lab::VerifiedProviderQuote,
+    String,
+);
+
 fn voice_preparation_terms(
     request: &VoicePreparationQuote,
-) -> Result<(vpr_integration::PreparationBinding, vpr_owner_lab::VerifiedProviderQuote, String), super::HttpResponse> {
+) -> Result<VoicePreparationTerms, super::HttpResponse> {
     let deny = || error_response(403, "RT1_PREPARATION_DENIED");
     let service = vpr_owner_lab::Rt1WorkspaceService::new();
-    let status = service.owner_status(&request.owner_token).map_err(|_| deny())?;
-    let binding = service.scoped_voice_preparation_binding(
-        &request.owner_token,
-        request.expected_persona_version,
-        &request.job_id,
-        &request.reference_sha256,
-    ).map_err(|_| deny())?;
+    let status = service
+        .owner_status(&request.owner_token)
+        .map_err(|_| deny())?;
+    let binding = service
+        .scoped_voice_preparation_binding(
+            &request.owner_token,
+            request.expected_persona_version,
+            &request.job_id,
+            &request.reference_sha256,
+        )
+        .map_err(|_| deny())?;
     let owner = vpr_owner_lab::VisitorOwnerBinding {
         owner_id: status.owner_id,
         persona_id: status.persona_id,
@@ -261,7 +271,8 @@ fn voice_preparation_terms(
     };
     let pricing = super::start::pricing::ServerPricing::load(&owner, &request.job_id)
         .map_err(|_| deny())?;
-    let (quote, evidence) = pricing.preparation_quote(&request.reference_sha256)
+    let (quote, evidence) = pricing
+        .preparation_quote(&request.reference_sha256)
         .map_err(|_| deny())?;
     Ok((binding, quote, evidence))
 }
