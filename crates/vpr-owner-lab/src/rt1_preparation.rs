@@ -43,6 +43,10 @@ impl PreparationStatus {
     }
 }
 
+fn is_unresolved(attempt: &PreparationStatus) -> bool {
+    attempt.dispatch_unresolved || attempt.state == "preparing"
+}
+
 pub(crate) const fn modality(kind: ReferenceKind) -> Modality {
     match kind {
         ReferenceKind::Voice => Modality::Voice,
@@ -55,11 +59,13 @@ pub(crate) const fn modality(kind: ReferenceKind) -> Modality {
 pub(crate) struct PreparationAttempts {
     voice: Option<PreparationStatus>,
     appearance: Option<PreparationStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unresolved: Vec<PreparationStatus>,
 }
 
 impl PreparationAttempts {
     pub(crate) fn is_empty(&self) -> bool {
-        self.voice.is_none() && self.appearance.is_none()
+        self.voice.is_none() && self.appearance.is_none() && self.unresolved.is_empty()
     }
 
     fn slot(&mut self, kind: ReferenceKind) -> &mut Option<PreparationStatus> {
@@ -73,6 +79,7 @@ impl PreparationAttempts {
         self.voice
             .iter()
             .chain(self.appearance.iter())
+            .chain(self.unresolved.iter())
             .cloned()
             .collect()
     }
@@ -82,16 +89,27 @@ impl PreparationAttempts {
             ReferenceKind::Voice => &self.voice,
             ReferenceKind::Appearance => &self.appearance,
         };
-        if attempt.as_ref().is_some_and(|attempt| {
-            attempt.dispatch_unresolved || attempt.state == "preparing"
-        }) {
+        if attempt.as_ref().is_some_and(is_unresolved)
+            || self.unresolved.iter().any(|attempt| attempt.reference.kind == kind)
+        {
             return Err("preparation dispatch requires reconciliation".into());
         }
         Ok(())
     }
 
-    pub(crate) fn invalidate(&mut self, kind: ReferenceKind) {
-        *self.slot(kind) = None;
+    pub(crate) fn invalidate(&mut self, kind: ReferenceKind) -> Result<(), String> {
+        if let Some(mut attempt) = self.slot(kind).take() {
+            if is_unresolved(&attempt) {
+                let mut job = attempt.job()?;
+                if job.state() != PreparationJobState::Cancelled {
+                    job.cancel().map_err(|e| e.to_string())?;
+                }
+                attempt.state = "cancelled".into();
+                attempt.dispatch_unresolved = true;
+                self.unresolved.push(attempt);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn validate(
@@ -115,6 +133,16 @@ impl PreparationAttempts {
                 attempt.job()?;
             }
         }
+        for attempt in &self.unresolved {
+            if !attempt.dispatch_unresolved
+                || attempt.state != "cancelled"
+                || attempt.reference.persona_id != persona
+                || attempt.reference.persona_version > version
+            {
+                return Err("invalid detached preparation dispatch".into());
+            }
+            attempt.job()?;
+        }
         Ok(())
     }
 
@@ -124,14 +152,11 @@ impl PreparationAttempts {
         profile: &vpr_domain::PersonaProfile,
         id: PreparationJobId,
     ) -> Result<PreparationStatus, String> {
-        if self.slot(reference.kind).as_ref().is_some_and(|attempt| {
-            attempt.dispatch_unresolved || attempt.state == "preparing"
-        }) {
-            return Err("previous preparation dispatch requires reconciliation".into());
-        }
+        self.require_resolved(reference.kind)?;
         let jobs = self
-            .statuses()
+            .voice
             .iter()
+            .chain(self.appearance.iter())
             .map(PreparationStatus::job)
             .collect::<Result<Vec<_>, _>>()?;
         let mut readiness = vpr_domain::PersonaReadiness::from_reviewed_jobs(profile, &jobs)

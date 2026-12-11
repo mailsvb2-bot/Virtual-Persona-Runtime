@@ -36,11 +36,10 @@ impl Rt1WorkspaceService {
         if version != current {
             return Err("stale Persona version".into());
         }
-        workspace.preparation.require_resolved(kind)?;
         let summary = workspace
             .references
             .replace(persona, version, kind, media_type, payload)?;
-        workspace.preparation.invalidate(kind);
+        workspace.preparation.invalidate(kind)?;
         commit_current_record(&record)?;
         Ok(summary)
     }
@@ -61,9 +60,8 @@ impl Rt1WorkspaceService {
         if version != current {
             return Err("stale Persona version".into());
         }
-        workspace.preparation.require_resolved(kind)?;
         workspace.references.clear(kind);
-        workspace.preparation.invalidate(kind);
+        workspace.preparation.invalidate(kind)?;
         commit_current_record(&record)
     }
 }

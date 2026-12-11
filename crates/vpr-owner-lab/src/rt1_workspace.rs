@@ -111,12 +111,9 @@ impl OwnerWorkspaceRecord {
     /// Invalidates stale derived/public state in the SAME durable commit that
     /// advances the canonical reviewed Persona revision.
     pub fn on_persona_correction(&mut self, new_persona_version: u64) -> Result<(), String> {
-        self.preparation
-            .require_resolved(crate::ReferenceKind::Voice)?;
-        self.preparation
-            .require_resolved(crate::ReferenceKind::Appearance)?;
+        self.preparation.invalidate(crate::ReferenceKind::Voice)?;
+        self.preparation.invalidate(crate::ReferenceKind::Appearance)?;
         self.references = crate::rt1_reference_assets::ReferenceAssets::default();
-        self.preparation = crate::rt1_preparation::PreparationAttempts::default();
         if let Some(snapshot) = self.publication.as_ref() {
             let mut publication = CanonicalPublication::from_durable_snapshot(snapshot.clone())
                 .map_err(|_| "invalid canonical publication")?;
