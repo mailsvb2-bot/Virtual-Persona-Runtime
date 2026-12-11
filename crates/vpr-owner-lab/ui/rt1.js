@@ -82,6 +82,16 @@
   let ownerStatusEpoch = 0;
   let ownerBusy = false;
 
+  // The legacy status field names say minor_units, but the canonical ledger
+  // is denominated in millionths. Never silently round unsafe JSON integers.
+  function formatBudget(amount, currency) {
+    if (amount == null) return "—";
+    if (!currency || !Number.isSafeInteger(amount) || amount < 0) return "недоступно";
+    const value = BigInt(amount);
+    const fraction = String(value % 1000000n).padStart(6, "0").replace(/0+$/, "");
+    return String(value / 1000000n) + (fraction ? "." + fraction : "") + " " + currency;
+  }
+
   function renderOwnerControls() {
     const key = el("owner-token").value.trim();
     const authorized = key && ownerSnapshotToken === key && ownerSnapshot;
@@ -89,7 +99,11 @@
     for (const id of ["budget-limit", "budget-save", "rights-id", "rights-revoke"]) {
       el(id).disabled = Boolean(visitorOnly || ownerBusy || !authorized);
     }
+    const currency = authorized ? ownerSnapshot.budget_currency : null;
+    el("budget-currency").disabled = Boolean(visitorOnly || ownerBusy || !authorized || currency);
+    if (currency) el("budget-currency").value = currency;
     if (!authorized) {
+      el("budget-currency").value = "";
       el("budget-limit").value = "";
       el("rights-id").value = "";
     }
@@ -106,10 +120,9 @@
       publication !== "published" || !el("invite-link").value;
     el("owner-rights-budget").textContent = authorized
       ? "Записей о правах: " + (ownerSnapshot.representation_rights_count ?? "неизвестно") +
-        " · Остаток бюджета (учётные единицы): " +
-        (ownerSnapshot.budget_remaining_minor_units ?? "не настроен") +
-        " · Подтверждённые расходы: " + (ownerSnapshot.budget_confirmed_minor_units ?? "—") +
-        " · Резерв: " + (ownerSnapshot.budget_reserved_minor_units ?? "—") +
+        " · Остаток бюджета: " + formatBudget(ownerSnapshot.budget_remaining_minor_units, currency) +
+        " · Подтверждённые расходы: " + formatBudget(ownerSnapshot.budget_confirmed_minor_units, currency) +
+        " · Резерв: " + formatBudget(ownerSnapshot.budget_reserved_minor_units, currency) +
         " · Ожидают STOP: " + (ownerSnapshot.budget_pending_stop ?? "—") +
         " · Ожидают расчёта: " + (ownerSnapshot.budget_pending_receipt ?? "—") +
         " · Без корреляции: " + (ownerSnapshot.budget_pending_unbound ?? "—")
@@ -136,6 +149,7 @@
       if (epoch !== ownerStatusEpoch || el("owner-token").value.trim() !== token) return;
       if (!Number.isSafeInteger(snapshot.persona_version) || snapshot.persona_version < 1 ||
           typeof snapshot.persona_id !== "string" ||
+          (snapshot.budget_currency != null && !["USD", "RUB", "EUR", "CNY"].includes(snapshot.budget_currency)) ||
           ![null, "private", "published", "paused", "unpublished"].includes(snapshot.publication_status) ||
           (snapshot.public_visitor_origin != null &&
             (typeof snapshot.public_visitor_origin !== "string" ||
@@ -426,12 +440,22 @@
   }));
 
   el("budget-save").addEventListener("click", () => busy(async () => {
-    const raw = el("budget-limit").value.trim();
-    const limit = Number(raw);
-    if (!raw || !Number.isSafeInteger(limit) || limit < 0) {
-      throw new Error("Введите неотрицательный целочисленный лимит.");
+    const raw = el("budget-limit").value.trim().replace(",", ".");
+    const currency = el("budget-currency").value;
+    if (!["USD", "RUB", "EUR", "CNY"].includes(currency)) {
+      throw new Error("Выберите валюту бюджета.");
     }
-    await mutateOwnerControls("/api/rt1/owner/budget", { limit_minor_units: limit });
+    if (!/^\d+(?:\.\d{1,6})?$/.test(raw)) {
+      throw new Error("Введите неотрицательную сумму с точностью до шести знаков.");
+    }
+    const [whole, fraction = ""] = raw.split(".");
+    const exact = BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, "0"));
+    if (exact > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new Error("Лимит превышает точный диапазон браузера.");
+    }
+    await mutateOwnerControls("/api/rt1/owner/budget", {
+      limit_microunits: Number(exact), currency
+    });
   }));
 
   el("rights-revoke").addEventListener("click", () => busy(async () => {

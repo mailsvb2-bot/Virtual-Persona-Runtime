@@ -105,6 +105,38 @@ test("RT1 refuses a public visitor invite when only diagnostic video transport i
     timeout: 20_000,
   });
   await expect(page.locator("#invite-token")).toHaveValue("");
+
+  // Real canonical HTTP and storage, not a mocked budget response.
+  // Run after the publication denial so that the financial controls cannot
+  // accidentally change the reason for the diagnostic renderer rejection.
+  await page.locator("#budget-currency").selectOption("RUB");
+  await page.locator("#budget-limit").fill("10,50");
+  const saved = page.waitForResponse((response) =>
+    response.url().endsWith("/api/rt1/owner/budget") && response.request().method() === "POST",
+  );
+  await page.locator("#budget-save").click();
+  const response = await saved;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON()).toMatchObject({
+    owner_token: ownerToken,
+    expected_persona_version: 2,
+    limit_microunits: 10500000,
+    currency: "RUB",
+  });
+  await expect(page.locator("#owner-rights-budget")).toContainText("10.5 RUB");
+  await expect(page.locator("#budget-currency")).toBeDisabled();
+
+  // Reload the authoritative ledger projection, never a browser-local balance.
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("#owner-token").fill(ownerToken);
+  await page.locator("#owner-refresh").click();
+  await expect(page.locator("#owner-rights-budget")).toContainText("10.5 RUB");
+  await expect(page.locator("#budget-currency")).toHaveValue("RUB");
+  await expect(page.locator("#budget-currency")).toBeDisabled();
+  await page.locator("#owner-token").fill("another-owner-token");
+  await expect(page.locator("#owner-rights-budget")).toHaveText("");
+  await expect(page.locator("#budget-currency")).toHaveValue("");
+  await expect(page.locator("#budget-save")).toBeDisabled();
 });
 
 

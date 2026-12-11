@@ -39,7 +39,8 @@
 <div id="owner-claims" aria-live="polite"></div>
 <p id="owner-state" role="status" aria-live="polite">Введите ключ владельца для загрузки текущей версии и статуса.</p>
 <p id="owner-rights-budget" role="status" aria-live="polite"></p>
-<label>Лимит бюджета (учётные единицы) <input id="budget-limit" type="number" min="0" max="9007199254740991" step="1" disabled></label>
+<label>Валюта бюджета <select id="budget-currency" disabled><option value="">Выберите валюту</option><option value="USD">USD</option><option value="RUB">RUB</option><option value="EUR">EUR</option><option value="CNY">CNY</option></select></label>
+<label>Общий лимит бюджета (в выбранной валюте) <input id="budget-limit" type="text" inputmode="decimal" maxlength="24" placeholder="Например, 10.50" disabled></label>
 <button id="budget-save" type="button" disabled>Сохранить лимит</button>
 <label>Идентификатор представления <input id="rights-id" type="text" maxlength="256" disabled></label>
 <button id="rights-revoke" type="button" disabled>Отозвать права</button>
