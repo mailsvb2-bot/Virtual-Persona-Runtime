@@ -178,6 +178,18 @@ impl PreparationAttempts {
         Ok(())
     }
 
+    pub(crate) fn revoke_reference(&mut self, digest: &str) -> Result<(), String> {
+        for kind in [ReferenceKind::Voice, ReferenceKind::Appearance] {
+            let matches = self.slot(kind).as_ref().is_some_and(|attempt| {
+                attempt.reference.sha256 == digest
+            });
+            if matches {
+                self.invalidate(kind)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate(
         &self,
         references: &ReferenceAssets,
@@ -432,6 +444,22 @@ mod tests {
         assert!(attempts.require_resolved(ReferenceKind::Voice).is_err());
         assert!(attempts.statuses()[0].dispatch_unresolved);
         assert!(attempts.recover().is_ok());
+    }
+
+    #[test]
+    fn revocation_cancels_only_matching_reference_and_retains_dispatch() {
+        let mut status = validating_attempt();
+        status.configuration_sha256 = Some([3; 32]);
+        let digest = status.reference.sha256.clone();
+        let mut attempts = PreparationAttempts {
+            voice: Some(status),
+            ..PreparationAttempts::default()
+        };
+        attempts.revoke_reference("unrelated").unwrap();
+        assert_eq!(attempts.statuses()[0].state, "validating");
+        attempts.revoke_reference(&digest).unwrap();
+        assert_eq!(attempts.statuses()[0].state, "cancelled");
+        assert!(attempts.require_resolved(ReferenceKind::Voice).is_err());
     }
 
     #[test]

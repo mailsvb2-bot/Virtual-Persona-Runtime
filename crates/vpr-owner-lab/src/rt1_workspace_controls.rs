@@ -243,6 +243,7 @@ impl Rt1WorkspaceService {
                 grant.revoked = true;
             }
         }
+        workspace.preparation.revoke_reference(representation_id)?;
         if matches!(
             workspace.status(),
             Some(vpr_policy::publication_lifecycle::PublicationStatus::Published)
