@@ -215,9 +215,9 @@ pub(super) fn route_post(
         "/api/rt1/owner/claims" => owner_controls::owner_claims(request),
         "/api/rt1/owner/claims/correct" => owner_controls::owner_claim_correct(request),
         "/api/rt1/owner/budget" => owner_controls::owner_budget(request),
-        "/api/rt1/owner/reference-status" => owner_controls::reference_status(request),
-        "/api/rt1/owner/reference-retain" => owner_controls::reference_retain(request),
-        "/api/rt1/owner/reference-erase" => owner_controls::reference_erase(request),
+        path if path.starts_with("/api/rt1/owner/reference-") => {
+            owner_controls::reference_route(path, request)
+        }
         "/api/rt1/owner/rights/revoke" => owner_controls::owner_rights_revoke(request),
         "/api/rt1/owner/provision" => owner_provision(request),
         "/api/rt1/owner/publish" => owner_publish(request, state),

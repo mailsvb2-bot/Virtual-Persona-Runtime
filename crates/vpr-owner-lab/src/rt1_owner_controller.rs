@@ -210,6 +210,31 @@ impl Rt1OwnerController {
         self.workspace.owner_status(owner_token)
     }
 
+    /// Queue a private preparation attempt through the canonical owner workspace.
+    /// # Errors
+    /// Denies stale versions, missing references or invalid owner credentials.
+    pub fn queue_preparation(
+        &self,
+        token: &str,
+        version: u64,
+        kind: crate::ReferenceKind,
+    ) -> Result<crate::PreparationStatus, String> {
+        self.workspace.queue_preparation(token, version, kind)
+    }
+
+    /// Cancel the exact attempt without claiming remote STOP or refund.
+    /// # Errors
+    /// Denies stale attempts or invalid owner credentials.
+    pub fn cancel_preparation(
+        &self,
+        token: &str,
+        version: u64,
+        kind: crate::ReferenceKind,
+        id: &str,
+    ) -> Result<(), String> {
+        self.workspace.cancel_preparation(token, version, kind, id)
+    }
+
     /// Read only the authenticated additional owner's reviewed claims.
     /// # Errors
     /// Denies invalid credentials or unavailable canonical state.

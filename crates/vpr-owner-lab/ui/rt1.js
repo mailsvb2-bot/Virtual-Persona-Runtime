@@ -105,6 +105,9 @@
       el("reference-consent").checked = false;
       el("reference-kind").value = "voice";
       el("reference-status").textContent = "";
+      el("preparation-status").textContent = "";
+      el("preparation-queue").disabled = true;
+      el("preparation-cancel").disabled = true;
       return;
     }
     const items = Array.isArray(snapshot.references) ? snapshot.references : [];
@@ -114,6 +117,16 @@
     el("reference-status").textContent = descriptions.join(" · ") +
       (available ? (items.length ? "" : "Материалов пока нет.") : " · Защищённое хранение недоступно.") +
       " Подготовка модели не подтверждена.";
+    const attempts = Array.isArray(snapshot.preparation) ? snapshot.preparation : [];
+    const kind = el("reference-kind").value;
+    const relevant = attempts.filter((item) => item.reference?.kind === kind);
+    const current = relevant.find((item) => item.reference.persona_version === snapshot.persona_version && items.some((ref) => ref.kind === kind && ref.sha256 === item.reference.sha256));
+    const unresolved = relevant.some((item) => item.dispatch_unresolved || item.state === "preparing");
+    const active = current && ["queued", "preparing", "validating"].includes(current.state);
+    el("preparation-queue").disabled = !enabled || !available || unresolved || Boolean(active) || !items.some((item) => item.kind === kind);
+    el("preparation-cancel").disabled = !enabled || !active;
+    const labels = { queued: "В очереди", preparing: "Подготовка", validating: "Проверка", failed: "Ошибка", cancelled: "Отменено" };
+    el("preparation-status").textContent = relevant.map((item) => (labels[item.state] || "Неизвестный статус") + (item.dispatch_unresolved ? " — требуется сверка" : "")).join(" · ") || "Заданий нет. Исполнитель поставщика пока недоступен.";
   }
 
   function renderOwnerControls() {
@@ -474,6 +487,18 @@
   el("reference-erase").addEventListener("click", () => busy(async () => {
     if (!window.confirm("Удалить выбранный сохранённый материал?")) return;
     await mutateOwnerControls("/api/rt1/owner/reference-erase", { kind: el("reference-kind").value });
+  }));
+
+  el("reference-kind").addEventListener("change", () => renderReferences(ownerSnapshot));
+  el("preparation-queue").addEventListener("click", () => busy(async () => {
+    await mutateOwnerControls("/api/rt1/owner/reference-queue", { kind: el("reference-kind").value });
+  }));
+  el("preparation-cancel").addEventListener("click", () => busy(async () => {
+    const kind = el("reference-kind").value;
+    const attempts = ownerSnapshot?.preparation || [];
+    const current = attempts.find((item) => item.reference?.kind === kind && item.reference.persona_version === ownerSnapshot.persona_version && ["queued", "preparing", "validating"].includes(item.state));
+    if (!current) throw new Error("Нет активного задания.");
+    await mutateOwnerControls("/api/rt1/owner/reference-cancel", { kind, job_id: current.job_id });
   }));
 
   el("owner-claims-load").addEventListener("click", () => busy(async () => {
