@@ -2,7 +2,6 @@
 //! reserve funds before invoking CREATE. A created resource is not readiness.
 use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
-use vpr_domain::Modality;
 use vpr_integration::{
     CancellationProbe, MAX_PROVIDER_JSON_BODY_BYTES, PreparationBinding, PreparationInput,
     PreparationObservation, PreparationOperation, PreparationPort, ProviderError,
@@ -20,11 +19,10 @@ pub struct ElevenLabsPreparation {
 #[derive(Deserialize)]
 struct CreatedVoice {
     voice_id: String,
-    requires_verification: bool,
 }
 
 #[derive(Deserialize)]
-struct Voice {
+struct VoiceMetadata {
     voice_id: String,
     name: String,
     category: String,
@@ -32,7 +30,7 @@ struct Voice {
 
 #[derive(Deserialize)]
 struct VoicePage {
-    voices: Vec<Voice>,
+    voices: Vec<VoiceMetadata>,
     has_more: bool,
     next_page_token: Option<String>,
 }
@@ -76,7 +74,7 @@ fn decode<T: serde::de::DeserializeOwned>(
 }
 
 impl ElevenLabsPreparation {
-    /// Build a preparation adapter pinned to the official ElevenLabs API.
+    /// Build a preparation adapter pinned to the official `ElevenLabs` API.
     ///
     /// # Errors
     /// Denies empty credentials or unavailable transport.
@@ -94,7 +92,7 @@ impl ElevenLabsPreparation {
 
     fn validate_binding(&self, binding: &PreparationBinding) -> Result<(), ProviderError> {
         let id = binding.job_id.as_str();
-        if binding.modality != Modality::Voice
+        if !binding.is_voice()
             || binding.configuration_sha256 != self.configuration_sha256
             || id.len() != 32
             || !id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -112,14 +110,14 @@ impl ElevenLabsPreparation {
         Ok(format!("https://api.elevenlabs.io/v1/voices/{}", operation.external_id))
     }
 
-    fn lookup(&self, operation: &PreparationOperation) -> Result<Option<Voice>, ProviderError> {
+    fn lookup(&self, operation: &PreparationOperation) -> Result<Option<VoiceMetadata>, ProviderError> {
         let response = self.client.get(self.resource_url(operation)?)
             .header("xi-api-key", &self.api_key)
             .send().map_err(|_| unavailable())?;
         if response.status().as_u16() == 404 {
             return Ok(None);
         }
-        let voice: Voice = decode(response, None)?;
+        let voice: VoiceMetadata = decode(response, None)?;
         if voice.voice_id != operation.external_id
             || voice.name != voice_name(&operation.binding)
             || voice.category != "cloned"
@@ -174,7 +172,6 @@ impl PreparationPort for ElevenLabsPreparation {
         }
         // Verification-required resources remain tracked; observe never
         // promotes resource existence into a verified voice.
-        let _requires_verification = created.requires_verification;
         Ok(PreparationOperation {
             binding: input.binding.clone(),
             external_id: created.voice_id,

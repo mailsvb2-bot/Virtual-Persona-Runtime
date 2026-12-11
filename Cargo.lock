@@ -1948,7 +1948,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "vpr-domain",
  "vpr-integration",
 ]
 

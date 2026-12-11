@@ -79,6 +79,13 @@ pub trait PreparationPort: Send + Sync {
     ) -> Result<Option<PreparationOperation>, ProviderError>;
 }
 
+impl PreparationBinding {
+    #[must_use]
+    pub fn is_voice(&self) -> bool {
+        self.modality == Modality::Voice
+    }
+}
+
 impl PreparationOperation {
     /// Check exact identity before persisting a returned operation.
     #[must_use]
