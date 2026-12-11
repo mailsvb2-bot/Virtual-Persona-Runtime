@@ -154,6 +154,69 @@ fn is_loopback_speech_endpoint(endpoint: &str) -> bool {
     port.parse::<u16>().is_ok_and(|port| port > 0) && path == "v1/audio/speech"
 }
 
+fn elevenlabs_configuration(owner: &str, credential: &crate::StoredTtsCredential) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"vpr-elevenlabs-preparation-v1");
+    for field in [
+        owner,
+        credential.provider.as_str(),
+        credential.endpoint.as_str(),
+        credential.model.as_str(),
+        credential.api_key.as_str(),
+    ] {
+        digest.update((field.len() as u64).to_be_bytes());
+        digest.update(field.as_bytes());
+    }
+    digest.finalize().into()
+}
+
+pub(crate) struct ScopedPreparationProvider {
+    pub(crate) descriptor: vpr_integration::ProviderDescriptor,
+    pub(crate) configuration: [u8; 32],
+    pub(crate) port: Box<dyn vpr_integration::PreparationPort>,
+}
+
+pub(crate) fn scoped_preparation_provider(
+    owner: &str,
+    kind: crate::ReferenceKind,
+    digest: &str,
+) -> Result<ScopedPreparationProvider, String> {
+    let profile = crate::rt1_owner_provider_profile::profile_for_owner(owner)?
+        .ok_or("preparation scoped credentials unavailable")?;
+    profile.profile.validate()?;
+    match kind {
+        crate::ReferenceKind::Voice => {
+            let credential = profile
+                .profile
+                .tts
+                .ok_or("preparation TTS credentials unavailable")?;
+            credential.validate()?;
+            match credential.provider.as_str() {
+                "elevenlabs" => {
+                    let configuration = elevenlabs_configuration(owner, &credential);
+                    let port = vpr_provider_elevenlabs_tts::ElevenLabsPreparation::new(
+                        credential.api_key,
+                        configuration,
+                    )
+                    .map_err(|_| "preparation adapter unavailable")?;
+                    Ok(ScopedPreparationProvider {
+                        descriptor: vpr_integration::ProviderDescriptor {
+                            provider: "elevenlabs".into(),
+                            model: "instant-voice-cloning".into(),
+                            representation: Some(digest.to_owned()),
+                        },
+                        configuration,
+                        port: Box::new(port),
+                    })
+                }
+                _ => Err("configured provider has no preparation adapter".into()),
+            }
+        }
+        crate::ReferenceKind::Appearance => Err("configured appearance preparation unavailable".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

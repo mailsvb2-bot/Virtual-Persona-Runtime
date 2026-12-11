@@ -6,6 +6,7 @@ mod llm_wire;
 mod owner_explicit;
 mod provider_state;
 mod tts_factory;
+pub(crate) use tts_factory::scoped_preparation_provider;
 use avatar_factory::build_selected_avatar;
 #[cfg(any(windows, test))]
 use avatar_selection::avatar_provider_config_complete_with;

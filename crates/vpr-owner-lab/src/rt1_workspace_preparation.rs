@@ -5,6 +5,7 @@ use super::controls::{
 use super::{Rt1WorkspaceService, authenticated_owner_workspace_mut, required_persona};
 use crate::owner_context::ReviewedOwnerContext;
 use crate::persona_persistence::commit_current_record;
+use crate::providers::scoped_preparation_provider;
 use crate::{PreparationStatus, ReferenceKind, persona_transaction};
 use std::fmt::Write as _;
 use vpr_domain::PreparationJobId;
@@ -71,67 +72,6 @@ fn require_preparation_policy(admission: &PreparationAdmission) -> Result<(), St
     Ok(())
 }
 
-fn elevenlabs_configuration(owner: &str, credential: &crate::StoredTtsCredential) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
-    digest.update(b"vpr-elevenlabs-preparation-v1");
-    for field in [
-        owner,
-        credential.provider.as_str(),
-        credential.endpoint.as_str(),
-        credential.model.as_str(),
-        credential.api_key.as_str(),
-    ] {
-        digest.update((field.len() as u64).to_be_bytes());
-        digest.update(field.as_bytes());
-    }
-    digest.finalize().into()
-}
-
-struct ScopedPreparationProvider {
-    descriptor: ProviderDescriptor,
-    configuration: [u8; 32],
-    port: Box<dyn PreparationPort>,
-}
-
-fn scoped_preparation_provider(
-    owner: &str,
-    kind: ReferenceKind,
-    digest: &str,
-) -> Result<ScopedPreparationProvider, String> {
-    let profile = crate::rt1_owner_provider_profile::profile_for_owner(owner)?
-        .ok_or("preparation scoped credentials unavailable")?;
-    match kind {
-        ReferenceKind::Voice => {
-            let credential = profile
-                .profile
-                .tts
-                .ok_or("preparation TTS credentials unavailable")?;
-            match credential.provider.as_str() {
-                "elevenlabs" => {
-                    let configuration = elevenlabs_configuration(owner, &credential);
-                    let port = vpr_provider_elevenlabs_tts::ElevenLabsPreparation::new(
-                        credential.api_key,
-                        configuration,
-                    )
-                    .map_err(|_| "preparation adapter unavailable")?;
-                    Ok(ScopedPreparationProvider {
-                        descriptor: ProviderDescriptor {
-                            provider: "elevenlabs".into(),
-                            model: "instant-voice-cloning".into(),
-                            representation: Some(digest.to_owned()),
-                        },
-                        configuration,
-                        port: Box::new(port),
-                    })
-                }
-                _ => Err("configured provider has no preparation adapter".into()),
-            }
-        }
-        ReferenceKind::Appearance => Err("configured appearance preparation unavailable".into()),
-    }
-}
-
 impl Rt1WorkspaceService {
     /// Recover scoped provider operations without a new biometric upload.
     pub(super) fn recover_scoped_preparation(
@@ -185,7 +125,7 @@ impl Rt1WorkspaceService {
         ))
     }
 
-    /// Build the exact server-side binding for a queued voice reference.
+    /// Build the exact server-side binding for a queued reference.
     ///
     /// # Errors
     /// Denies stale jobs, references or missing scoped credentials.
