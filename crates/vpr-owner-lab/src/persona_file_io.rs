@@ -46,7 +46,7 @@ pub(crate) fn commit_raw(path: &Path, raw: &[u8]) -> Result<(), String> {
                     })
         })
     {
-        return Err("protected Persona key required for dialogue".into());
+        return Err("protected Persona key required for dialogue or references".into());
     }
     let parent = path
         .parent()

@@ -62,6 +62,8 @@ fn workspace_status(
         persona_version,
         publication_status,
         representation_rights_count: workspace.representation_rights.len(),
+        references: workspace.references.summaries(),
+        reference_storage_available: super::references::protected_reference_store(),
         budget_currency: workspace
             .session_budget
             .as_ref()

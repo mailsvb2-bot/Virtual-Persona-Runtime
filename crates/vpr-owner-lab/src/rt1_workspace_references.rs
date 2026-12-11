@@ -64,7 +64,7 @@ impl Rt1WorkspaceService {
     }
 }
 
-fn protected_reference_store() -> bool {
+pub(super) fn protected_reference_store() -> bool {
     #[cfg(target_os = "linux")]
     {
         crate::persona_linux_crypto::configured()

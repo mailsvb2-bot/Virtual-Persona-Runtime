@@ -92,10 +92,35 @@
     return String(value / 1000000n) + (fraction ? "." + fraction : "") + " " + currency;
   }
 
+  function renderReferences(snapshot) {
+    const enabled = Boolean(snapshot && !visitorOnly && !ownerBusy);
+    const available = snapshot?.reference_storage_available === true;
+    el("reference-panel").disabled = !enabled;
+    el("reference-file").disabled = !enabled || !available;
+    el("reference-consent").disabled = !enabled || !available;
+    el("reference-retain").disabled = !enabled || !available;
+    el("reference-erase").disabled = !enabled;
+    if (!snapshot) {
+      el("reference-file").value = "";
+      el("reference-consent").checked = false;
+      el("reference-kind").value = "voice";
+      el("reference-status").textContent = "";
+      return;
+    }
+    const items = Array.isArray(snapshot.references) ? snapshot.references : [];
+    const descriptions = items.map((item) =>
+      (item.kind === "voice" ? "Голос" : "Внешность") + ": сохранён (" + item.bytes + " байт), версия " + item.persona_version
+    );
+    el("reference-status").textContent = descriptions.join(" · ") +
+      (available ? (items.length ? "" : "Материалов пока нет.") : " · Защищённое хранение недоступно.") +
+      " Подготовка модели не подтверждена.";
+  }
+
   function renderOwnerControls() {
     const key = el("owner-token").value.trim();
     const authorized = key && ownerSnapshotToken === key && ownerSnapshot;
     const publication = authorized ? ownerSnapshot.publication_status : null;
+    renderReferences(authorized ? ownerSnapshot : null);
     for (const id of ["budget-limit", "budget-save", "rights-id", "rights-revoke"]) {
       el(id).disabled = Boolean(visitorOnly || ownerBusy || !authorized);
     }
@@ -158,6 +183,8 @@
       }
       ownerSnapshot = snapshot;
       ownerSnapshotToken = token;
+      // Metadata belongs to the exact authenticated owner status response.
+      // No raw media, token, or cached readiness is persisted in the browser.
       if (snapshot.publication_status !== "published") clearOwnerInvite();
       renderOwnerControls();
     } catch (error) {
@@ -407,6 +434,47 @@
     if (path.endsWith("/revoke")) clearOwnerInvite();
     await refreshOwnerStatus();
   }
+
+  el("reference-retain").addEventListener("click", () => busy(async () => {
+    const token = ownerToken();
+    const snapshot = ownerSnapshot;
+    const epoch = ownerStatusEpoch;
+    const file = el("reference-file").files[0];
+    const kind = el("reference-kind").value;
+    if (!snapshot || ownerSnapshotToken !== token || snapshot.reference_storage_available !== true) {
+      throw new Error("Защищённое хранение недоступно.");
+    }
+    if (!file || file.size === 0 || file.size > 2 * 1024 * 1024 || !el("reference-consent").checked) {
+      throw new Error("Выберите допустимый файл и подтвердите согласие на хранение.");
+    }
+    const mime = file.type === "audio/x-wav" ? "audio/wav" : file.type;
+    const allowed = kind === "voice" ? ["audio/wav", "audio/webm"] : ["image/png", "image/jpeg"];
+    if (!allowed.includes(mime)) throw new Error("Тип файла не соответствует выбранному материалу.");
+    // csrf was issued by the same authenticated status flow. No bearer in URL.
+    const response = await fetch("/api/rt1/owner/reference-retain", {
+      method: "POST",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/octet-stream", "X-VPR-CSRF": csrf,
+        "X-VPR-Owner-Token": token,
+        "X-VPR-Persona-Version": String(snapshot.persona_version),
+        "X-VPR-Reference-Kind": kind,
+        "X-VPR-Reference-Media-Type": mime,
+        "X-VPR-Reference-Consent": "retain-confirmed"
+      },
+      body: file
+    });
+    if (epoch !== ownerStatusEpoch || ownerSnapshotToken !== token) return;
+    if (!response.ok) throw new Error("Не удалось сохранить референс (RT1_REFERENCE_DENIED).");
+    await refreshOwnerStatus();
+    if (ownerSnapshotToken === token) message("Референс сохранён. Индивидуальная модель ещё не подготовлена.");
+  }));
+
+  el("reference-erase").addEventListener("click", () => busy(async () => {
+    if (!window.confirm("Удалить выбранный сохранённый материал?")) return;
+    await mutateOwnerControls("/api/rt1/owner/reference-erase", { kind: el("reference-kind").value });
+  }));
 
   el("owner-claims-load").addEventListener("click", () => busy(async () => {
     const token = ownerToken();
