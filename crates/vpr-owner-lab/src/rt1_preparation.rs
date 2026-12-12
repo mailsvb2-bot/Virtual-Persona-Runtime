@@ -41,6 +41,20 @@ impl PreparationStatus {
                 .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
     }
 
+    // A local voice route is pinned to the retained WAV, not an external
+    // mutable resource. This is only transport validation, not voice quality.
+    pub(crate) fn local_voice_prepared(&self) -> bool {
+        self.reference.kind == ReferenceKind::Voice
+            && self.state == "validating"
+            && !self.dispatch_unresolved
+            && self.configuration_sha256.is_some()
+            && self
+                .external_operation_id
+                .as_ref()
+                .is_some_and(|id| id == &format!("local-voice:{}", self.job_id))
+            && self.resource_id.as_ref() == Some(&self.reference.sha256)
+    }
+
     pub(crate) fn binding(
         &self,
         configuration_sha256: [u8; 32],
@@ -192,7 +206,7 @@ impl PreparationAttempts {
 
     pub(crate) fn invalidate(&mut self, kind: ReferenceKind) -> Result<(), String> {
         if let Some(mut attempt) = self.slot(kind).take() {
-            if attempt.preview_prepared() {
+            if attempt.preview_prepared() || attempt.local_voice_prepared() {
                 let mut job = attempt.job()?;
                 job.cancel().map_err(|e| e.to_string())?;
                 attempt.state = "cancelled".into();
@@ -315,6 +329,7 @@ impl PreparationAttempts {
         }
         let mut job = attempt.job()?;
         if !attempt.preview_prepared()
+            && !attempt.local_voice_prepared()
             && matches!(
                 job.state(),
                 PreparationJobState::Preparing | PreparationJobState::Validating
@@ -391,7 +406,12 @@ impl PreparationAttempts {
         operation: &PreparationOperation,
         resource: &str,
     ) -> Result<(), String> {
-        let attempt = self.appearance.as_mut().ok_or("portrait missing")?;
+        let kind = match operation.binding.modality {
+            Modality::Voice => ReferenceKind::Voice,
+            Modality::Video => ReferenceKind::Appearance,
+            Modality::Text => return Err("invalid preparation modality".into()),
+        };
+        let attempt = self.slot(kind).as_mut().ok_or("preparation missing")?;
         if attempt.state != "validating"
             || attempt.resource_id.as_deref() != Some(resource)
             || attempt.external_operation_id.as_deref() != Some(&operation.external_id)
@@ -407,7 +427,7 @@ impl PreparationAttempts {
         }
         let mut verified = attempt.clone();
         verified.dispatch_unresolved = false;
-        if !verified.preview_prepared() {
+        if !verified.preview_prepared() && !verified.local_voice_prepared() {
             return Err("invalid portrait evidence".into());
         }
         *attempt = verified;

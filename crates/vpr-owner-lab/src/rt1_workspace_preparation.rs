@@ -114,7 +114,12 @@ impl Rt1WorkspaceService {
         }
         let observation =
             self.reconcile_preparation_for_owner(owner, &status, provider.port.as_ref())?;
-        if status.reference.kind == ReferenceKind::Appearance
+        let local_operation_prefix = match provider.descriptor.provider.as_str() {
+            "minimax-h3-comfyui" => Some("h3"),
+            "metrotrance-qwen" | "metrotrance-chatterbox" => Some("local-voice"),
+            _ => None,
+        };
+        if let Some(prefix) = local_operation_prefix
             && let PreparationObservation::Created { resource_id } = &observation
         {
             let _transaction = persona_transaction::begin_workspace(self.transaction)?;
@@ -132,7 +137,7 @@ impl Rt1WorkspaceService {
                 .ok_or("portrait owner changed")?;
             let operation = PreparationOperation {
                 binding: status.binding(provider.configuration)?,
-                external_id: format!("h3:{}", status.job_id),
+                external_id: format!("{prefix}:{}", status.job_id),
             };
             // Cancellation or reference replacement may have won the race
             // while the provider observation was outside the transaction.

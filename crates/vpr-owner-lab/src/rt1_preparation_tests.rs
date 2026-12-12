@@ -215,3 +215,36 @@ fn cancelled_portrait_cannot_be_confirmed_by_late_created_observation() {
         .unwrap();
     assert!(attempts.require_resolved(ReferenceKind::Appearance).is_ok());
 }
+
+#[test]
+fn local_voice_route_validation_does_not_grant_public_readiness() {
+    let mut status = validating_attempt();
+    status.configuration_sha256 = Some([3; 32]);
+    status.dispatch_unresolved = true;
+    let operation = PreparationOperation {
+        binding: status.binding([3; 32]).unwrap(),
+        external_id: "local-voice:job-1".into(),
+    };
+    let digest = status.reference.sha256.clone();
+    let mut attempts = PreparationAttempts {
+        voice: Some(status),
+        ..Default::default()
+    };
+    attempts
+        .apply_observation(
+            &operation,
+            &PreparationObservation::Created {
+                resource_id: digest.clone(),
+            },
+        )
+        .unwrap();
+    assert!(!attempts.find("job-1").unwrap().local_voice_prepared());
+    attempts
+        .confirm_local_preview(&operation, &digest)
+        .unwrap();
+    assert!(attempts.find("job-1").unwrap().local_voice_prepared());
+    assert!(attempts.require_resolved(ReferenceKind::Voice).is_err());
+    attempts.invalidate(ReferenceKind::Voice).unwrap();
+    assert!(attempts.require_resolved(ReferenceKind::Voice).is_ok());
+    assert_eq!(attempts.find("job-1").unwrap().state, "cancelled");
+}
