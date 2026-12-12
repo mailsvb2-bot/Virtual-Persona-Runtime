@@ -7,6 +7,7 @@ Do not expose this listener to a network or mistake it for production Echo.
 from __future__ import annotations
 
 import hmac
+import hashlib
 import io
 import json
 import os
@@ -60,7 +61,7 @@ def make_custom_voice_synthesizer():
     return synthesize
 
 
-def make_synthesizer(checkout: Path, engine: str):
+def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
     checkout = checkout.resolve(strict=True)
     if not (checkout / "metrotrance" / "providers" / "qwen_tts.py").is_file():
         raise ValueError("METROTRANCE_ROOT must point to the MetroTrance source checkout")
@@ -82,14 +83,23 @@ def make_synthesizer(checkout: Path, engine: str):
     if engine == "qwen" and not transcript.is_file():
         raise ValueError("MetroTrance voice transcript is missing")
     reference_text = transcript.read_text(encoding="utf-8") if transcript.is_file() else ""
+    if engine == "qwen" and not reference_text.strip():
+        raise ValueError("MetroTrance voice transcript is empty")
+    if reference_sha256 is not None:
+        read_bound_reference(reference, reference_sha256)
     lock = threading.Lock()
 
     def synthesize(text: str) -> bytes:
         # The studio workflow is disk-oriented. Keep its temporary outputs
         # isolated, choose one take for latency, and never persist caller text.
         with lock, tempfile.TemporaryDirectory(prefix="vpr-metrotrance-") as temp:
+            selected = reference
+            if reference_sha256 is not None:
+                # Consume the exact checked bytes, not a mutable source path.
+                selected = Path(temp) / "reference.wav"
+                selected.write_bytes(read_bound_reference(reference, reference_sha256))
             files = provider.synthesize_chunks(
-                [text], Path(temp), reference, reference_text,
+                [text], Path(temp), selected, reference_text,
                 performance={"takes_per_chunk": 1},
             )
             if len(files) != 1:
@@ -103,6 +113,18 @@ def make_synthesizer(checkout: Path, engine: str):
             return data
 
     return synthesize
+
+
+def read_bound_reference(path: Path, expected: str) -> bytes:
+    """Read the exact operator-pinned WAV, bounded before inference."""
+    if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+        raise ValueError("invalid reference digest")
+    with path.open("rb") as source:
+        data = source.read(2 * 1024 * 1024 + 1)
+    if (len(data) > 2 * 1024 * 1024 or not validate_echo_wav(data)
+            or not hmac.compare_digest(hashlib.sha256(data).hexdigest(), expected)):
+        raise ValueError("voice reference mismatch")
+    return data
 
 
 def validate_echo_wav(data: bytes) -> bool:
@@ -140,11 +162,18 @@ def piper_pcm_parts(phrase, synthesizer):
             yield source.getframerate(), source.readframes(source.getnframes())
 
 
-def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen", health_status=None):
+def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen", health_status=None, *, reference_sha256=None):
     if not token or len(token) < 24:
         raise ValueError("VPR_METROTRANCE_TTS_TOKEN must contain at least 24 characters")
     if provider_id not in ("metrotrance-qwen", "metrotrance-chatterbox", "metrotrance-qwen-preset", "piper", "windows-sapi"):
         raise ValueError("unsupported local TTS provider")
+
+    if reference_sha256 is not None and (
+        provider_id not in ("metrotrance-qwen", "metrotrance-chatterbox")
+        or not isinstance(reference_sha256, str)
+        or re.fullmatch(r"[0-9a-f]{64}", reference_sha256) is None
+    ):
+        raise ValueError("invalid clone reference binding")
 
     inference_slot = threading.BoundedSemaphore(value=1)
 
@@ -226,6 +255,11 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                     # Never pretend an arbitrary voice ID selects another clone.
                     if payload.get("voice", "local") != "local":
                         return self.send_error_code(400, "clone_voice_mismatch")
+                if reference_sha256 is not None and (
+                    payload.get("model") != provider_id
+                    or payload.get("voice") != reference_sha256
+                ):
+                    return self.send_error_code(400, "clone_reference_mismatch")
                 if provider_id == "metrotrance-qwen-preset":
                     configured = os.environ.get("VPR_QWEN_PRESET_SPEAKER", "Vivian")
                     # "local" remains a non-release legacy route. A versioned
@@ -266,15 +300,19 @@ def main():
     token = os.environ.get("VPR_METROTRANCE_TTS_TOKEN", "")
     engine = os.environ.get("VPR_METROTRANCE_ENGINE", "qwen")
     port = int(os.environ.get("VPR_METROTRANCE_TTS_PORT", "8897"))
+    reference_sha256 = os.environ.get("VPR_METROTRANCE_REFERENCE_SHA256")
     if engine == "qwen-preset":
+        if reference_sha256 is not None:
+            raise ValueError("preset cannot use a cloned reference")
         synth = make_custom_voice_synthesizer()
     else:
         if not root:
             raise SystemExit("METROTRANCE_ROOT is required for clone mode")
-        synth = make_synthesizer(Path(root), engine)
+        synth = make_synthesizer(Path(root), engine, reference_sha256=reference_sha256)
     server = ThreadingHTTPServer(
         ("127.0.0.1", port),
-        make_handler(token, synth, provider_id="metrotrance-" + engine),
+        make_handler(token, synth, provider_id="metrotrance-" + engine,
+                     reference_sha256=reference_sha256),
     )
     print(f"MetroTrance local TTS listening at http://127.0.0.1:{port}/v1/audio/speech", flush=True)
     try:

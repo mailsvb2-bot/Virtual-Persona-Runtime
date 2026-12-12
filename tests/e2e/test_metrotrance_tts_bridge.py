@@ -275,6 +275,46 @@ class SpeechBridgeContract(unittest.TestCase):
         handler.send_response.assert_called_once_with(200)
         self.assertTrue(handler.close_connection)
 
+    def test_pinned_clone_routes_reject_wrong_reference_before_synthesis(self):
+        import hashlib
+        digest = hashlib.sha256(WAV).hexdigest()
+        for provider in ("metrotrance-qwen", "metrotrance-chatterbox"):
+            self.server.shutdown()
+            self.server.server_close()
+            self.worker.join(timeout=2)
+            self.server = ThreadingHTTPServer(
+                ("127.0.0.1", 0), module.make_handler(
+                    TOKEN, self._voice, provider, reference_sha256=digest
+                ),
+            )
+            self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+            self.worker.start()
+            self.phrases.clear()
+            for voice in (None, "local", "a" * 64):
+                self.assertEqual(self.post(payload={
+                    "input": "Привет", "model": provider, "voice": voice
+                })[0], 400)
+            self.assertEqual(self.phrases, [])
+            self.assertEqual(self.post(payload={
+                "input": "Привет", "model": provider, "voice": digest
+            })[0], 200)
+            self.assertEqual(self.phrases, ["Привет"])
+
+    def test_pinned_reference_rejects_replaced_or_invalid_audio(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "reference.wav"
+            path.write_bytes(WAV)
+            digest = hashlib.sha256(WAV).hexdigest()
+            self.assertEqual(module.read_bound_reference(path, digest), WAV)
+            path.write_bytes(fixture_wav(frames=320))
+            with self.assertRaises(ValueError):
+                module.read_bound_reference(path, digest)
+            path.write_bytes(b"not audio")
+            with self.assertRaises(ValueError):
+                module.read_bound_reference(path, hashlib.sha256(b"not audio").hexdigest())
+
     def test_short_token_cannot_start_listener(self):
         with self.assertRaises(ValueError):
             module.make_handler("abc", lambda _: WAV)
