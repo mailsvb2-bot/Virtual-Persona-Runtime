@@ -86,6 +86,8 @@ impl Rt1WorkspaceService {
     pub(crate) fn prepared_voice_for_executor(
         &self,
         owner_id: &str,
+        persona: &str,
+        version: u64,
     ) -> Result<Option<crate::PreparationStatus>, String> {
         let _transaction = persona_transaction::begin_workspace(self.transaction)?;
         let record = required_persona()?;
@@ -103,6 +105,9 @@ impl Rt1WorkspaceService {
         let Some(reference) = workspace.references.summary(ReferenceKind::Voice) else {
             return Ok(None);
         };
+        if reference.persona_id != persona || reference.persona_version != version {
+            return Err("stale voice reference".into());
+        }
         let status = workspace
             .preparation
             .statuses()

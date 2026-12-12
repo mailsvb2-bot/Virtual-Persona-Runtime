@@ -64,6 +64,27 @@ class PreparationWorkerTests(unittest.TestCase):
             finally:
                 worker.lease.close()
 
+    def test_failed_spawn_cleans_reference_and_persists_terminal_receipt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory = root / "jobs"
+            directory.mkdir(mode=0o700)
+            worker = Worker(directory, "a" * 32, "b" * 64, root,
+                            "c" * 40, "d" * 64, "e" * 64)
+            binding = dict(owner_id="a" * 32, persona_id="person", persona_version=1,
+                           job_id="f" * 32, reference_sha256=hashlib.sha256(b"x").hexdigest(),
+                           configuration_sha256="b" * 64)
+            try:
+                with patch("rt1_musetalk_preparation_worker.subprocess.Popen",
+                           side_effect=OSError("cannot launch")) as launch:
+                    self.assertEqual(worker.start(binding, b"x")["state"], "failed")
+                    self.assertEqual(worker.start(binding, b"x")["state"], "failed")
+                    launch.assert_called_once()
+                self.assertFalse((worker.path(binding) / "reference").exists())
+                self.assertEqual(worker.inspect(binding)["state"], "failed")
+            finally:
+                worker.lease.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -113,10 +113,19 @@ class Worker:
                 "--operation-id", binding["job_id"], "--gpu-id", str(self.gpu_id),
                 "--timeout", str(self.timeout), "--execute",
             ]
-            process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True,
-            )
+            try:
+                process = subprocess.Popen(
+                    command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, start_new_session=True,
+                )
+            except OSError:
+                # Popen failed before returning a child. No external operation
+                # was admitted; remove the private staging bytes and persist
+                # the terminal failure rather than quarantining a nonexistent job.
+                self.cleanup(binding)
+                record.update(state="failed", avatar_sha256=None)
+                atomic_json(folder / "receipt.json", record)
+                return record
             self.processes[binding["job_id"]] = process
             threading.Thread(target=self.finish, args=(binding, process), daemon=True).start()
             return record
