@@ -21,6 +21,16 @@ pub(crate) struct OwnerWorkspaceRecord {
     pub(crate) representation_rights: Vec<vpr_policy::representation_rights::RepresentationGrant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) session_budget: Option<vpr_policy::session_budget::SessionBudget>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::rt1_reference_assets::ReferenceAssets::is_empty"
+    )]
+    pub(crate) references: crate::rt1_reference_assets::ReferenceAssets,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::rt1_preparation::PreparationAttempts::is_empty"
+    )]
+    pub(crate) preparation: crate::rt1_preparation::PreparationAttempts,
 }
 
 impl OwnerWorkspaceRecord {
@@ -37,6 +47,8 @@ impl OwnerWorkspaceRecord {
                 visitor_token_sha256: None,
                 representation_rights: Vec::new(),
                 session_budget: None,
+                references: crate::rt1_reference_assets::ReferenceAssets::default(),
+                preparation: crate::rt1_preparation::PreparationAttempts::default(),
             },
             token,
         ))
@@ -45,6 +57,15 @@ impl OwnerWorkspaceRecord {
     #[must_use]
     pub fn authenticate_owner(&self, token: &str) -> bool {
         token_matches(&self.owner_token_sha256, token)
+    }
+
+    // Reference mutation and provider preparation must not race a live
+    // publication. Reuse the canonical pause/STOP authority before changes.
+    pub(crate) fn require_private_preparation(&self) -> Result<(), String> {
+        if self.status() == Some(PublicationStatus::Published) {
+            return Err("RT1_PREPARATION_REQUIRES_PAUSE".into());
+        }
+        Ok(())
     }
 
     /// Establish a version-pinned publication after the real server has
@@ -58,6 +79,16 @@ impl OwnerWorkspaceRecord {
     ) -> Result<String, String> {
         if !self.authenticate_owner(owner_token) {
             return Err("owner authorization denied".into());
+        }
+        self.preparation
+            .require_resolved(crate::ReferenceKind::Voice)?;
+        self.preparation
+            .require_resolved(crate::ReferenceKind::Appearance)?;
+        // Retained biometric references explicitly request personalization.
+        // Until their verified resources are wired into the visitor executor,
+        // never silently publish with the generic voice or face.
+        if !self.references.is_empty() {
+            return Err("RT1_PERSONALIZED_EXECUTION_NOT_VERIFIED".into());
         }
         let mut publication = match &self.publication {
             Some(state) => CanonicalPublication::from_durable_snapshot(state.clone())
@@ -99,6 +130,10 @@ impl OwnerWorkspaceRecord {
     /// Invalidates stale derived/public state in the SAME durable commit that
     /// advances the canonical reviewed Persona revision.
     pub fn on_persona_correction(&mut self, new_persona_version: u64) -> Result<(), String> {
+        self.preparation.invalidate(crate::ReferenceKind::Voice)?;
+        self.preparation
+            .invalidate(crate::ReferenceKind::Appearance)?;
+        self.references = crate::rt1_reference_assets::ReferenceAssets::default();
         if let Some(snapshot) = self.publication.as_ref() {
             let mut publication = CanonicalPublication::from_durable_snapshot(snapshot.clone())
                 .map_err(|_| "invalid canonical publication")?;
@@ -192,6 +227,9 @@ impl OwnerWorkspaceRecord {
         {
             return Err("representation rights identity mismatch".into());
         }
+        self.references.validate(persona_id, persona_version)?;
+        self.preparation
+            .validate(&self.references, persona_id, persona_version)?;
         if let Some(budget) = &self.session_budget {
             budget
                 .remaining()
@@ -286,6 +324,38 @@ fn token_matches(stored_hash: &str, candidate: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_personal_reference_cannot_fall_back_to_generic_publication() {
+        let (mut workspace, owner) = OwnerWorkspaceRecord::provision().unwrap();
+        for kind in [
+            crate::ReferenceKind::Voice,
+            crate::ReferenceKind::Appearance,
+        ] {
+            let (media, bytes) = match kind {
+                crate::ReferenceKind::Voice => {
+                    let mut wav = vec![0; 44];
+                    wav[..4].copy_from_slice(b"RIFF");
+                    wav[8..12].copy_from_slice(b"WAVE");
+                    ("audio/wav", wav)
+                }
+                crate::ReferenceKind::Appearance => {
+                    ("image/png", b"\x89PNG\r\n\x1a\nexample".to_vec())
+                }
+            };
+            workspace
+                .references
+                .replace("persona-a".into(), 3, kind, media.into(), bytes)
+                .unwrap();
+            assert_eq!(
+                workspace.publish(&owner, "persona-a", 3, true).unwrap_err(),
+                "RT1_PERSONALIZED_EXECUTION_NOT_VERIFIED"
+            );
+            assert_eq!(workspace.status(), None);
+            workspace.references.clear(kind);
+        }
+        assert!(workspace.publish(&owner, "persona-a", 3, true).is_ok());
+    }
 
     #[test]
     fn tokens_are_distinct_private_and_visitor_denied_after_pause() {

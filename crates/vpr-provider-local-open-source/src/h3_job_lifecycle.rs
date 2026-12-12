@@ -104,6 +104,9 @@ impl H3Clip {
     }
 
     pub(super) fn release_stopped_job(&self) -> Result<(), ProviderError> {
+        if let Some(portrait) = &self.portrait {
+            super::cleanup_portrait(&portrait.directory, &self.job_id)?;
+        }
         cleanup_recovered_h3_job(&self.journal, &self.output_directory, &self.job_id)
     }
 

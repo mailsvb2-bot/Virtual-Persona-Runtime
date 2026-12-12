@@ -65,6 +65,7 @@ pub(super) struct Rt1HttpState {
 
 #[path = "http_rt1_cleanup.rs"]
 mod cleanup;
+use cleanup::completed_stop_response;
 pub(super) use cleanup::spawn_cleanup_reconciler;
 #[path = "http_rt1_start.rs"]
 pub(crate) mod start;
@@ -215,6 +216,13 @@ pub(super) fn route_post(
         "/api/rt1/owner/claims" => owner_controls::owner_claims(request),
         "/api/rt1/owner/claims/correct" => owner_controls::owner_claim_correct(request),
         "/api/rt1/owner/budget" => owner_controls::owner_budget(request),
+        "/api/rt1/owner/reference-status" => owner_controls::reference_status(request),
+        "/api/rt1/owner/reference-retain" => owner_controls::reference_retain(request),
+        "/api/rt1/owner/reference-erase" => owner_controls::reference_erase(request),
+        "/api/rt1/owner/reference-queue" => owner_controls::preparation_queue(request),
+        "/api/rt1/owner/reference-cancel" => owner_controls::preparation_cancel(request),
+        "/api/rt1/owner/reference-quote" => owner_controls::preparation_quote(request),
+        "/api/rt1/owner/reference-start" => owner_controls::preparation_start(request),
         "/api/rt1/owner/rights/revoke" => owner_controls::owner_rights_revoke(request),
         "/api/rt1/owner/provision" => owner_provision(request),
         "/api/rt1/owner/publish" => owner_publish(request, state),
@@ -520,19 +528,6 @@ impl Rt1HttpState {
     }
 }
 
-fn completed_stop_response() -> HttpResponse {
-    json_response(
-        200,
-        &serde_json::json!({
-            "ok": true,
-            "active": false,
-            "local_stop_confirmed": true,
-            "remote_stop_confirmed": true,
-            "remote_video_stop_confirmed": true,
-        }),
-    )
-}
-
 fn visitor_status(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpResult {
     let body: VisitorSession = parse_json(request)?;
     let c = match lookup(state, &body.session_id) {
@@ -567,9 +562,6 @@ fn visitor_close(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpR
     if stop.is_ok() && conversation.remote_media_stop_confirmed() {
         state.rt1.remember_completed_stop(&body.session_id);
     }
-    // The legacy D-ID DELETE and private Echo disconnect are not independent
-    // evidence that BOTH remote RTP senders (audio and video) terminated.
-    // Preserve the retry handle until the durable worker confirms both.
     finalize_registered_stop(
         &state.rt1.conversations,
         &body.session_id,

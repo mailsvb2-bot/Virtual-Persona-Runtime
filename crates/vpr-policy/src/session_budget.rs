@@ -236,7 +236,7 @@ impl SessionBudget {
             || context.contract_evidence_ref.trim().is_empty()
             || !matches!(
                 context.operation_kind.as_str(),
-                "llm" | "stt" | "tts" | "avatar"
+                "llm" | "stt" | "tts" | "avatar" | "voice_preparation" | "appearance_preparation"
             )
         {
             return Err(BudgetDenial::InvalidOperation);
@@ -245,8 +245,7 @@ impl SessionBudget {
             .operations
             .get_mut(operation)
             .ok_or(BudgetDenial::UnknownReservation)?;
-        if tariff_settlement_allowed && matches!(context.operation_kind.as_str(), "avatar" | "stt")
-        {
+        if tariff_settlement_allowed && !matches!(context.operation_kind.as_str(), "llm" | "tts") {
             return Err(BudgetDenial::InvalidOperation);
         }
         if let Some(previous) = &entry.context {

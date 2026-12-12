@@ -243,6 +243,7 @@ impl Rt1WorkspaceService {
                 grant.revoked = true;
             }
         }
+        workspace.preparation.revoke_reference(representation_id)?;
         if matches!(
             workspace.status(),
             Some(vpr_policy::publication_lifecycle::PublicationStatus::Published)
@@ -321,10 +322,26 @@ impl Rt1WorkspaceService {
                 .ok_or("provider owner not found")?
                 .workspace
         };
-        workspace
+        let budget = workspace
             .session_budget
             .as_mut()
-            .ok_or("RT1_BUDGET_REQUIRED")?
+            .ok_or("RT1_BUDGET_REQUIRED")?;
+        if budget
+            .reservation_context(operation)
+            .is_some_and(|context| {
+                matches!(
+                    context.operation_kind.as_str(),
+                    "voice_preparation" | "appearance_preparation"
+                )
+            })
+            && workspace
+                .preparation
+                .find(operation)
+                .is_none_or(|attempt| attempt.dispatch_unresolved)
+        {
+            return Err("RT1_PREPARATION_SETTLEMENT_UNRESOLVED".into());
+        }
+        budget
             .settle_with_receipt(operation, amount, receipt)
             .map_err(|error| {
                 use vpr_policy::session_budget::BudgetDenial;
@@ -431,7 +448,7 @@ fn require_representation_rights_for_use(
     Ok(())
 }
 
-fn bind_verified_provider_context(
+pub(super) fn bind_verified_provider_context(
     workspace: &mut crate::rt1_workspace::OwnerWorkspaceRecord,
     persona_id: &str,
     version: u64,

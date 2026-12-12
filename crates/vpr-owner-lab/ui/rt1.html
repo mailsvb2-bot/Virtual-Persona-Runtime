@@ -38,6 +38,20 @@
 <button id="owner-claims-load" type="button" disabled>Проверенные утверждения Persona</button>
 <div id="owner-claims" aria-live="polite"></div>
 <p id="owner-state" role="status" aria-live="polite">Введите ключ владельца для загрузки текущей версии и статуса.</p>
+<fieldset id="reference-panel" disabled>
+<legend>Индивидуальный голос и внешность</legend>
+<p>Загрузите только собственные материалы. Файлы до 2 МиБ сохраняются в защищённом хранилище, если оно настроено. Загрузка не означает готовность клона, разрешение на передачу провайдеру или публикацию.</p>
+<label>Тип материала <select id="reference-kind"><option value="voice">Голос</option><option value="appearance">Внешность</option></select></label>
+<label>Материал (WAV, WebM, PNG, JPEG) <input id="reference-file" type="file" accept="audio/wav,audio/webm,image/png,image/jpeg"></label>
+<label class="check"><input id="reference-consent" type="checkbox"> Я разрешаю защищённое долговременное хранение выбранного материала для подготовки моей Persona. Я могу удалить его.</label>
+<div class="actions"><button id="reference-retain" type="button" disabled>Сохранить референс</button>
+<button id="reference-erase" type="button" disabled>Удалить выбранный референс</button></div>
+<p id="reference-status" role="status" aria-live="polite"></p>
+<div class="actions"><button id="preparation-queue" type="button" disabled>Создать задание / повторить</button>
+<button id="preparation-start" type="button" disabled>Стоимость и запуск подготовки</button>
+<button id="preparation-cancel" type="button" disabled>Отменить задание</button></div>
+<p id="preparation-status" role="status" aria-live="polite"></p>
+</fieldset>
 <p id="owner-rights-budget" role="status" aria-live="polite"></p>
 <label>Валюта бюджета <select id="budget-currency" disabled><option value="">Выберите валюту</option><option value="USD">USD</option><option value="RUB">RUB</option><option value="EUR">EUR</option><option value="CNY">CNY</option></select></label>
 <label>Общий лимит бюджета (в выбранной валюте) <input id="budget-limit" type="text" inputmode="decimal" maxlength="24" placeholder="Например, 10.50" disabled></label>

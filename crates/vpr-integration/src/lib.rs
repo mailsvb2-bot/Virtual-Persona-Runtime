@@ -1,10 +1,15 @@
 mod avatar;
 mod native_clip;
+mod preparation;
 mod provider_http;
 mod provider_http_async;
 mod transport;
 
 pub use native_clip::{MAX_NATIVE_CLIP_BYTES, NativeClip, NativeClipPort, has_native_av_tracks};
+pub use preparation::{
+    PreparationBinding, PreparationInput, PreparationObservation, PreparationOperation,
+    PreparationPort,
+};
 pub use provider_http::{
     BoundedProviderLineReader, MAX_PROVIDER_BINARY_BODY_BYTES, MAX_PROVIDER_JSON_BODY_BYTES,
     MAX_PROVIDER_STREAM_LINE_BYTES, build_direct_provider_http_client,
