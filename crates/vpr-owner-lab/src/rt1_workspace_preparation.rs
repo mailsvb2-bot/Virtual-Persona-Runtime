@@ -128,6 +128,16 @@ impl Rt1WorkspaceService {
                 binding: status.binding(provider.configuration)?,
                 external_id: format!("h3:{}", status.job_id),
             };
+            // Cancellation or reference replacement may have won the race
+            // while the provider observation was outside the transaction.
+            // Retain its dispatch fence for the next cleanup reconciliation.
+            if workspace
+                .preparation
+                .find(operation.binding.job_id.as_str())
+                .is_none_or(|current| current.state != "validating")
+            {
+                return Ok(false);
+            }
             workspace
                 .preparation
                 .confirm_local_preview(&operation, resource_id)?;
