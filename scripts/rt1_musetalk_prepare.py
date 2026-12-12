@@ -24,7 +24,7 @@ from rt1_musetalk_environment import verify_approved_environment
 
 def prepare(root, reference, destination, *, reference_sha256, revision,
             models_sha256, environment_sha256, persona_id, persona_version,
-            gpu_id=0, timeout=600):
+            gpu_id=0, timeout=600, operation_id=None):
     root = Path(root).resolve(strict=True)
     reference = Path(reference)
     destination = Path(destination)
@@ -65,7 +65,9 @@ def prepare(root, reference, destination, *, reference_sha256, revision,
         image.thumbnail((1536, 1536))
     # A unique upstream output ID prevents interactive overwrite prompts.
     # No existing renderer directory is reused or promoted.
-    job = "vpr-" + uuid.uuid4().hex
+    job = "vpr-" + (operation_id or uuid.uuid4().hex)
+    if len(job) != 36 or any(ch not in "0123456789abcdef" for ch in job[4:]):
+        raise ValueError("invalid operation identity")
     output = root / "results" / "v15" / "avatars" / job
     for folder in (output.parent.parent.parent, output.parent.parent, output.parent):
         if folder.is_symlink():
@@ -139,6 +141,7 @@ def main(argv=None):
                  "revision", "models-sha256", "environment-sha256", "persona-id"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--persona-version", type=int, required=True)
+    parser.add_argument("--operation-id")
     parser.add_argument("--gpu-id", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--execute", action="store_true", required=True)

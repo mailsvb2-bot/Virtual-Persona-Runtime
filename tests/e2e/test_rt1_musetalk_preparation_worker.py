@@ -1,0 +1,42 @@
+"""Provider receipt tests without CUDA or biometric fixtures."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from rt1_musetalk_preparation_worker import Worker, atomic_json
+
+
+class PreparationWorkerTests(unittest.TestCase):
+    def test_inherited_pending_never_restarts_or_claims_cancel(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory = root / "jobs"
+            directory.mkdir(mode=0o700)
+            worker = Worker(directory, "a" * 32, "b" * 64, root,
+                            "c" * 40, "d" * 64, "e" * 64)
+            binding = dict(owner_id="a" * 32, persona_id="person", persona_version=1,
+                           job_id="f" * 32, reference_sha256=hashlib.sha256(b"x").hexdigest(),
+                           configuration_sha256="b" * 64)
+            folder = worker.path(binding)
+            folder.mkdir()
+            atomic_json(folder / "receipt.json", dict(binding, state="pending", avatar_sha256=None))
+            try:
+                with patch("rt1_musetalk_preparation_worker.subprocess.Popen") as launch:
+                    self.assertEqual(worker.start(binding, b"x")["state"], "pending")
+                    self.assertEqual(worker.cancel(binding)["state"], "pending")
+                    with self.assertRaises(RuntimeError):
+                        worker.start(dict(binding, job_id="1" * 32), b"x")
+                    launch.assert_not_called()
+                with self.assertRaises(ValueError):
+                    worker.inspect(dict(binding, persona_version=2))
+            finally:
+                worker.lease.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

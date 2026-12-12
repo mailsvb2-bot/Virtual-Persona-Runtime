@@ -1,4 +1,4 @@
-//! Owner-scoped MuseTalk operation transport. The canonical preparation job
+//! Owner-scoped `MuseTalk` operation transport. The canonical preparation job
 //! remains the only scheduling, accounting and authorization authority.
 use super::tts_factory::ScopedPreparationProvider;
 use crate::rt1_owner_provider_profile::MuseTalkPreparationProfile;
@@ -122,7 +122,9 @@ impl Adapter {
             .bearer_auth(&self.token)
             .header("X-VPR-Owner", &self.owner)
             .header("X-VPR-Reference", &self.reference)
-            .header("X-VPR-Configuration", &self.worker_configuration))
+            .header("X-VPR-Configuration", &self.worker_configuration)
+            .header("X-VPR-Persona-Version", b.persona_version.get())
+            .header("X-VPR-Persona", b.persona_id.as_str().as_bytes()))
     }
 
     fn read(
@@ -178,11 +180,6 @@ impl PreparationPort for Adapter {
         let response = self
             .request(reqwest::Method::PUT, input.binding)?
             .header("Content-Type", input.media_type)
-            .header("X-VPR-Persona-Version", input.binding.persona_version.get())
-            .header(
-                "X-VPR-Persona",
-                input.binding.persona_id.as_str().as_bytes(),
-            )
             .body(input.bytes.to_vec())
             .send()
             .map_err(|_| unavailable())?;
