@@ -25,6 +25,43 @@ pub struct OwnerProviderProfile {
     pub worker_avatar_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_reference_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub musetalk_preparation: Option<MuseTalkPreparationProfile>,
+}
+
+/// Operator-configured endpoint of an owner-isolated preparation worker.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MuseTalkPreparationProfile {
+    pub endpoint: String,
+    pub token: String,
+    pub configuration_sha256: String,
+}
+
+impl MuseTalkPreparationProfile {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let url = reqwest::Url::parse(&self.endpoint)
+            .map_err(|_| "invalid MuseTalk preparation endpoint")?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.path() != "/"
+            || self.token.trim().is_empty()
+            || self.token.trim() != self.token
+            || self.token.chars().any(char::is_control)
+            || self.configuration_sha256.len() != 64
+            || !self
+                .configuration_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("invalid MuseTalk preparation profile".into());
+        }
+        Ok(())
+    }
 }
 
 impl OwnerProviderProfile {
@@ -48,6 +85,7 @@ impl OwnerProviderProfile {
             worker_token,
             worker_avatar_sha256: None,
             worker_reference_sha256: None,
+            musetalk_preparation: None,
         };
         configured.validate(owner_id)?;
         Ok(configured)
@@ -82,6 +120,9 @@ impl OwnerProviderProfile {
             })
         {
             return Err("RT1_OWNER_AVATAR_BINDING_INVALID".into());
+        }
+        if let Some(preparation) = &self.musetalk_preparation {
+            preparation.validate()?;
         }
         self.profile
             .validate()

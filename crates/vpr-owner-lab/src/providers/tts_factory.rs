@@ -269,7 +269,14 @@ pub(crate) fn scoped_preparation_provider(
                 _ => Err("configured provider has no preparation adapter".into()),
             }
         }
-        crate::ReferenceKind::Appearance => crate::rt1_h3::scoped(owner, digest),
+        crate::ReferenceKind::Appearance => {
+            if let Some(profile) = crate::rt1_owner_provider_profile::profile_for_owner(owner)?
+                && let Some(preparation) = profile.musetalk_preparation.as_ref()
+            {
+                return super::musetalk_preparation::scoped(owner, preparation, digest);
+            }
+            crate::rt1_h3::scoped(owner, digest)
+        }
     }
 }
 

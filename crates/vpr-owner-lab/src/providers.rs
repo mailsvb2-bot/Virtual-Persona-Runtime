@@ -5,6 +5,7 @@ mod avatar_selection;
 mod fingerprint;
 mod llm_wire;
 mod local_voice_preparation;
+mod musetalk_preparation;
 mod owner_explicit;
 mod provider_state;
 mod tts_factory;
