@@ -382,6 +382,21 @@ impl Rt1WorkspaceService {
         self.reconcile_budget_inner(verify, true)
     }
 
+    fn reconcile_settled_preparation_cleanup(
+        &self,
+        cleanup: Vec<(String, String)>,
+        report: &mut BudgetRecoveryReport,
+    ) {
+        for (owner, operation) in cleanup {
+            if !self
+                .recover_scoped_preparation(&owner, &operation)
+                .unwrap_or(false)
+            {
+                report.unresolved += 1;
+            }
+        }
+    }
+
     fn reconcile_budget_inner(
         &self,
         verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<(u64, String)>,
@@ -409,7 +424,9 @@ impl Rt1WorkspaceService {
                     for attempt in workspace.preparation.statuses() {
                         if attempt.dispatch_unresolved
                             && attempt.state == "cancelled"
-                            && budget.confirmed_charge(&attempt.job_id).is_ok_and(|charge| charge.is_some())
+                            && budget
+                                .confirmed_charge(&attempt.job_id)
+                                .is_ok_and(|charge| charge.is_some())
                         {
                             cleanup.push((workspace.owner_id.clone(), attempt.job_id));
                         }
@@ -437,14 +454,7 @@ impl Rt1WorkspaceService {
             settled: 0,
             unresolved: unbound,
         };
-        for (owner, operation) in cleanup {
-            if !self
-                .recover_scoped_preparation(&owner, &operation)
-                .unwrap_or(false)
-            {
-                report.unresolved += 1;
-            }
-        }
+        self.reconcile_settled_preparation_cleanup(cleanup, &mut report);
         for (ready, session_id, owner, operation, maximum, context) in pending {
             let ready = if matches!(
                 context.operation_kind.as_str(),
