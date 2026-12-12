@@ -24,7 +24,7 @@ from rt1_musetalk_environment import verify_approved_environment
 
 def prepare(root, reference, destination, *, reference_sha256, revision,
             models_sha256, environment_sha256, persona_id, persona_version,
-            gpu_id=0, timeout=600, operation_id=None):
+            gpu_id=0, timeout=600, operation_id=None, worker_lease_fd=None):
     root = Path(root).resolve(strict=True)
     reference = Path(reference)
     destination = Path(destination)
@@ -96,7 +96,8 @@ def prepare(root, reference, destination, *, reference_sha256, revision,
             ]
             subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=timeout, check=True)
+                           timeout=timeout, check=True,
+                           pass_fds=(() if worker_lease_fd is None else (worker_lease_fd,)))
             digest = prepared_avatar_digest(output)
             candidate = staging / "candidate"
             candidate.mkdir()
@@ -142,6 +143,7 @@ def main(argv=None):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--persona-version", type=int, required=True)
     parser.add_argument("--operation-id")
+    parser.add_argument("--worker-lease-fd", type=int)
     parser.add_argument("--gpu-id", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--execute", action="store_true", required=True)
@@ -149,6 +151,21 @@ def main(argv=None):
     args.pop("execute")
     try:
         report = prepare(**args)
+        if args["worker_lease_fd"] is not None:
+            # The worker lease remains inherited until this process exits.
+            # Persist completion only after upstream preparation and cleanup.
+            folder = Path(args["destination"]).parent
+            temporary = folder / "completed.tmp"
+            with temporary.open("x", encoding="utf-8") as handle:
+                json.dump(report, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, folder / "completed.json")
+            directory_fd = os.open(folder, os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         print("MuseTalk candidate preparation failed", file=sys.stderr)
         return 1

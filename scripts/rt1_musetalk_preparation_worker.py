@@ -74,11 +74,36 @@ class Worker:
     def inspect(self, binding):
         with self.lock:
             record = self.receipt(binding)
+            if (record and record["state"] == "pending"
+                    and binding["job_id"] not in self.processes):
+                record = self.recover_completed(binding, record)
             if record and record["state"] == "created":
                 folder = self.path(binding)
                 if prepared_avatar_digest(folder / "candidate") != record["avatar_sha256"]:
                     raise ValueError("prepared resource changed")
             return record
+
+    def recover_completed(self, binding, record):
+        folder = self.path(binding)
+        completion = folder / "completed.json"
+        if not completion.is_file() or completion.is_symlink():
+            return record
+        report = json.loads(completion.read_text())
+        if any(report.get(key) != binding[key] for key in
+               ("persona_id", "persona_version", "reference_sha256")):
+            raise ValueError("foreign completion")
+        if any(report.get(key) != value for key, value in (
+            ("source_revision", self.revision), ("models_sha256", self.models),
+            ("environment_sha256", self.environment),
+        )):
+            raise ValueError("completion configuration mismatch")
+        digest = prepared_avatar_digest(folder / "candidate")
+        if report.get("avatar_sha256") != digest:
+            raise ValueError("completion digest mismatch")
+        (folder / "reference").unlink(missing_ok=True)
+        record.update(state="created", avatar_sha256=digest)
+        atomic_json(folder / "receipt.json", record)
+        return record
 
     def start(self, binding, data):
         with self.lock:
@@ -112,11 +137,13 @@ class Worker:
                 "--persona-version", str(binding["persona_version"]),
                 "--operation-id", binding["job_id"], "--gpu-id", str(self.gpu_id),
                 "--timeout", str(self.timeout), "--execute",
+                "--worker-lease-fd", str(self.lease.fileno()),
             ]
             try:
                 process = subprocess.Popen(
                     command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, start_new_session=True,
+                    pass_fds=(self.lease.fileno(),),
                 )
             except OSError:
                 # Popen failed before returning a child. No external operation
@@ -184,8 +211,10 @@ class Worker:
                 return record
             process = self.processes.get(binding["job_id"])
             if record["state"] == "pending" and process is None:
-                # No authority to signal a recycled PID after restart.
-                return record
+                record = self.recover_completed(binding, record)
+                if record["state"] == "pending":
+                    # No authority to signal a recycled PID after restart.
+                    return record
             if process is not None:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
