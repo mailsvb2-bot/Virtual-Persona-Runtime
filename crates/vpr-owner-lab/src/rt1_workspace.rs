@@ -84,6 +84,12 @@ impl OwnerWorkspaceRecord {
             .require_resolved(crate::ReferenceKind::Voice)?;
         self.preparation
             .require_resolved(crate::ReferenceKind::Appearance)?;
+        // Retained biometric references explicitly request personalization.
+        // Until their verified resources are wired into the visitor executor,
+        // never silently publish with the generic voice or face.
+        if !self.references.is_empty() {
+            return Err("RT1_PERSONALIZED_EXECUTION_NOT_VERIFIED".into());
+        }
         let mut publication = match &self.publication {
             Some(state) => CanonicalPublication::from_durable_snapshot(state.clone())
                 .map_err(|_| "invalid canonical publication")?,
@@ -318,6 +324,35 @@ fn token_matches(stored_hash: &str, candidate: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_personal_reference_cannot_fall_back_to_generic_publication() {
+        let (mut workspace, owner) = OwnerWorkspaceRecord::provision().unwrap();
+        for kind in [crate::ReferenceKind::Voice, crate::ReferenceKind::Appearance] {
+            let (media, bytes) = match kind {
+                crate::ReferenceKind::Voice => {
+                    let mut wav = vec![0; 44];
+                    wav[..4].copy_from_slice(b"RIFF");
+                    wav[8..12].copy_from_slice(b"WAVE");
+                    ("audio/wav", wav)
+                }
+                crate::ReferenceKind::Appearance => {
+                    ("image/png", b"\x89PNG\r\n\x1a\nexample".to_vec())
+                }
+            };
+            workspace
+                .references
+                .replace("persona-a".into(), 3, kind, media.into(), bytes)
+                .unwrap();
+            assert_eq!(
+                workspace.publish(&owner, "persona-a", 3, true).unwrap_err(),
+                "RT1_PERSONALIZED_EXECUTION_NOT_VERIFIED"
+            );
+            assert_eq!(workspace.status(), None);
+            workspace.references.clear(kind);
+        }
+        assert!(workspace.publish(&owner, "persona-a", 3, true).is_ok());
+    }
 
     #[test]
     fn tokens_are_distinct_private_and_visitor_denied_after_pause() {

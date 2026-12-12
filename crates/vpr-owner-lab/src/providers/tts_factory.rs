@@ -154,6 +154,14 @@ fn is_loopback_speech_endpoint(endpoint: &str) -> bool {
     port.parse::<u16>().is_ok_and(|port| port > 0) && path == "v1/audio/speech"
 }
 
+fn official_elevenlabs_speech_endpoint(endpoint: &str) -> bool {
+    matches!(
+        endpoint,
+        "https://api.elevenlabs.io/v1/text-to-speech"
+            | "https://api.elevenlabs.io/v1/text-to-speech/"
+    )
+}
+
 fn elevenlabs_configuration(owner: &str, credential: &crate::StoredTtsCredential) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
@@ -195,6 +203,11 @@ pub(crate) fn scoped_preparation_provider(
             credential.validate()?;
             match credential.provider.as_str() {
                 "elevenlabs" => {
+                    if !official_elevenlabs_speech_endpoint(&credential.endpoint) {
+                        return Err(
+                            "preparation and speech must use the same official ElevenLabs API".into(),
+                        );
+                    }
                     let configuration = elevenlabs_configuration(owner, &credential);
                     let port = vpr_provider_elevenlabs_tts::ElevenLabsPreparation::new(
                         credential.api_key,
@@ -221,6 +234,22 @@ pub(crate) fn scoped_preparation_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepared_voice_cannot_be_routed_to_an_unrelated_speech_endpoint() {
+        assert!(official_elevenlabs_speech_endpoint(
+            "https://api.elevenlabs.io/v1/text-to-speech"
+        ));
+        assert!(!official_elevenlabs_speech_endpoint(
+            "https://api.elevenlabs.io.evil.example/v1/text-to-speech"
+        ));
+        assert!(!official_elevenlabs_speech_endpoint(
+            "https://api.elevenlabs.io/v1/text-to-speech?redirect=other"
+        ));
+        assert!(!official_elevenlabs_speech_endpoint(
+            "http://api.elevenlabs.io/v1/text-to-speech"
+        ));
+    }
 
     #[test]
     fn private_loopback_port_does_not_change_tts_fingerprint() {
