@@ -115,7 +115,7 @@ impl Rt1OwnerController {
         String,
     > {
         let owner = self.workspace.owner_binding_for_visitor(visitor_token)?;
-        let scoped = crate::rt1_owner_provider_profile::profile_for_owner(&owner.owner_id)?;
+        let scoped = self.executor_profile(&owner.owner_id)?;
         Ok((owner, scoped))
     }
 
@@ -128,8 +128,27 @@ impl Rt1OwnerController {
         owner_token: &str,
     ) -> Result<(WorkspaceStatus, Option<crate::OwnerProviderProfile>), String> {
         let owner = self.workspace.owner_status(owner_token)?;
-        let scoped = crate::rt1_owner_provider_profile::profile_for_owner(&owner.owner_id)?;
+        let scoped = self.executor_profile(&owner.owner_id)?;
         Ok((owner, scoped))
+    }
+
+    fn executor_profile(
+        &self,
+        owner_id: &str,
+    ) -> Result<Option<crate::OwnerProviderProfile>, String> {
+        let mut scoped = crate::rt1_owner_provider_profile::profile_for_owner(owner_id)?;
+        if let Some(status) = self.workspace.prepared_voice_for_executor(owner_id)? {
+            let profile = scoped.as_mut().ok_or("RT1_PERSONALIZED_PROFILE_REQUIRED")?;
+            let credential = profile
+                .profile
+                .tts
+                .as_ref()
+                .ok_or("OWNER_TTS_NOT_CONFIGURED")?;
+            profile.profile.tts = Some(crate::providers::bind_prepared_voice(
+                owner_id, credential, &status,
+            )?);
+        }
+        Ok(scoped)
     }
 
     /// Start a private, bounded owner interview. The bearer is random and

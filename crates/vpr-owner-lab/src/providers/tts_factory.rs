@@ -60,7 +60,7 @@ pub(super) fn build_tts_explicit(
 
 /// Resolve the exact prepared resource for the existing TTS constructor.
 /// This is configuration binding only, never a readiness or rights grant.
-pub(super) fn bind_prepared_voice(
+pub(crate) fn bind_prepared_voice(
     owner: &str,
     stored: &StoredTtsCredential,
     status: &crate::PreparationStatus,

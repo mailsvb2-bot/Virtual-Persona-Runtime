@@ -88,9 +88,7 @@ impl Rt1WorkspaceService {
         owner_id: &str,
     ) -> Result<Option<crate::PreparationStatus>, String> {
         let _transaction = persona_transaction::begin_workspace(self.transaction)?;
-        let Some(record) = crate::persona_persistence::load_current_record()? else {
-            return Ok(None);
-        };
+        let record = required_persona()?;
         let workspace = record
             .workspace
             .iter()
@@ -101,9 +99,7 @@ impl Rt1WorkspaceService {
                     .map(|entry| &entry.workspace),
             )
             .find(|workspace| workspace.owner_id == owner_id);
-        let Some(workspace) = workspace else {
-            return Ok(None);
-        };
+        let workspace = workspace.ok_or("preparation owner missing")?;
         let Some(reference) = workspace.references.summary(ReferenceKind::Voice) else {
             return Ok(None);
         };
