@@ -175,3 +175,39 @@ fn local_portrait_is_only_for_validation_and_can_be_erased_after_settlement() {
     attempts.cancel(ReferenceKind::Appearance, "job-1").unwrap();
     assert!(!attempts.find("job-1").unwrap().dispatch_unresolved);
 }
+
+#[test]
+fn cancelled_portrait_cannot_be_confirmed_by_late_created_observation() {
+    let mut status = validating_attempt();
+    status.reference.kind = ReferenceKind::Appearance;
+    status.reference.media_type = "image/png".into();
+    status.configuration_sha256 = Some([3; 32]);
+    status.dispatch_unresolved = true;
+    let operation = PreparationOperation {
+        binding: status.binding([3; 32]).unwrap(),
+        external_id: "h3:job-1".into(),
+    };
+    let mut attempts = PreparationAttempts {
+        appearance: Some(status),
+        ..Default::default()
+    };
+    let resource_id = "b".repeat(64);
+    attempts.cancel(ReferenceKind::Appearance, "job-1").unwrap();
+    attempts
+        .apply_observation(
+            &operation,
+            &PreparationObservation::Created {
+                resource_id: resource_id.clone(),
+            },
+        )
+        .unwrap();
+    assert!(attempts.confirm_local_preview(&operation, &resource_id).is_err());
+    let current = attempts.find("job-1").unwrap();
+    assert_eq!(current.state, "cancelled");
+    assert!(current.dispatch_unresolved);
+    assert!(!current.preview_prepared());
+    attempts
+        .apply_observation(&operation, &PreparationObservation::Cancelled)
+        .unwrap();
+    assert!(attempts.require_resolved(ReferenceKind::Appearance).is_ok());
+}
