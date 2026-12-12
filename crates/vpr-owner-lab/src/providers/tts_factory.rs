@@ -205,7 +205,8 @@ pub(crate) fn scoped_preparation_provider(
                 "elevenlabs" => {
                     if !official_elevenlabs_speech_endpoint(&credential.endpoint) {
                         return Err(
-                            "preparation and speech must use the same official ElevenLabs API".into(),
+                            "preparation and speech must use the same official ElevenLabs API"
+                                .into(),
                         );
                     }
                     let configuration = elevenlabs_configuration(owner, &credential);

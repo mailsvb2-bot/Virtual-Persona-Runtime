@@ -328,7 +328,10 @@ mod tests {
     #[test]
     fn retained_personal_reference_cannot_fall_back_to_generic_publication() {
         let (mut workspace, owner) = OwnerWorkspaceRecord::provision().unwrap();
-        for kind in [crate::ReferenceKind::Voice, crate::ReferenceKind::Appearance] {
+        for kind in [
+            crate::ReferenceKind::Voice,
+            crate::ReferenceKind::Appearance,
+        ] {
             let (media, bytes) = match kind {
                 crate::ReferenceKind::Voice => {
                     let mut wav = vec![0; 44];
