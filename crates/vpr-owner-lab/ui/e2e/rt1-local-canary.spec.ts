@@ -133,6 +133,30 @@ test("RT1 refuses a public visitor invite when only diagnostic video transport i
   await expect(page.locator("#owner-rights-budget")).toContainText("10.5 RUB");
   await expect(page.locator("#budget-currency")).toHaveValue("RUB");
   await expect(page.locator("#budget-currency")).toBeDisabled();
+  if (process.platform === "linux") {
+    // Exercise raw binary intake over the real RT1 transport and encrypted store.
+    const png = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 256;
+      canvas.getContext("2d")!.fillRect(0, 0, 256, 256);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    await page.locator("#reference-kind").selectOption("appearance");
+    await page.locator("#reference-file").setInputFiles({
+      name: "test.png", mimeType: "image/png", buffer: Buffer.from(png, "base64"),
+    });
+    await page.locator("#reference-consent").check();
+    const retained = page.waitForResponse("**/api/rt1/owner/reference-retain");
+    await page.locator("#reference-retain").click();
+    expect((await retained).status()).toBe(201);
+    await expect(page.locator("#reference-status")).toContainText("Внешность");
+    await expect(page.locator("#reference-kind")).toHaveValue("appearance");
+    await page.locator("#preparation-queue").click();
+    await expect(page.locator("#preparation-status")).toContainText("В очереди");
+    page.once("dialog", dialog => dialog.accept());
+    await page.locator("#reference-erase").click();
+    await expect(page.locator("#reference-status")).toContainText("Материалов пока нет");
+  }
   await page.locator("#owner-token").fill("another-owner-token");
   await expect(page.locator("#owner-rights-budget")).toHaveText("");
   await expect(page.locator("#budget-currency")).toHaveValue("");
@@ -209,8 +233,10 @@ test("appearance preview asks for photo consent and binds the exact quoted attem
   await page.locator("#reference-kind").selectOption("appearance");
   const button = page.locator("#preparation-start");
   await expect(button).toBeEnabled();
-  page.once("dialog", dialog => dialog.dismiss());
-  await button.click();
+  const dismissed = new Promise<void>((resolve, reject) => {
+    page.once("dialog", dialog => dialog.dismiss().then(resolve, reject));
+  });
+  await Promise.all([button.click(), dismissed]);
   await expect(button).toBeEnabled();
   expect(started).toBe(false);
   page.once("dialog", async dialog => {

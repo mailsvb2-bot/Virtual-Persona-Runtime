@@ -132,3 +132,105 @@ impl Rt1WorkspaceService {
         Ok((status, bytes))
     }
 }
+
+// Import an independently verified, private grant once. The durable owner
+// record remains authoritative: config reload must never undo a revocation.
+pub(super) fn import_private_grant(
+    workspace: &mut super::OwnerWorkspaceRecord,
+    reference: &ReferenceSummary,
+    raw: Option<&str>,
+    now: u64,
+) -> Result<(), String> {
+    use vpr_policy::representation_rights::RepresentationGrant;
+    let Some(raw) = raw else { return Ok(()) };
+    let entries: Vec<RepresentationGrant> =
+        serde_json::from_str(raw).map_err(|_| "invalid operator grants")?;
+    let kind = match reference.kind {
+        ReferenceKind::Voice => RepresentationKind::Voice,
+        ReferenceKind::Appearance => RepresentationKind::Face,
+    };
+    let mut matching = entries.into_iter().filter(|g| {
+        g.owner_id == workspace.owner_id
+            && g.persona_id == reference.persona_id
+            && g.representation_id == reference.sha256
+            && g.kind == kind
+    });
+    let Some(grant) = matching.next() else {
+        return Ok(());
+    };
+    if matching.next().is_some()
+        || grant.commercial
+        || grant.territories.is_some()
+        || grant.uses.contains(&RightsUse::PublicInteraction)
+        || grant.expires_at_millis.is_none()
+    {
+        return Err("invalid private representation scope".into());
+    }
+    grant
+        .authorize(&RightsRequest {
+            owner_id: &workspace.owner_id,
+            persona_id: &reference.persona_id,
+            representation_id: &reference.sha256,
+            kind,
+            usage: RightsUse::Preparation,
+            commercial: false,
+            territory: None,
+            now_millis: now,
+        })
+        .map_err(|_| "private representation grant denied")?;
+    for stored in &workspace.representation_rights {
+        if stored.representation_id == reference.sha256 {
+            if stored != &grant {
+                return Err("conflicting or revoked private representation grant".into());
+            }
+            return Ok(());
+        }
+    }
+    workspace.representation_rights.push(grant);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rt1_workspace::OwnerWorkspaceRecord;
+    #[test]
+    fn operator_import_is_scoped_private_idempotent_and_never_undoes_revocation() {
+        let (mut owner, _) = OwnerWorkspaceRecord::provision().unwrap();
+        let image = ReferenceSummary {
+            kind: ReferenceKind::Appearance,
+            persona_id: "p".into(),
+            persona_version: 2,
+            media_type: "image/png".into(),
+            bytes: 256,
+            sha256: "a".repeat(64),
+        };
+        let mut grant = serde_json::json!({"owner_id":owner.owner_id,"persona_id":"p","representation_id":image.sha256,
+            "kind":"face","basis":"verified_self","evidence_ref":"fixture","uses":["preparation","private_preview"],
+            "commercial":false,"territories":null,"expires_at_millis":100,"revoked":false});
+        let data = serde_json::json!([grant]).to_string();
+        let (mut other, _) = OwnerWorkspaceRecord::provision().unwrap();
+        import_private_grant(&mut other, &image, Some(&data), 1).unwrap();
+        assert!(other.representation_rights.is_empty());
+        assert!(import_private_grant(&mut owner, &image, Some(&data), 100).is_err());
+        let duplicate = serde_json::json!([grant, grant]).to_string();
+        assert!(import_private_grant(&mut owner, &image, Some(&duplicate), 1).is_err());
+        grant["uses"] = serde_json::json!(["preparation", "public_interaction"]);
+        assert!(
+            import_private_grant(
+                &mut owner,
+                &image,
+                Some(&serde_json::json!([grant]).to_string()),
+                1
+            )
+            .is_err()
+        );
+        for _ in 0..2 {
+            import_private_grant(&mut owner, &image, Some(&data), 1).unwrap();
+        }
+        assert_eq!(owner.representation_rights.len(), 1);
+        owner.representation_rights[0].revoked = true;
+        assert!(import_private_grant(&mut owner, &image, Some(&data), 1).is_err());
+        assert!(owner.representation_rights[0].revoked);
+    }
+}

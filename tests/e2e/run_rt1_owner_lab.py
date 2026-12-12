@@ -1,5 +1,6 @@
 """Launch owner lab with a private persistent Persona and local RT1 canary."""
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -21,6 +22,11 @@ def main():
             Path(tempfile.mkdtemp(prefix="rt1-owner-canary-")) / "persona.json"
         ),
     })
+    if sys.platform == "linux":
+        key = Path(env["VPR_OWNER_LAB_PERSONA_STORE_PATH"]).with_suffix(".key")
+        with os.fdopen(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+            stream.write(os.urandom(32))
+        env["VPR_PERSONA_ENCRYPTION_KEY_FILE"] = str(key)
     os.chdir(ROOT)
     os.execvpe(
         "cargo",

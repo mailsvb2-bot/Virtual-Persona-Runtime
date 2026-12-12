@@ -324,6 +324,17 @@ impl Rt1WorkspaceService {
             ReferenceKind::Voice => (RepresentationKind::Voice, "voice_preparation"),
             ReferenceKind::Appearance => (RepresentationKind::Face, "appearance_preparation"),
         };
+        let verified_grants = match std::env::var("VPR_RT1_VERIFIED_PRIVATE_GRANTS") {
+            Ok(raw) => Some(raw),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err("invalid operator grants".into()),
+        };
+        super::references::import_private_grant(
+            workspace,
+            &status.reference,
+            verified_grants.as_deref(),
+            super::server_now_millis()?,
+        )?;
         let representations = [(representation, representation_kind)];
         let scope = VerifiedProviderScope {
             operation: id,

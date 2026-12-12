@@ -112,7 +112,7 @@
     }
     const items = Array.isArray(snapshot.references) ? snapshot.references : [];
     const descriptions = items.map((item) =>
-      (item.kind === "voice" ? "Голос" : "Внешность") + ": сохранён (" + item.bytes + " байт), версия " + item.persona_version
+      (item.kind === "voice" ? "Голос" : "Внешность") + ": сохранён (" + item.bytes + " байт), версия " + item.persona_version + " · SHA-256 " + item.sha256
     );
     el("reference-status").textContent = descriptions.join(" · ") +
       (available ? (items.length ? "" : "Материалов пока нет.") : " · Защищённое хранение недоступно.") +

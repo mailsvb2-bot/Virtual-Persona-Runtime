@@ -95,7 +95,12 @@ pub(super) fn respond_post(mut request: tiny_http::Request, state: &Arc<super::A
         .iter()
         .find(|header| header.field.equiv("X-VPR-RT1-Transport-Id"))
         .map(|header| header.value.as_str().to_owned());
-    if !super::super::valid_post_headers(&request, &state.csrf_token, state.port) {
+    let authorized = if request.url() == "/api/rt1/owner/reference-retain" {
+        super::super::valid_voice_post_headers(&request, &state.csrf_token, state.port)
+    } else {
+        super::super::valid_post_headers(&request, &state.csrf_token, state.port)
+    };
+    if !authorized {
         let _ = request.respond(super::error_response(403, "CSRF_DENIED"));
         return;
     }
