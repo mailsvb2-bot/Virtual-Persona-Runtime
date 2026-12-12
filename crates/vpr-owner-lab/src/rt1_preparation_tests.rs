@@ -281,3 +281,35 @@ fn musetalk_candidate_retains_external_cleanup_fence() {
         .unwrap();
     assert!(attempts.require_resolved(ReferenceKind::Appearance).is_ok());
 }
+
+#[test]
+fn external_voice_creation_preserves_cleanup_fence() {
+    let mut status = validating_attempt();
+    status.configuration_sha256 = Some([3; 32]);
+    status.dispatch_unresolved = true;
+    let operation = PreparationOperation {
+        binding: status.binding([3; 32]).unwrap(),
+        external_id: "VoiceResource1".into(),
+    };
+    let mut attempts = PreparationAttempts {
+        voice: Some(status),
+        ..Default::default()
+    };
+    attempts
+        .apply_observation(
+            &operation,
+            &PreparationObservation::Created {
+                resource_id: operation.external_id.clone(),
+            },
+        )
+        .unwrap();
+    assert!(attempts.find("job-1").unwrap().external_voice_candidate());
+    attempts.invalidate(ReferenceKind::Voice).unwrap();
+    let cancelled = attempts.find("job-1").unwrap();
+    assert!(!cancelled.external_voice_candidate());
+    assert!(cancelled.dispatch_unresolved);
+    attempts
+        .apply_observation(&operation, &PreparationObservation::Cancelled)
+        .unwrap();
+    assert!(attempts.require_resolved(ReferenceKind::Voice).is_ok());
+}

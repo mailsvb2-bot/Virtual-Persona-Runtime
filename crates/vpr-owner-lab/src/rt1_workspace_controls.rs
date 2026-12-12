@@ -336,14 +336,15 @@ impl Rt1WorkspaceService {
             })
             && workspace.preparation.find(operation).is_none_or(|attempt| {
                 attempt.dispatch_unresolved
-                    && !(attempt.musetalk_candidate()
-                        && budget
-                            .reservation_context(operation)
-                            .is_some_and(|context| {
-                                context.provider == "musetalk-v15"
-                                    && context.representation.as_deref()
-                                        == Some(attempt.reference.sha256.as_str())
-                            }))
+                    && !budget
+                        .reservation_context(operation)
+                        .is_some_and(|context| {
+                            ((context.provider == "musetalk-v15" && attempt.musetalk_candidate())
+                                || (context.provider == "elevenlabs"
+                                    && attempt.external_voice_candidate()))
+                                && context.representation.as_deref()
+                                    == Some(attempt.reference.sha256.as_str())
+                        })
             })
         {
             return Err("RT1_PREPARATION_SETTLEMENT_UNRESOLVED".into());

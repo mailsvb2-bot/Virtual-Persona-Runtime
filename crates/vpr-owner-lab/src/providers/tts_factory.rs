@@ -72,12 +72,7 @@ pub(crate) fn bind_prepared_voice(
     let expected = match stored.provider.as_str() {
         "elevenlabs"
             if official_elevenlabs_speech_endpoint(&stored.endpoint)
-                && status.reference.kind == crate::ReferenceKind::Voice
-                && status.state == "validating"
-                && status.external_operation_id.as_ref() == Some(resource)
-                && !resource.is_empty()
-                && resource.len() <= 128
-                && resource.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+                && status.external_voice_candidate() =>
         {
             elevenlabs_configuration(owner, stored)
         }

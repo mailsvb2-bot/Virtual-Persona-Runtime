@@ -74,6 +74,18 @@ impl PreparationStatus {
             })
     }
 
+    // External voice creation is distinct from quality acceptance and deletion.
+    pub(crate) fn external_voice_candidate(&self) -> bool {
+        self.reference.kind == ReferenceKind::Voice
+            && self.state == "validating"
+            && self.dispatch_unresolved
+            && self.configuration_sha256.is_some()
+            && self.resource_id == self.external_operation_id
+            && self.resource_id.as_ref().is_some_and(|id| {
+                !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+    }
+
     pub(crate) fn binding(
         &self,
         configuration_sha256: [u8; 32],

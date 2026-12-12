@@ -109,10 +109,26 @@ impl Rt1WorkspaceService {
             .into_iter()
             .find(|status| &status.reference == reference && status.state == "validating")
             .ok_or("RT1_PERSONALIZED_VOICE_NOT_PREPARED")?;
-        // Never allow an unresolved external CREATE to become executable.
-        // Local validation has its own durable dispatch confirmation.
-        if status.dispatch_unresolved {
+        if !status.local_voice_prepared() && !status.external_voice_candidate() {
             return Err("RT1_PERSONALIZED_VOICE_NOT_RECONCILED".into());
+        }
+        workspace.require_private_preparation()?;
+        let request = RightsRequest {
+            owner_id,
+            persona_id: &reference.persona_id,
+            representation_id: &reference.sha256,
+            kind: RepresentationKind::Voice,
+            usage: RightsUse::PrivatePreview,
+            commercial: false,
+            territory: None,
+            now_millis: super::server_now_millis()?,
+        };
+        if !workspace
+            .representation_rights
+            .iter()
+            .any(|grant| grant.authorize(&request).is_ok())
+        {
+            return Err("private voice rights denied".into());
         }
         Ok(Some(status))
     }

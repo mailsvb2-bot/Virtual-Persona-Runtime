@@ -88,13 +88,15 @@ impl Rt1WorkspaceService {
             commit_current_record(&record)?;
             return Ok(true);
         }
-        // A completed MuseTalk generation can be billed on verified receipt;
+        // A completed external generation can be billed on verified receipt;
         // the external cleanup fence remains in the canonical preparation job.
         Ok(matches!(
             observation,
             PreparationObservation::Cancelled | PreparationObservation::Failed
-        ) || (provider.descriptor.provider == "musetalk-v15"
-            && status.state != "cancelled"
+        ) || (matches!(
+            provider.descriptor.provider.as_str(),
+            "musetalk-v15" | "elevenlabs"
+        ) && status.state != "cancelled"
             && matches!(observation, PreparationObservation::Created { .. })))
     }
 }
