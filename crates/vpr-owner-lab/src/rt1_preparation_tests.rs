@@ -264,13 +264,14 @@ fn musetalk_candidate_retains_external_cleanup_fence() {
     };
     let resource_id = "b".repeat(64);
     attempts
-        .apply_observation(
-            &operation,
-            &PreparationObservation::Created { resource_id },
-        )
+        .apply_observation(&operation, &PreparationObservation::Created { resource_id })
         .unwrap();
     assert!(attempts.find("job-1").unwrap().musetalk_candidate());
-    assert!(attempts.require_resolved(ReferenceKind::Appearance).is_err());
+    assert!(
+        attempts
+            .require_resolved(ReferenceKind::Appearance)
+            .is_err()
+    );
     attempts.invalidate(ReferenceKind::Appearance).unwrap();
     let cancelled = attempts.find("job-1").unwrap();
     assert!(!cancelled.musetalk_candidate());
