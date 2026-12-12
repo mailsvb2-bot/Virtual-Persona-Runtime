@@ -121,6 +121,7 @@ fn cancel_confirmed_until(
                 persona_id: None,
                 persona_version: None,
                 maximum_session_ms: None,
+                avatar_sha256: None,
             })
             .timeout(remaining)
             .send()

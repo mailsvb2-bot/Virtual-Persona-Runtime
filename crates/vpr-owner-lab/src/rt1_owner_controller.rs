@@ -129,6 +129,18 @@ impl Rt1OwnerController {
     ) -> Result<(WorkspaceStatus, Option<crate::OwnerProviderProfile>), String> {
         let owner = self.workspace.owner_status(owner_token)?;
         let scoped = self.executor_profile(&owner.owner_id)?;
+        if let Some(reference) = owner
+            .references
+            .iter()
+            .find(|reference| reference.kind == crate::ReferenceKind::Appearance)
+        {
+            let profile = scoped.as_ref().ok_or("RT1_PERSONALIZED_PROFILE_REQUIRED")?;
+            if profile.worker_reference_sha256.as_deref() != Some(reference.sha256.as_str())
+                || profile.worker_avatar_sha256.is_none()
+            {
+                return Err("RT1_PERSONALIZED_AVATAR_BINDING_REQUIRED".into());
+            }
+        }
         Ok((owner, scoped))
     }
 

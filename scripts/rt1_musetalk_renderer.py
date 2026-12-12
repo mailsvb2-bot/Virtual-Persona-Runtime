@@ -223,6 +223,7 @@ class MuseTalkRenderer:
         actual = prepared_avatar_digest(avatar)
         if not hmac.compare_digest(actual, pinned):
             raise RuntimeError("prepared Persona avatar digest mismatch")
+        self._avatar_sha256 = actual
         model_pin = os.environ.get("RT1_MUSETALK_MODELS_SHA256", "")
         if len(model_pin) != 64 or any(ch not in "0123456789abcdef" for ch in model_pin):
             raise RuntimeError("RT1_MUSETALK_MODELS_SHA256 pin required")
@@ -298,6 +299,9 @@ class MuseTalkRenderer:
     def persona_identity(self) -> tuple[str, int]:
         """Return the immutable, operator-approved Persona/asset binding."""
         return self._persona_id, self._persona_version
+
+    def avatar_sha256(self) -> str:
+        return self._avatar_sha256
 
     def ready(self) -> bool:
         if not self._healthy:

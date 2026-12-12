@@ -458,6 +458,11 @@ def handler_for(
                                 or type(payload.get("persona_version")) is not int
                                 or payload["persona_version"] != identity[1]):
                             raise ValueError("Persona renderer identity mismatch")
+                    if "avatar_sha256" in payload and (
+                        not isinstance(payload["avatar_sha256"], str)
+                        or payload["avatar_sha256"] != lifecycle.avatar_sha256()
+                    ):
+                        raise ValueError("Persona renderer asset mismatch")
             except (ValueError, KeyError, TypeError, OSError, json.JSONDecodeError):
                 self._send(400, {"error": "invalid request"})
                 return

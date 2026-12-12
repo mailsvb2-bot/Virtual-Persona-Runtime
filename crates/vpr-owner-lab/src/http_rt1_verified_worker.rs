@@ -36,6 +36,7 @@ pub(super) fn prepare(
         &token,
         &persona_id,
         persona_version,
+        None,
     )
 }
 
@@ -48,9 +49,14 @@ pub(super) fn prepare_bound(
     token: &str,
     persona_id: &str,
     persona_version: u64,
+    avatar_sha256: Option<&str>,
 ) -> Result<(Arc<Rt1RemoteMediaRevocation>, Box<OperationWorkerAvatar>), HttpResponse> {
     let client = RemoteOperationClient::new(endpoint, token, Duration::from_secs(5))
         .and_then(|client| client.bind_persona(persona_id, persona_version))
+        .and_then(|client| match avatar_sha256 {
+            Some(digest) => client.bind_avatar_digest(digest),
+            None => Ok(client),
+        })
         .map_err(|_| error_response(503, "RT1_WORKER_CONFIGURATION_INVALID"))?;
     let remote = Arc::new(
         Rt1RemoteMediaRevocation::new(client.clone(), operation_id.to_owned(), 1)

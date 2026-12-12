@@ -25,6 +25,7 @@ fn selected_provider_bundle(
                 &scoped.worker_token,
                 &owner.persona_id,
                 owner.persona_version,
+                scoped.worker_avatar_sha256.as_deref(),
             )?
         } else {
             verified_worker::prepare(session_id)?
@@ -395,6 +396,7 @@ pub(super) fn publication_scoped_owner_ready(
         &scoped.worker_token,
         &owner.persona_id,
         owner.persona_version,
+        scoped.worker_avatar_sha256.as_deref(),
     )
     .map_err(|_| "RT1_OWNER_WORKER_NOT_READY")?;
     let providers = ProviderBundle::from_explicit_owner_profile_with_avatar(

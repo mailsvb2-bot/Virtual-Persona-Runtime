@@ -20,6 +20,7 @@ pub struct RemoteOperationClient {
     token: String,
     persona_id: Option<String>,
     persona_version: Option<u64>,
+    avatar_sha256: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -31,6 +32,8 @@ struct OperationRequest<'a> {
     persona_version: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     maximum_session_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar_sha256: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +45,8 @@ struct PublicationReadiness {
     persona_id: Option<String>,
     #[serde(default)]
     persona_version: Option<u64>,
+    #[serde(default)]
+    avatar_sha256: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,6 +125,7 @@ impl RemoteOperationClient {
             token: token.to_owned(),
             persona_id: None,
             persona_version: None,
+            avatar_sha256: None,
         })
     }
 
@@ -146,6 +152,23 @@ impl RemoteOperationClient {
         }
         self.persona_id = Some(persona_id.to_owned());
         self.persona_version = Some(persona_version);
+        Ok(self)
+    }
+
+    /// Pin the exact prepared avatar assets, not merely a Persona label.
+    /// # Errors
+    /// Rejects malformed or repeated bindings and unbound Persona identities.
+    pub fn bind_avatar_digest(mut self, digest: &str) -> Result<Self, ProviderError> {
+        if self.persona_id.is_none()
+            || self.avatar_sha256.is_some()
+            || digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(denied());
+        }
+        self.avatar_sha256 = Some(digest.to_owned());
         Ok(self)
     }
 
@@ -178,6 +201,9 @@ impl RemoteOperationClient {
             {
                 return Err("RT1_PERSONA_RENDERER_IDENTITY_MISMATCH");
             }
+        }
+        if self.avatar_sha256.is_some() && self.avatar_sha256 != result.avatar_sha256 {
+            return Err("RT1_PERSONA_RENDERER_ASSET_MISMATCH");
         }
         if status != reqwest::StatusCode::OK || !result.ready {
             return Err("RT1_WORKER_NOT_READY");
@@ -274,6 +300,7 @@ impl RemoteOperationClient {
                 persona_id: self.persona_id.as_deref(),
                 persona_version: self.persona_version,
                 maximum_session_ms,
+                avatar_sha256: self.avatar_sha256.as_deref(),
             })
             .send()
             .map_err(|_| denied())?;

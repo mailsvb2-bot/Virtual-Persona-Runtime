@@ -21,6 +21,10 @@ pub struct OwnerProviderProfile {
     pub profile: ProviderCredentialProfile,
     pub worker_endpoint: String,
     pub worker_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_avatar_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_reference_sha256: Option<String>,
 }
 
 impl OwnerProviderProfile {
@@ -42,6 +46,8 @@ impl OwnerProviderProfile {
             profile,
             worker_endpoint,
             worker_token,
+            worker_avatar_sha256: None,
+            worker_reference_sha256: None,
         };
         configured.validate(owner_id)?;
         Ok(configured)
@@ -60,6 +66,22 @@ impl OwnerProviderProfile {
             || self.worker_token.trim() != self.worker_token
         {
             return Err("RT1_OWNER_PROVIDER_PROFILE_INVALID".into());
+        }
+        if self.worker_avatar_sha256.is_some() != self.worker_reference_sha256.is_some()
+            || [
+                self.worker_avatar_sha256.as_deref(),
+                self.worker_reference_sha256.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|digest| {
+                digest.len() != 64
+                    || !digest
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+        {
+            return Err("RT1_OWNER_AVATAR_BINDING_INVALID".into());
         }
         self.profile
             .validate()

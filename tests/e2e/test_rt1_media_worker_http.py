@@ -32,6 +32,7 @@ class Backend:
         self.pcm_final_markers = []
         self.video_renderer_ready = False
         self.bound_identity = None
+        self.bound_avatar_sha256 = None
 
     def persona_video_ready(self):
         # This HTTP fixture tests the readiness contract only; it does not
@@ -40,6 +41,9 @@ class Backend:
 
     def persona_identity(self):
         return self.bound_identity
+
+    def avatar_sha256(self):
+        return self.bound_avatar_sha256
 
     def push_pcm(self, operation_id, session_id, generation, pcm, *, final=False):
         self.pcm_pushes.append((operation_id, session_id, generation, pcm))
@@ -168,6 +172,26 @@ class HttpLifecycleTests(unittest.TestCase):
             probe("test-secret"),
             (503, {"ready": False, "persona_video_ready": True}),
         )
+
+    def test_pinned_avatar_mismatch_denies_create_before_allocation(self):
+        self.backend.bound_identity = ("persona-a", 3)
+        self.backend.bound_avatar_sha256 = "a" * 64
+        def create(digest):
+            request = Request(self.url, method="PUT", data=json.dumps({
+                "generation": 1, "persona_id": "persona-a",
+                "persona_version": 3, "avatar_sha256": digest,
+            }).encode(), headers={"Authorization": "Bearer test-secret",
+                                 "Content-Type": "application/json"})
+            try:
+                with urlopen(request, timeout=3) as response:
+                    return response.status
+            except HTTPError as error:
+                return error.code
+        self.assertEqual(create("b" * 64), 400)
+        self.assertEqual(self.backend.allocations, 0)
+        self.assertEqual(create("a" * 64), 200)
+        self.assertEqual(self.backend.allocations, 1)
+        self.assertEqual(self.request("DELETE")[0], 200)
 
     def test_authenticated_unresolved_operation_listing_uses_durable_ledger(self):
         def list_operations(token):
