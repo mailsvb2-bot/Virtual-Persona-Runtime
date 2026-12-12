@@ -140,6 +140,23 @@ impl Rt1OwnerController {
             {
                 return Err("RT1_PERSONALIZED_AVATAR_BINDING_REQUIRED".into());
             }
+            if profile.musetalk_preparation.is_some() {
+                let candidate = self.workspace.prepared_avatar_for_executor(
+                    &owner.owner_id,
+                    &owner.persona_id,
+                    owner.persona_version,
+                )?;
+                let provider = crate::providers::scoped_preparation_provider(
+                    &owner.owner_id,
+                    crate::ReferenceKind::Appearance,
+                    &reference.sha256,
+                )?;
+                if candidate.configuration_sha256 != Some(provider.configuration)
+                    || candidate.resource_id != profile.worker_avatar_sha256
+                {
+                    return Err("RT1_PERSONALIZED_AVATAR_CANDIDATE_MISMATCH".into());
+                }
+            }
         }
         Ok((owner, scoped))
     }

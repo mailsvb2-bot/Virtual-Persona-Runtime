@@ -117,6 +117,59 @@ impl Rt1WorkspaceService {
         Ok(Some(status))
     }
 
+    pub(crate) fn prepared_avatar_for_executor(
+        &self,
+        owner_id: &str,
+        persona: &str,
+        version: u64,
+    ) -> Result<crate::PreparationStatus, String> {
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let record = required_persona()?;
+        let workspace = record
+            .workspace
+            .iter()
+            .chain(
+                record
+                    .additional_owner_personas
+                    .values()
+                    .map(|entry| &entry.workspace),
+            )
+            .find(|workspace| workspace.owner_id == owner_id)
+            .ok_or("preparation owner missing")?;
+        workspace.require_private_preparation()?;
+        let reference = workspace
+            .references
+            .summary(ReferenceKind::Appearance)
+            .ok_or("appearance reference missing")?;
+        if reference.persona_id != persona || reference.persona_version != version {
+            return Err("stale appearance reference".into());
+        }
+        let status = workspace
+            .preparation
+            .statuses()
+            .into_iter()
+            .find(|status| &status.reference == reference && status.musetalk_candidate())
+            .ok_or("RT1_PERSONALIZED_AVATAR_NOT_PREPARED")?;
+        let request = RightsRequest {
+            owner_id,
+            persona_id: persona,
+            representation_id: &reference.sha256,
+            kind: RepresentationKind::Face,
+            usage: RightsUse::PrivatePreview,
+            commercial: false,
+            territory: None,
+            now_millis: super::server_now_millis()?,
+        };
+        if !workspace
+            .representation_rights
+            .iter()
+            .any(|grant| grant.authorize(&request).is_ok())
+        {
+            return Err("private avatar rights denied".into());
+        }
+        Ok(status)
+    }
+
     pub(crate) fn portrait_source(
         &self,
         token: &str,

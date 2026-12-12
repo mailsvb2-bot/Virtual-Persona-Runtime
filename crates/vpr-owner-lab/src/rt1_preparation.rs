@@ -55,6 +55,25 @@ impl PreparationStatus {
             && self.resource_id.as_ref() == Some(&self.reference.sha256)
     }
 
+    // A created external avatar is a candidate for private validation only.
+    // Keep its cleanup fence until authoritative provider cancellation.
+    pub(crate) fn musetalk_candidate(&self) -> bool {
+        self.reference.kind == ReferenceKind::Appearance
+            && self.state == "validating"
+            && self.dispatch_unresolved
+            && self.configuration_sha256.is_some()
+            && self
+                .external_operation_id
+                .as_ref()
+                .is_some_and(|id| id == &format!("musetalk:{}", self.job_id))
+            && self.resource_id.as_ref().is_some_and(|id| {
+                id.len() == 64
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+    }
+
     pub(crate) fn binding(
         &self,
         configuration_sha256: [u8; 32],
