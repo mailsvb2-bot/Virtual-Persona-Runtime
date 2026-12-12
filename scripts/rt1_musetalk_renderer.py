@@ -529,7 +529,8 @@ class _MuseTalkVideoTrack:
                 pts, time_base = await self.next_timestamp()
                 # STOP can arrive while pacing the next 25 fps frame.
                 # Never release an already-revoked image after that await.
-                if self.readyState != "live" or self._stop.is_set():
+                if (self.readyState != "live" or self._stop.is_set()
+                        or not renderer.ready()):
                     raise MediaStreamError
                 try:
                     self._current = self._frames.get_nowait()
