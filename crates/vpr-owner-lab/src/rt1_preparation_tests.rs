@@ -201,7 +201,11 @@ fn cancelled_portrait_cannot_be_confirmed_by_late_created_observation() {
             },
         )
         .unwrap();
-    assert!(attempts.confirm_local_preview(&operation, &resource_id).is_err());
+    assert!(
+        attempts
+            .confirm_local_preview(&operation, &resource_id)
+            .is_err()
+    );
     let current = attempts.find("job-1").unwrap();
     assert_eq!(current.state, "cancelled");
     assert!(current.dispatch_unresolved);
