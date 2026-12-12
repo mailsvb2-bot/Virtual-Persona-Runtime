@@ -251,15 +251,13 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                 if payload.get("model") not in (None, provider_id):
                     return self.send_error_code(400, "provider_mismatch")
                 if provider_id in ("metrotrance-qwen", "metrotrance-chatterbox"):
-                    # This bridge currently has one operator-pinned reference.
-                    # Never pretend an arbitrary voice ID selects another clone.
-                    if payload.get("voice", "local") != "local":
-                        return self.send_error_code(400, "clone_voice_mismatch")
-                if reference_sha256 is not None and (
-                    payload.get("model") != provider_id
-                    or payload.get("voice") != reference_sha256
-                ):
-                    return self.send_error_code(400, "clone_reference_mismatch")
+                    if reference_sha256 is None:
+                        # Legacy single-reference mode accepts only its local alias.
+                        if payload.get("voice", "local") != "local":
+                            return self.send_error_code(400, "clone_voice_mismatch")
+                    elif (payload.get("model") != provider_id
+                          or payload.get("voice") != reference_sha256):
+                        return self.send_error_code(400, "clone_reference_mismatch")
                 if provider_id == "metrotrance-qwen-preset":
                     configured = os.environ.get("VPR_QWEN_PRESET_SPEAKER", "Vivian")
                     # "local" remains a non-release legacy route. A versioned
