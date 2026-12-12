@@ -103,7 +103,6 @@
     if (!snapshot) {
       el("reference-file").value = "";
       el("reference-consent").checked = false;
-      el("reference-kind").value = "voice";
       el("reference-status").textContent = "";
       el("preparation-status").textContent = "";
       el("preparation-queue").disabled = true;
@@ -212,6 +211,8 @@
   }
 
   el("owner-token").addEventListener("input", () => {
+    // Retain the selected modality during same-owner status refreshes only.
+    el("reference-kind").value = "voice";
     // Invalidate immediately, including responses already in flight.
     // A token issued to the previous owner must not remain in the current UI.
     clearOwnerInvite();
