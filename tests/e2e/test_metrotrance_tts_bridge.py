@@ -315,6 +315,37 @@ class SpeechBridgeContract(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.read_bound_reference(path, hashlib.sha256(b"not audio").hexdigest())
 
+    def test_authenticated_clone_reference_probe_checks_current_bytes(self):
+        import hashlib
+        digest = hashlib.sha256(WAV).hexdigest()
+        current = [WAV]
+        self.server.shutdown()
+        self.server.server_close()
+        self.worker.join(timeout=2)
+        self.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), module.make_handler(
+                TOKEN, self._voice, "metrotrance-chatterbox",
+                reference_sha256=digest, reference_probe=lambda: current[0],
+            ),
+        )
+        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker.start()
+
+        def probe(token):
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+            try:
+                connection.request("GET", "/v1/audio/reference", headers={"Authorization": "Bearer " + token})
+                response = connection.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                connection.close()
+
+        self.assertEqual(probe("wrong")[0], 401)
+        self.assertEqual(probe(TOKEN), (200, {"provider": "metrotrance-chatterbox", "reference_sha256": digest}))
+        current[0] = fixture_wav(frames=320)
+        self.assertEqual(probe(TOKEN)[0], 409)
+        self.assertEqual(self.phrases, [])
+
     def test_short_token_cannot_start_listener(self):
         with self.assertRaises(ValueError):
             module.make_handler("abc", lambda _: WAV)

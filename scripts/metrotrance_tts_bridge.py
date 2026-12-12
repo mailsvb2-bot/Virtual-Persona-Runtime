@@ -112,6 +112,10 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
                 raise RuntimeError("MetroTrance returned Echo-incompatible WAV audio")
             return data
 
+    if reference_sha256 is not None:
+        # The authenticated preparation probe rechecks the same bytes used
+        # by synthesis. It never uploads or returns the biometric sample.
+        synthesize.reference_probe = lambda: read_bound_reference(reference, reference_sha256)
     return synthesize
 
 
@@ -162,7 +166,7 @@ def piper_pcm_parts(phrase, synthesizer):
             yield source.getframerate(), source.readframes(source.getnframes())
 
 
-def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen", health_status=None, *, reference_sha256=None):
+def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen", health_status=None, *, reference_sha256=None, reference_probe=None):
     if not token or len(token) < 24:
         raise ValueError("VPR_METROTRANCE_TTS_TOKEN must contain at least 24 characters")
     if provider_id not in ("metrotrance-qwen", "metrotrance-chatterbox", "metrotrance-qwen-preset", "piper", "windows-sapi"):
@@ -195,6 +199,25 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
             self.wfile.write(data)
 
         def do_GET(self):
+            if self.path == "/v1/audio/reference":
+                if not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token):
+                    return self.send_error_code(401, "unauthorized")
+                if reference_sha256 is None or reference_probe is None:
+                    return self.send_error_code(404, "reference_unavailable")
+                try:
+                    data = reference_probe()
+                    if (not validate_echo_wav(data)
+                            or not hmac.compare_digest(hashlib.sha256(data).hexdigest(), reference_sha256)):
+                        return self.send_error_code(409, "reference_mismatch")
+                except Exception:
+                    return self.send_error_code(409, "reference_mismatch")
+                body = json.dumps({"provider": provider_id, "reference_sha256": reference_sha256}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path != "/health" or health_status is None:
                 return self.send_error_code(404, "not_found")
             # Only non-secret readiness and measured synthesis performance.
@@ -310,7 +333,8 @@ def main():
     server = ThreadingHTTPServer(
         ("127.0.0.1", port),
         make_handler(token, synth, provider_id="metrotrance-" + engine,
-                     reference_sha256=reference_sha256),
+                     reference_sha256=reference_sha256,
+                     reference_probe=getattr(synth, "reference_probe", None)),
     )
     print(f"MetroTrance local TTS listening at http://127.0.0.1:{port}/v1/audio/speech", flush=True)
     try:

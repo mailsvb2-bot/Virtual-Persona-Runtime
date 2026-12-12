@@ -3,6 +3,7 @@ use std::env;
 mod avatar_factory;
 mod avatar_selection;
 mod llm_wire;
+mod local_voice_preparation;
 mod owner_explicit;
 mod provider_state;
 mod tts_factory;

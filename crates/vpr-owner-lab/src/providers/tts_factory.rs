@@ -141,7 +141,7 @@ fn build_tts_configured(
 
 /// Fail closed: an opaque URL containing credentials, DNS aliases, fragments or
 /// redirectable paths must not make a local speech engine an external egress.
-fn is_loopback_speech_endpoint(endpoint: &str) -> bool {
+pub(super) fn is_loopback_speech_endpoint(endpoint: &str) -> bool {
     let host_port_path = endpoint
         .strip_prefix("http://127.0.0.1:")
         .or_else(|| endpoint.strip_prefix("http://localhost:"));
@@ -224,6 +224,9 @@ pub(crate) fn scoped_preparation_provider(
                         configuration,
                         port: Box::new(port),
                     })
+                }
+                "metrotrance-qwen" | "metrotrance-chatterbox" => {
+                    super::local_voice_preparation::scoped(owner, &credential, digest)
                 }
                 _ => Err("configured provider has no preparation adapter".into()),
             }
