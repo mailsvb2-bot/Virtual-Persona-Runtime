@@ -81,6 +81,46 @@ pub(super) fn protected_reference_store() -> bool {
 }
 
 impl Rt1WorkspaceService {
+    /// Resolve a current owner voice from the canonical record for adapter construction.
+    /// The caller still owns all session, publication, rights and accounting gates.
+    pub(crate) fn prepared_voice_for_executor(
+        &self,
+        owner_id: &str,
+    ) -> Result<Option<crate::PreparationStatus>, String> {
+        let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+        let Some(record) = crate::persona_persistence::load_current_record()? else {
+            return Ok(None);
+        };
+        let workspace = record
+            .workspace
+            .iter()
+            .chain(
+                record
+                    .additional_owner_personas
+                    .values()
+                    .map(|entry| &entry.workspace),
+            )
+            .find(|workspace| workspace.owner_id == owner_id);
+        let Some(workspace) = workspace else {
+            return Ok(None);
+        };
+        let Some(reference) = workspace.references.summary(ReferenceKind::Voice) else {
+            return Ok(None);
+        };
+        let status = workspace
+            .preparation
+            .statuses()
+            .into_iter()
+            .find(|status| &status.reference == reference && status.state == "validating")
+            .ok_or("RT1_PERSONALIZED_VOICE_NOT_PREPARED")?;
+        // Never allow an unresolved external CREATE to become executable.
+        // Local validation has its own durable dispatch confirmation.
+        if status.dispatch_unresolved {
+            return Err("RT1_PERSONALIZED_VOICE_NOT_RECONCILED".into());
+        }
+        Ok(Some(status))
+    }
+
     pub(crate) fn portrait_source(
         &self,
         token: &str,

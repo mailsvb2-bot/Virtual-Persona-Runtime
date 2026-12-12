@@ -1,6 +1,6 @@
 //! Explicit-owner provider composition. This is the same canonical bundle
 //! and adapter factory as legacy Owner Lab, but without global credentials.
-use super::tts_factory::build_tts_explicit;
+use super::tts_factory::{bind_prepared_voice, build_tts_explicit};
 use super::{
     ProviderBundle, ProviderCredentialProfile, RealtimeAvatarPort, build_llm, build_stt,
     descriptor, ensure_avatar_pcm_compatible, required_value,
@@ -50,6 +50,13 @@ impl ProviderBundle {
         )?;
         let configured_tts = profile.tts.as_ref().ok_or("OWNER_TTS_NOT_CONFIGURED")?;
         configured_tts.validate()?;
+        let prepared = crate::Rt1WorkspaceService::new()
+            .prepared_voice_for_executor(owner_id)?;
+        let bound = prepared
+            .as_ref()
+            .map(|status| bind_prepared_voice(owner_id, configured_tts, status))
+            .transpose()?;
+        let configured_tts = bound.as_ref().unwrap_or(configured_tts);
         ensure_avatar_pcm_compatible(avatar.as_ref())?;
         let (tts, tts_descriptor) = build_tts_explicit(configured_tts)?;
         Ok(Self {

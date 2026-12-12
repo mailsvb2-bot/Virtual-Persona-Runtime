@@ -58,6 +58,44 @@ pub(super) fn build_tts_explicit(
     )
 }
 
+/// Resolve the exact prepared resource for the existing TTS constructor.
+/// This is configuration binding only, never a readiness or rights grant.
+pub(super) fn bind_prepared_voice(
+    owner: &str,
+    stored: &StoredTtsCredential,
+    status: &crate::PreparationStatus,
+) -> Result<StoredTtsCredential, String> {
+    let resource = status
+        .resource_id
+        .as_ref()
+        .ok_or("prepared voice resource missing")?;
+    let expected = match stored.provider.as_str() {
+        "elevenlabs"
+            if official_elevenlabs_speech_endpoint(&stored.endpoint)
+                && status.reference.kind == crate::ReferenceKind::Voice
+                && status.state == "validating"
+                && status.external_operation_id.as_ref() == Some(resource)
+                && !resource.is_empty()
+                && resource.len() <= 128
+                && resource.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            elevenlabs_configuration(owner, stored)
+        }
+        "metrotrance-qwen" | "metrotrance-chatterbox" if status.local_voice_prepared() => {
+            super::local_voice_preparation::scoped(owner, stored, &status.reference.sha256)?
+                .configuration
+        }
+        _ => return Err("prepared voice provider mismatch".into()),
+    };
+    if status.configuration_sha256 != Some(expected) {
+        return Err("prepared voice configuration changed".into());
+    }
+    let mut credential = stored.clone();
+    credential.voice.clone_from(resource);
+    credential.validate()?;
+    Ok(credential)
+}
+
 pub(super) fn build_tts_fallback(
     name: &str,
 ) -> Result<(Box<dyn TtsPort>, ProviderDescriptor), String> {
@@ -253,6 +291,46 @@ mod tests {
         assert!(!official_elevenlabs_speech_endpoint(
             "http://api.elevenlabs.io/v1/text-to-speech"
         ));
+    }
+
+    #[test]
+    fn prepared_voice_binding_rejects_changed_provider_configuration() {
+        let digest = "a".repeat(64);
+        let credential = StoredTtsCredential {
+            provider: "metrotrance-qwen".into(),
+            endpoint: "http://127.0.0.1:8897/v1/audio/speech".into(),
+            api_key: "test-local-key".into(),
+            model: "metrotrance-qwen".into(),
+            voice: digest.clone(),
+        };
+        let owner = "owner-a";
+        let configuration =
+            super::super::local_voice_preparation::scoped(owner, &credential, &digest)
+                .unwrap()
+                .configuration;
+        let mut status = crate::PreparationStatus {
+            job_id: "job-1".into(),
+            reference: crate::ReferenceSummary {
+                kind: crate::ReferenceKind::Voice,
+                persona_id: "persona-1".into(),
+                persona_version: 1,
+                media_type: "audio/wav".into(),
+                sha256: digest.clone(),
+                bytes: 44,
+            },
+            state: "validating".into(),
+            dispatch_unresolved: false,
+            configuration_sha256: Some(configuration),
+            external_operation_id: Some("local-voice:job-1".into()),
+            resource_id: Some(digest.clone()),
+        };
+        assert_eq!(
+            bind_prepared_voice(owner, &credential, &status).unwrap().voice,
+            digest
+        );
+        assert!(bind_prepared_voice("owner-b", &credential, &status).is_err());
+        status.resource_id = Some("b".repeat(64));
+        assert!(bind_prepared_voice(owner, &credential, &status).is_err());
     }
 
     #[test]
