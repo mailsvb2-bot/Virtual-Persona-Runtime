@@ -391,12 +391,13 @@ impl Rt1WorkspaceService {
         if after_restart {
             self.recover_h3_journal_before_listener()?;
         }
-        let (pending, unbound) = {
+        let (pending, cleanup, unbound) = {
             let _transaction = persona_transaction::begin_workspace(self.transaction)?;
             let Some(record) = load_current_record()? else {
                 return Ok(BudgetRecoveryReport::default());
             };
             let mut pending = Vec::new();
+            let mut cleanup = Vec::new();
             let mut unbound = 0_usize;
             for workspace in record.workspace.iter().chain(
                 record
@@ -405,6 +406,14 @@ impl Rt1WorkspaceService {
                     .map(|entry| &entry.workspace),
             ) {
                 if let Some(budget) = &workspace.session_budget {
+                    for attempt in workspace.preparation.statuses() {
+                        if attempt.dispatch_unresolved
+                            && attempt.state == "cancelled"
+                            && budget.confirmed_charge(&attempt.job_id).is_ok_and(|charge| charge.is_some())
+                        {
+                            cleanup.push((workspace.owner_id.clone(), attempt.job_id));
+                        }
+                    }
                     unbound = unbound.saturating_add(budget.unbound_pending_count());
                     pending.extend(budget.pending_contexts().map(|(id, maximum, context)| {
                         (
@@ -422,12 +431,20 @@ impl Rt1WorkspaceService {
                     }));
                 }
             }
-            (pending, unbound)
+            (pending, cleanup, unbound)
         };
         let mut report = BudgetRecoveryReport {
             settled: 0,
             unresolved: unbound,
         };
+        for (owner, operation) in cleanup {
+            if !self
+                .recover_scoped_preparation(&owner, &operation)
+                .unwrap_or(false)
+            {
+                report.unresolved += 1;
+            }
+        }
         for (ready, session_id, owner, operation, maximum, context) in pending {
             let ready = if matches!(
                 context.operation_kind.as_str(),

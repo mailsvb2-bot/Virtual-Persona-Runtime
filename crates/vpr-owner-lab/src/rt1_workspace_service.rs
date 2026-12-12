@@ -19,6 +19,8 @@ mod budget_recovery;
 mod controls;
 #[path = "rt1_workspace_preparation.rs"]
 mod preparation;
+#[path = "rt1_workspace_preparation_recovery.rs"]
+mod preparation_recovery;
 #[path = "rt1_workspace_references.rs"]
 mod references;
 pub use budget_recovery::BudgetRecoveryReport;
