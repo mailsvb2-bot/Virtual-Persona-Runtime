@@ -114,6 +114,26 @@ impl Rt1WorkspaceService {
         }
         let observation =
             self.reconcile_preparation_for_owner(owner, &status, provider.port.as_ref())?;
+        if status.reference.kind == ReferenceKind::Appearance
+            && let PreparationObservation::Created { resource_id } = &observation
+        {
+            let _transaction = persona_transaction::begin_workspace(self.transaction)?;
+            let mut record = required_persona()?;
+            let workspace = record
+                .workspace
+                .as_mut()
+                .filter(|w| w.owner_id == owner)
+                .ok_or("portrait owner changed")?;
+            let operation = PreparationOperation {
+                binding: status.binding(provider.configuration)?,
+                external_id: format!("h3:{}", status.job_id),
+            };
+            workspace
+                .preparation
+                .confirm_local_preview(&operation, resource_id)?;
+            commit_current_record(&record)?;
+            return Ok(true);
+        }
         // Resource existence is not terminal: cancellation or quality
         // rejection may still require provider cleanup under this hold.
         Ok(matches!(
@@ -176,7 +196,11 @@ impl Rt1WorkspaceService {
         {
             return Err("preparation provider configuration mismatch".into());
         }
-        self.execute_preparation(token, admission, provider.port.as_ref())
+        let operation = self.execute_preparation(token, admission, provider.port.as_ref())?;
+        // Obtain the first observation now. An ambiguous observation retains the
+        // durable operation and reserve for normal recovery, never a new CREATE.
+        self.recover_scoped_preparation(&owner, operation.binding.job_id.as_str())?;
+        Ok(operation)
     }
 
     /// Queue a private attempt for an exact retained reference.

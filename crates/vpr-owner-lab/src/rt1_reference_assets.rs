@@ -56,7 +56,7 @@ fn valid_media(kind: ReferenceKind, media: &str, body: &[u8]) -> bool {
     }
 }
 
-fn digest(body: &[u8]) -> String {
+pub(crate) fn digest(body: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut result = String::with_capacity(64);
     for byte in Sha256::digest(body) {

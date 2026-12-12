@@ -125,10 +125,10 @@
     const unresolved = relevant.some((item) => item.dispatch_unresolved || ["preparing", "validating"].includes(item.state));
     const active = current && ["queued", "preparing", "validating"].includes(current.state);
     el("preparation-queue").disabled = !enabled || !available || unresolved || Boolean(active) || !items.some((item) => item.kind === kind);
-    el("preparation-start").disabled = !enabled || !available || kind !== "voice" || current?.state !== "queued" || unresolved;
+    el("preparation-start").disabled = !enabled || !available || current?.state !== "queued" || unresolved;
     el("preparation-cancel").disabled = !enabled || !active;
     const labels = { queued: "В очереди", preparing: "Подготовка", validating: "Проверка", failed: "Ошибка", cancelled: "Отменено" };
-    el("preparation-status").textContent = relevant.map((item) => (labels[item.state] || "Неизвестный статус") + (item.dispatch_unresolved ? " — требуется сверка" : "")).join(" · ") || "Заданий нет. Создайте задание для сохранённого материала.";
+    el("preparation-status").textContent = relevant.map((item) => (kind === "appearance" && item.state === "validating" && item.resource_id && !item.dispatch_unresolved ? "Фото подготовлено для проверки в H3" : labels[item.state] || "Неизвестный статус") + (item.dispatch_unresolved ? " — требуется сверка" : "")).join(" · ") || "Заданий нет. Создайте задание для сохранённого материала.";
   }
 
   function renderOwnerControls() {
@@ -510,14 +510,15 @@
     const token = ownerToken();
     const snapshot = ownerSnapshot;
     const epoch = ownerStatusEpoch;
-    if (!snapshot || ownerSnapshotToken !== token || el("reference-kind").value !== "voice") {
-      throw new Error("Сначала выберите собственный голос и подтвердите ключ владельца.");
+    const kind = el("reference-kind").value;
+    if (!snapshot || ownerSnapshotToken !== token || !["voice","appearance"].includes(kind)) {
+      throw new Error("Сначала выберите материал и подтвердите ключ владельца.");
     }
     const current = (snapshot.preparation || []).find((item) =>
-      item.state === "queued" && item.reference?.kind === "voice" &&
+      item.state === "queued" && item.reference?.kind === kind &&
       item.reference.persona_version === snapshot.persona_version &&
-      (snapshot.references || []).some((ref) => ref.kind === "voice" && ref.sha256 === item.reference.sha256));
-    if (!current) throw new Error("Нет задания для текущего голосового референса.");
+      (snapshot.references || []).some((ref) => ref.kind === kind && ref.sha256 === item.reference.sha256));
+    if (!current) throw new Error("Нет задания для выбранного материала.");
     const identity = {
       owner_token: token,
       expected_persona_version: snapshot.persona_version,
@@ -527,7 +528,7 @@
     const quote = await api("/api/rt1/owner/reference-quote", identity);
     const stillCurrent = () => epoch === ownerStatusEpoch &&
       ownerSnapshotToken === token && el("owner-token").value.trim() === token &&
-      el("reference-kind").value === "voice";
+      el("reference-kind").value === kind;
     if (!stillCurrent()) return;
     if (typeof quote.provider !== "string" || !quote.provider ||
         typeof quote.model !== "string" || !quote.model ||
@@ -539,8 +540,9 @@
         typeof quote.contract_evidence_ref !== "string" || !quote.contract_evidence_ref) {
       throw new Error("Сервер не подтвердил условия подготовки.");
     }
-    if (!window.confirm("Разрешаете передать сохранённую запись вашего голоса поставщику " + quote.provider +
-        " (" + quote.model + ") для создания индивидуальной модели? Максимальный резерв: " +
+    const action = kind === "voice" ? "передать сохранённую запись голоса поставщику " : "обработать вашу фотографию для локального предпросмотра в ";
+    if (!window.confirm("Разрешаете " + action + quote.provider +
+        " (" + quote.model + ")? Максимальный резерв: " +
         formatBudget(quote.maximum_charge, quote.currency) +
         ". Создание ресурса не означает готовность или публикацию Persona.")) return;
     if (!stillCurrent()) return;

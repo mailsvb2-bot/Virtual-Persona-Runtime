@@ -182,11 +182,12 @@ pub(crate) fn scoped_preparation_provider(
     kind: crate::ReferenceKind,
     digest: &str,
 ) -> Result<ScopedPreparationProvider, String> {
-    let profile = crate::rt1_owner_provider_profile::profile_for_owner(owner)?
-        .ok_or("preparation scoped credentials unavailable")?;
-    profile.profile.validate()?;
     match kind {
         crate::ReferenceKind::Voice => {
+            let profile = crate::rt1_owner_provider_profile::profile_for_owner(owner)?
+                .ok_or("preparation scoped credentials unavailable")?;
+            profile.profile.validate()?;
+
             let credential = profile
                 .profile
                 .tts
@@ -213,9 +214,7 @@ pub(crate) fn scoped_preparation_provider(
                 _ => Err("configured provider has no preparation adapter".into()),
             }
         }
-        crate::ReferenceKind::Appearance => {
-            Err("configured appearance preparation unavailable".into())
-        }
+        crate::ReferenceKind::Appearance => crate::rt1_h3::scoped(owner, digest),
     }
 }
 

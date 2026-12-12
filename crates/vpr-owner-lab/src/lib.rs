@@ -13,6 +13,7 @@ mod persona_store_lease;
 mod persona_transaction;
 mod provider_credentials;
 mod providers;
+pub mod rt1_h3;
 mod rt1_owner_controller;
 mod rt1_owner_enrollment;
 mod rt1_owner_provider_profile;

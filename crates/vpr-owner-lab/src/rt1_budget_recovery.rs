@@ -297,6 +297,7 @@ impl Rt1WorkspaceService {
         struct RecoveryBinding {
             job_journal_path: PathBuf,
             output_directory: PathBuf,
+            input_directory: Option<PathBuf>,
         }
 
         let raw = match std::env::var("VPR_H3_OWNER_PREVIEW") {
@@ -348,6 +349,10 @@ impl Rt1WorkspaceService {
         recover_h3_job_stop(&job).map_err(|_| "H3 recovery STOP unconfirmed")?;
         if !ready {
             self.record_recovered_worker_stop(&owner, &operation, &job)?;
+        }
+        if let Some(input) = binding.input_directory {
+            vpr_provider_local_open_source::h3_clip::cleanup_portrait(&input, &job)
+                .map_err(|_| "H3 portrait cleanup failed")?;
         }
         cleanup_recovered_h3_job(&binding.job_journal_path, &binding.output_directory, &job)
             .map_err(|_| "H3 recovery cleanup failed".into())
