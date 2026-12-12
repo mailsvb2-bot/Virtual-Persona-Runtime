@@ -192,10 +192,21 @@ class Worker:
                 else:
                     return record
                 self.processes.pop(binding["job_id"], None)
-            self.cleanup(binding)
-            record.update(state="cancelled", avatar_sha256=None)
-            atomic_json(self.path(binding) / "receipt.json", record)
-            return record
+            folder = self.path(binding)
+            # Fence future renderer starts before attempting exclusive cleanup.
+            atomic_json(folder / "revoked", {"job_id": binding["job_id"]})
+            fd = os.open(folder / ".live.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "r+b") as lease:
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    # An existing renderer still owns the resource. No false
+                    # cancellation receipt; canonical STOP must drain it.
+                    return record
+                self.cleanup(binding)
+                record.update(state="cancelled", avatar_sha256=None)
+                atomic_json(folder / "receipt.json", record)
+                return record
 
 
 def handler(worker, token):

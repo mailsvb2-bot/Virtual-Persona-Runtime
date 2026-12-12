@@ -50,6 +50,19 @@ class MuseTalkFactoryTest(unittest.TestCase):
             )
             self.assertIs(result, renderer.return_value)
 
+    def test_prepared_job_rejects_ambiguous_avatar_source(self):
+        with patch.dict(os.environ, {
+            "RT1_VIDEO_RENDERER": "musetalk-v15",
+            "RT1_MUSETALK_ROOT": "/srv/musetalk",
+            "RT1_MUSETALK_AVATAR_DIR": "/srv/avatar",
+            "RT1_MUSETALK_PREPARATION_JOB": "a" * 32,
+            "RT1_MUSETALK_PERSONA_ID": "persona-a",
+            "RT1_MUSETALK_PERSONA_VERSION": "1",
+        }, clear=True), patch.object(model, "MuseTalkRenderer") as renderer:
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                model.renderer_from_environment()
+            renderer.assert_not_called()
+
     def test_local_source_and_prepared_assets_required_before_importing_cuda(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "musetalk"

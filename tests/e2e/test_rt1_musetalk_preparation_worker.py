@@ -1,5 +1,6 @@
 """Provider receipt tests without CUDA or biometric fixtures."""
 import hashlib
+import fcntl
 import json
 from pathlib import Path
 import sys
@@ -34,6 +35,32 @@ class PreparationWorkerTests(unittest.TestCase):
                     launch.assert_not_called()
                 with self.assertRaises(ValueError):
                     worker.inspect(dict(binding, persona_version=2))
+            finally:
+                worker.lease.close()
+
+    def test_created_resource_waits_for_live_lease_before_cleanup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory = root / "jobs"
+            directory.mkdir(mode=0o700)
+            worker = Worker(directory, "a" * 32, "b" * 64, root,
+                            "c" * 40, "d" * 64, "e" * 64)
+            binding = dict(owner_id="a" * 32, persona_id="person", persona_version=1,
+                           job_id="f" * 32, reference_sha256="1" * 64,
+                           configuration_sha256="b" * 64)
+            folder = worker.path(binding)
+            folder.mkdir(mode=0o700)
+            (folder / "candidate").mkdir()
+            atomic_json(folder / "receipt.json",
+                        dict(binding, state="created", avatar_sha256="2" * 64))
+            try:
+                with (folder / ".live.lock").open("a+b") as lease:
+                    fcntl.flock(lease, fcntl.LOCK_SH)
+                    self.assertEqual(worker.cancel(binding)["state"], "created")
+                    self.assertTrue((folder / "revoked").exists())
+                    self.assertTrue((folder / "candidate").exists())
+                self.assertEqual(worker.cancel(binding)["state"], "cancelled")
+                self.assertFalse((folder / "candidate").exists())
             finally:
                 worker.lease.close()
 
