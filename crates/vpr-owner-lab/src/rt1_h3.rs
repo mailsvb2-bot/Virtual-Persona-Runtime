@@ -61,10 +61,11 @@ impl Binding {
     pub fn preview(&self, job: String) -> Result<H3Clip, &'static str> {
         let clip = self.clip(job)?;
         let Some(dir) = self.input_directory.clone() else {
-            let token = std::env::var("VPR_H3_ACCOUNTING_OWNER_TOKEN")
-                .map_err(|_| UNAVAILABLE)?;
+            let token = std::env::var("VPR_H3_ACCOUNTING_OWNER_TOKEN").map_err(|_| UNAVAILABLE)?;
             let workspace = Rt1WorkspaceService::new();
-            let references = workspace.reference_status(&token).map_err(|_| UNAVAILABLE)?;
+            let references = workspace
+                .reference_status(&token)
+                .map_err(|_| UNAVAILABLE)?;
             if references
                 .iter()
                 .any(|reference| reference.kind == crate::ReferenceKind::Appearance)

@@ -325,7 +325,9 @@ mod tests {
             resource_id: Some(digest.clone()),
         };
         assert_eq!(
-            bind_prepared_voice(owner, &credential, &status).unwrap().voice,
+            bind_prepared_voice(owner, &credential, &status)
+                .unwrap()
+                .voice,
             digest
         );
         assert!(bind_prepared_voice("owner-b", &credential, &status).is_err());

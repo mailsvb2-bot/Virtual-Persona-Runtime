@@ -50,8 +50,7 @@ impl ProviderBundle {
         )?;
         let configured_tts = profile.tts.as_ref().ok_or("OWNER_TTS_NOT_CONFIGURED")?;
         configured_tts.validate()?;
-        let prepared = crate::Rt1WorkspaceService::new()
-            .prepared_voice_for_executor(owner_id)?;
+        let prepared = crate::Rt1WorkspaceService::new().prepared_voice_for_executor(owner_id)?;
         let bound = prepared
             .as_ref()
             .map(|status| bind_prepared_voice(owner_id, configured_tts, status))

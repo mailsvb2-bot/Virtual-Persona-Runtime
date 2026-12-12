@@ -239,9 +239,7 @@ fn local_voice_route_validation_does_not_grant_public_readiness() {
         )
         .unwrap();
     assert!(!attempts.find("job-1").unwrap().local_voice_prepared());
-    attempts
-        .confirm_local_preview(&operation, &digest)
-        .unwrap();
+    attempts.confirm_local_preview(&operation, &digest).unwrap();
     assert!(attempts.find("job-1").unwrap().local_voice_prepared());
     assert!(attempts.require_resolved(ReferenceKind::Voice).is_err());
     attempts.invalidate(ReferenceKind::Voice).unwrap();

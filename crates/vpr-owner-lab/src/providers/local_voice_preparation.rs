@@ -99,9 +99,11 @@ impl LocalVoicePreparation {
     ) -> Result<PreparationOperation, ProviderError> {
         if !binding.is_voice()
             || binding.configuration_sha256 != self.configuration
-            || !binding.reference_sha256.iter().enumerate().all(|(i, b)| {
-                u8::from_str_radix(&self.digest[i * 2..i * 2 + 2], 16) == Ok(*b)
-            })
+            || !binding
+                .reference_sha256
+                .iter()
+                .enumerate()
+                .all(|(i, b)| u8::from_str_radix(&self.digest[i * 2..i * 2 + 2], 16) == Ok(*b))
         {
             return Err(denied());
         }
