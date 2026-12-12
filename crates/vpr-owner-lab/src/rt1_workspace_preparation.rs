@@ -121,8 +121,14 @@ impl Rt1WorkspaceService {
             let mut record = required_persona()?;
             let workspace = record
                 .workspace
-                .as_mut()
-                .filter(|w| w.owner_id == owner)
+                .iter_mut()
+                .chain(
+                    record
+                        .additional_owner_personas
+                        .values_mut()
+                        .map(|entry| &mut entry.workspace),
+                )
+                .find(|w| w.owner_id == owner)
                 .ok_or("portrait owner changed")?;
             let operation = PreparationOperation {
                 binding: status.binding(provider.configuration)?,

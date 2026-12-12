@@ -67,10 +67,11 @@ impl Binding {
         if &config != self {
             return Err(UNAVAILABLE);
         }
-        let resource = adapter.ready_resource().ok_or("H3_PORTRAIT_NOT_PREPARED")?;
+        let (job_id, resource) = adapter.ready_resource().ok_or("H3_PORTRAIT_NOT_PREPARED")?;
         clip.with_portrait(dir, move || {
             let (current, bytes) = adapter.source().ok()?;
             if !current.preview_prepared()
+                || current.job_id != job_id
                 || current.resource_id.as_ref() != Some(&resource)
                 || current.configuration_sha256 != Some(adapter.configuration)
             {
@@ -186,10 +187,12 @@ impl PortraitAdapter {
             .portrait_source(&self.token, &self.digest)
             .map_err(|_| denied())
     }
-    fn ready_resource(&self) -> Option<String> {
+    fn ready_resource(&self) -> Option<(String, String)> {
         let (s, _) = self.source().ok()?;
-        (s.preview_prepared() && s.configuration_sha256 == Some(self.configuration))
-            .then_some(s.resource_id)?
+        if !s.preview_prepared() || s.configuration_sha256 != Some(self.configuration) {
+            return None;
+        }
+        Some((s.job_id, s.resource_id?))
     }
     fn operation(&self, b: &PreparationBinding) -> Result<PreparationOperation, ProviderError> {
         if b.configuration_sha256 != self.configuration || b.modality != vpr_domain::Modality::Video
