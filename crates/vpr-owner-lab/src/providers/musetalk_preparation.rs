@@ -34,11 +34,11 @@ fn unavailable() -> ProviderError {
     }
 }
 
-pub(super) fn scoped(
+pub(crate) fn configuration(
     owner: &str,
     profile: &MuseTalkPreparationProfile,
     digest: &str,
-) -> Result<ScopedPreparationProvider, String> {
+) -> Result<[u8; 32], String> {
     profile.validate()?;
     let mut sha = Sha256::new();
     sha.update(b"vpr-musetalk-preparation-v1");
@@ -52,7 +52,15 @@ pub(super) fn scoped(
         sha.update((field.len() as u64).to_be_bytes());
         sha.update(field.as_bytes());
     }
-    let configuration = sha.finalize().into();
+    Ok(sha.finalize().into())
+}
+
+pub(super) fn scoped(
+    owner: &str,
+    profile: &MuseTalkPreparationProfile,
+    digest: &str,
+) -> Result<ScopedPreparationProvider, String> {
+    let configuration = configuration(owner, profile, digest)?;
     Ok(ScopedPreparationProvider {
         descriptor: ProviderDescriptor {
             provider: "musetalk-v15".into(),

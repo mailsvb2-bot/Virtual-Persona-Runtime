@@ -317,7 +317,10 @@ def handler(worker, token):
                     result = worker.cancel(binding)
                 else:
                     result = worker.inspect(binding)
-                return self.respond(200, result) if result else self.respond(404, {})
+                if result is None:
+                    return self.respond(404, {})
+                return self.respond(200, {key: value for key, value in result.items()
+                                          if key != "lease_protocol"})
             except (ValueError, KeyError, TypeError, UnicodeError):
                 return self.respond(400, {})
             except (RuntimeError, OSError):

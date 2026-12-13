@@ -142,18 +142,18 @@ impl Rt1OwnerController {
             {
                 return Err("RT1_PERSONALIZED_AVATAR_BINDING_REQUIRED".into());
             }
-            if profile.musetalk_preparation.is_some() {
+            if let Some(preparation) = &profile.musetalk_preparation {
                 let candidate = self.workspace.prepared_avatar_for_executor(
                     &owner.owner_id,
                     &owner.persona_id,
                     owner.persona_version,
                 )?;
-                let provider = crate::providers::scoped_preparation_provider(
+                let configuration = crate::providers::musetalk_preparation::configuration(
                     &owner.owner_id,
-                    crate::ReferenceKind::Appearance,
+                    preparation,
                     &reference.sha256,
                 )?;
-                if candidate.configuration_sha256 != Some(provider.configuration)
+                if candidate.configuration_sha256 != Some(configuration)
                     || candidate.resource_id != profile.worker_avatar_sha256
                 {
                     return Err("RT1_PERSONALIZED_AVATAR_CANDIDATE_MISMATCH".into());
