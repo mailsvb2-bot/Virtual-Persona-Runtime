@@ -384,7 +384,7 @@
   el("registration-begin").addEventListener("click", () => busy(async () => {
     const id = el("registration-persona-id").value.trim();
     if (!id) throw new Error("Укажите название вашей Persona.");
-    const result = await api("/api/rt1/owner/register/begin", { persona_id: id });
+    const result = await api("/api/rt1/owner/register/begin", { persona_id: id, detailed_behavior: el("registration-detailed-behavior").checked });
     el("registration-token").value = result.enrollment_token;
     el("registration-answer").value = "";
     renderRegistration(result.capture);
