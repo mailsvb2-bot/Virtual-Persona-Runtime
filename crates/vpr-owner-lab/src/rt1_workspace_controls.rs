@@ -30,14 +30,14 @@ impl Rt1WorkspaceService {
 
     /// Authorize an owner-only private preview with the existing owner credential.
     /// # Errors
-    /// Denies mismatched primary Persona, invalid credentials or unavailable storage.
+    /// Denies mismatched Persona, invalid credentials or unavailable storage.
     pub fn private_provider_accounting(
         self: &std::sync::Arc<Self>,
         owner_token: String,
         identity: (&str, u64),
         pricing: std::sync::Arc<dyn VerifiedProviderPricing>,
     ) -> Result<std::sync::Arc<dyn vpr_runtime::ProviderAccounting>, String> {
-        let binding = self.private_owner_binding(&owner_token)?;
+        let binding = self.private_accounting_binding(&owner_token)?;
         if binding.persona_id != identity.0 || binding.persona_version != identity.1 {
             return Err("private owner identity mismatch".into());
         }

@@ -53,14 +53,11 @@ impl AccountingAuthority {
                 persona_id,
                 version,
             } => {
-                let workspace = record
-                    .workspace
-                    .as_ref()
-                    .ok_or("owner workspace required")?;
+                let (workspace, snapshot, _) =
+                    super::super::accounts::private_authority_in_record(record, token)?;
                 if workspace.owner_id != *owner_id
-                    || !workspace.authenticate_owner(token)
-                    || record.snapshot.persona_id != *persona_id
-                    || record.snapshot.persona_version != *version
+                    || snapshot.persona_id != *persona_id
+                    || snapshot.persona_version != *version
                 {
                     return Err("private owner authority denied".into());
                 }

@@ -151,3 +151,26 @@ fn additional_owner_correction_cannot_skip_or_overwrite_a_revision() {
     assert!(correction_in_record(&mut record, &b, reviewed("persona-b", 4)).is_err());
     assert_eq!(status_for(&record, &b).unwrap().persona_version, 4);
 }
+
+#[test]
+fn private_accounting_identity_resolves_only_the_authenticated_owner() {
+    let (mut record, a, b, c) = three_owners();
+    let (primary, primary_snapshot, is_primary) =
+        private_authority_in_record(&record, &a).unwrap();
+    assert!(is_primary);
+    assert_eq!(primary_snapshot.persona_id, "legacy-primary");
+    let (second, snapshot, is_primary) = private_authority_in_record(&record, &b).unwrap();
+    assert!(!is_primary);
+    assert_ne!(primary.owner_id, second.owner_id);
+    assert_eq!(snapshot.persona_id, "persona-b");
+    assert_eq!(snapshot.persona_version, 3);
+    let second_id = second.owner_id.clone();
+    let (third, _, _) = private_authority_in_record(&record, &c).unwrap();
+    assert_ne!(third.owner_id, second_id);
+    assert!(private_authority_in_record(&record, &"0".repeat(64)).is_err());
+
+    correction_in_record(&mut record, &b, reviewed("persona-b", 4)).unwrap();
+    let (second, snapshot, _) = private_authority_in_record(&record, &b).unwrap();
+    assert_eq!(second.owner_id, second_id);
+    assert_eq!(snapshot.persona_version, 4);
+}

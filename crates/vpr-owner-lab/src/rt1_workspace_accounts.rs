@@ -13,28 +13,37 @@ use crate::persona_transaction;
 use crate::rt1_visitor_session_manager::VisitorSessionManager;
 use crate::rt1_workspace::OwnerWorkspaceRecord;
 
-fn status_for(record: &PersistedPersonaV2, owner_token: &str) -> Result<WorkspaceStatus, String> {
-    // Owner tokens are looked up only against server-stored credential hashes.
-    // Neither owner_id nor Persona identity comes from the HTTP request.
+pub(super) fn private_authority_in_record<'a>(
+    record: &'a PersistedPersonaV2,
+    token: &str,
+) -> Result<
+    (
+        &'a OwnerWorkspaceRecord,
+        &'a DurableReviewedOwnerContextSnapshot,
+        bool,
+    ),
+    String,
+> {
     if let Some(primary) = &record.workspace {
-        if primary.authenticate_owner(owner_token) {
-            return Ok(workspace_status(
-                primary,
-                &record.snapshot.persona_id,
-                record.snapshot.persona_version,
-            ));
+        if primary.authenticate_owner(token) {
+            return Ok((primary, &record.snapshot, true));
         }
     }
-    for additional in record.additional_owner_personas.values() {
-        if additional.workspace.authenticate_owner(owner_token) {
-            return Ok(workspace_status(
-                &additional.workspace,
-                &additional.snapshot.persona_id,
-                additional.snapshot.persona_version,
-            ));
+    for entry in record.additional_owner_personas.values() {
+        if entry.workspace.authenticate_owner(token) {
+            return Ok((&entry.workspace, &entry.snapshot, false));
         }
     }
     Err("owner authorization denied".into())
+}
+
+fn status_for(record: &PersistedPersonaV2, owner_token: &str) -> Result<WorkspaceStatus, String> {
+    let (workspace, snapshot, _) = private_authority_in_record(record, owner_token)?;
+    Ok(workspace_status(
+        workspace,
+        &snapshot.persona_id,
+        snapshot.persona_version,
+    ))
 }
 
 fn workspace_status(
@@ -192,6 +201,25 @@ impl Rt1WorkspaceService {
             persona_id: record.snapshot.persona_id,
             persona_version: record.snapshot.persona_version,
             is_primary: true,
+        })
+    }
+
+    /// Resolve authenticated private accounting identity for any canonical owner.
+    /// Legacy primary-only preview bindings remain unchanged.
+    pub(super) fn private_accounting_binding(
+        &self,
+        owner_token: &str,
+    ) -> Result<super::VisitorOwnerBinding, String> {
+        crate::persona_store_lease::require_live_runtime_owner()?;
+        let _tx = persona_transaction::begin_workspace(self.transaction)?;
+        let record = super::required_persona()?;
+        let (workspace, snapshot, is_primary) =
+            private_authority_in_record(&record, owner_token)?;
+        Ok(super::VisitorOwnerBinding {
+            owner_id: workspace.owner_id.clone(),
+            persona_id: snapshot.persona_id.clone(),
+            persona_version: snapshot.persona_version,
+            is_primary,
         })
     }
 
