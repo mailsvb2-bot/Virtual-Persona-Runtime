@@ -272,7 +272,17 @@ pub(crate) fn recovery_preparation_provider(
     }
     let profile = crate::rt1_owner_provider_profile::profile_for_owner(owner)?
         .ok_or("preparation recovery credentials unavailable")?;
-    for retired in &profile.retired_preparation {
+    retired_preparation_provider(owner, kind, digest, expected, &profile.retired_preparation)
+}
+
+fn retired_preparation_provider(
+    owner: &str,
+    kind: crate::ReferenceKind,
+    digest: &str,
+    expected: [u8; 32],
+    retired_profiles: &[crate::rt1_owner_provider_profile::RetiredPreparationProfile],
+) -> Result<ScopedPreparationProvider, String> {
+    for retired in retired_profiles {
         let candidate = match kind {
             crate::ReferenceKind::Voice => retired
                 .tts
@@ -323,6 +333,47 @@ pub(crate) fn scoped_preparation_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_voice_recovery_requires_original_owner_and_configuration() {
+        use crate::rt1_owner_provider_profile::RetiredPreparationProfile;
+
+        let owner = "owner-a";
+        let digest = "a".repeat(64);
+        let credential = |key: &str| StoredTtsCredential {
+            provider: "metrotrance-qwen".into(),
+            endpoint: "http://127.0.0.1:8897/v1/audio/speech".into(),
+            api_key: key.into(),
+            model: "metrotrance-qwen".into(),
+            voice: digest.clone(),
+        };
+        let expected = scoped_voice_preparation(owner, &credential("original-key"), &digest)
+            .unwrap()
+            .configuration;
+        let retired = [
+            RetiredPreparationProfile {
+                tts: Some(credential("other-key")),
+                musetalk: None,
+            },
+            RetiredPreparationProfile {
+                tts: Some(credential("original-key")),
+                musetalk: None,
+            },
+        ];
+        let recover = |owner: &str, profiles: &[RetiredPreparationProfile]| {
+            retired_preparation_provider(
+                owner,
+                crate::ReferenceKind::Voice,
+                &digest,
+                expected,
+                profiles,
+            )
+        };
+        assert_eq!(recover(owner, &retired).unwrap().configuration, expected);
+        assert!(recover(owner, &retired[..1]).is_err());
+        assert!(recover("owner-b", &retired).is_err());
+        assert!(recover(owner, &[]).is_err());
+    }
 
     #[test]
     fn prepared_voice_cannot_be_routed_to_an_unrelated_speech_endpoint() {
