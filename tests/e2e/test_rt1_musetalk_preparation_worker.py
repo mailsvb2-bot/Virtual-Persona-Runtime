@@ -113,6 +113,33 @@ class PreparationWorkerTests(unittest.TestCase):
             finally:
                 worker.lease.close()
 
+    def test_inherited_lease_protocol_recovers_interrupted_job(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory = root / "jobs"
+            directory.mkdir(mode=0o700)
+            worker = Worker(directory, "a" * 32, "b" * 64, root,
+                            "c" * 40, "d" * 64, "e" * 64)
+            binding = dict(owner_id="a" * 32, persona_id="person", persona_version=1,
+                           job_id="f" * 32, reference_sha256=hashlib.sha256(b"x").hexdigest(),
+                           configuration_sha256="b" * 64)
+            folder = worker.path(binding)
+            folder.mkdir(mode=0o700)
+            (folder / "reference").write_bytes(b"x")
+            atomic_json(folder / "receipt.json", dict(
+                binding, state="pending", avatar_sha256=None, lease_protocol=1))
+            try:
+                worker.admitted_here.add(binding["job_id"])
+                self.assertEqual(worker.inspect(binding)["state"], "pending")
+                worker.admitted_here.clear()
+                with patch("rt1_musetalk_preparation_worker.subprocess.Popen") as launch:
+                    self.assertEqual(worker.inspect(binding)["state"], "failed")
+                    self.assertEqual(worker.start(binding, b"x")["state"], "failed")
+                    launch.assert_not_called()
+                self.assertFalse((folder / "reference").exists())
+            finally:
+                worker.lease.close()
+
 
 if __name__ == "__main__":
     unittest.main()

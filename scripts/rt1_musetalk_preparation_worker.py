@@ -56,6 +56,7 @@ class Worker:
         self.gpu_id, self.timeout = gpu_id, timeout
         self.lock = threading.RLock()
         self.processes = {}
+        self.admitted_here = set()
         self.lease = (self.directory / ".worker.lock").open("a")
         fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -87,6 +88,16 @@ class Worker:
         folder = self.path(binding)
         completion = folder / "completed.json"
         if not completion.is_file() or completion.is_symlink():
+            # The exclusive worker lease is inherited by the preparation
+            # subprocess and upstream GPU process. After a fresh acquisition,
+            # neither can still hold it. In this worker, finish() may however
+            # have observed surviving descendants, so do not infer failure
+            # for jobs launched by this instance.
+            if (record.get("lease_protocol") == 1
+                    and binding["job_id"] not in self.admitted_here):
+                self.cleanup(binding)
+                record.update(state="failed", avatar_sha256=None)
+                atomic_json(folder / "receipt.json", record)
             return record
         report = json.loads(completion.read_text())
         if any(report.get(key) != binding[key] for key in
@@ -113,13 +124,24 @@ class Worker:
             # One GPU preparation per isolated worker. A crash-ambiguous
             # pending receipt blocks another attempt until operator resolution.
             for receipt in self.directory.glob("*/receipt.json"):
-                if json.loads(receipt.read_text())["state"] == "pending":
-                    raise RuntimeError("unresolved preparation")
+                existing = json.loads(receipt.read_text())
+                if existing["state"] == "pending":
+                    prior_binding = {key: existing[key] for key in binding}
+                    if prior_binding["owner_id"] != self.owner or (
+                        prior_binding["configuration_sha256"] != self.configuration
+                    ):
+                        raise RuntimeError("foreign pending preparation")
+                    if self.inspect(prior_binding)["state"] == "pending":
+                        raise RuntimeError("unresolved preparation")
             if hashlib.sha256(data).hexdigest() != binding["reference_sha256"]:
                 raise ValueError("reference mismatch")
             folder = self.path(binding)
             folder.mkdir(mode=0o700)
-            record = dict(binding, state="pending", avatar_sha256=None)
+            self.admitted_here.add(binding["job_id"])
+            # Only jobs admitted by this lease-aware protocol can be recovered
+            # from an absent completion. Legacy ambiguous jobs remain fenced.
+            record = dict(binding, state="pending", avatar_sha256=None,
+                          lease_protocol=1)
             atomic_json(folder / "receipt.json", record)
             reference = folder / "reference"
             with reference.open("xb") as handle:
@@ -212,7 +234,7 @@ class Worker:
             process = self.processes.get(binding["job_id"])
             if record["state"] == "pending" and process is None:
                 record = self.recover_completed(binding, record)
-                if record["state"] == "pending":
+                if record["state"] in ("pending", "failed"):
                     # No authority to signal a recycled PID after restart.
                     return record
             if process is not None:
