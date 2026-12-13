@@ -13,13 +13,18 @@ mod persona_store_lease;
 mod persona_transaction;
 mod provider_credentials;
 mod providers;
+pub mod rt1_h3;
 mod rt1_owner_controller;
 mod rt1_owner_enrollment;
 mod rt1_owner_provider_profile;
+mod rt1_preparation;
+mod rt1_reference_assets;
+pub use rt1_preparation::PreparationStatus;
 mod rt1_remote_media_revocation;
 mod rt1_visitor_conversation;
 mod rt1_visitor_session;
 mod rt1_visitor_session_manager;
+pub use rt1_reference_assets::{ReferenceKind, ReferenceSummary};
 mod rt1_workspace;
 mod rt1_workspace_service;
 mod state;
@@ -61,8 +66,8 @@ pub use rt1_visitor_conversation::{Rt1BrowserDeliveryGuard, Rt1VisitorConversati
 pub use rt1_visitor_session::Rt1VisitorSession;
 pub use rt1_visitor_session_manager::VisitorSessionManager;
 pub use rt1_workspace_service::{
-    BudgetRecoveryReport, Rt1WorkspaceService, VerifiedProviderPricing, VerifiedProviderQuote,
-    VisitorOwnerBinding, WorkspaceStatus,
+    BudgetRecoveryReport, PreparationAdmission, Rt1WorkspaceService, VerifiedProviderPricing,
+    VerifiedProviderQuote, VisitorOwnerBinding, WorkspaceStatus,
 };
 
 pub use provider_credentials::{ProviderCredentialProfile, StoredTtsCredential};

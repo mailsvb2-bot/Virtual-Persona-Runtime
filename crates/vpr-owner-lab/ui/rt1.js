@@ -92,10 +92,49 @@
     return String(value / 1000000n) + (fraction ? "." + fraction : "") + " " + currency;
   }
 
+  function renderReferences(snapshot) {
+    const enabled = Boolean(snapshot && !visitorOnly && !ownerBusy);
+    const available = snapshot?.reference_storage_available === true;
+    el("reference-panel").disabled = !enabled;
+    el("reference-file").disabled = !enabled || !available;
+    el("reference-consent").disabled = !enabled || !available;
+    el("reference-retain").disabled = !enabled || !available || !el("reference-file").files[0] || !el("reference-consent").checked;
+    el("reference-erase").disabled = !enabled;
+    if (!snapshot) {
+      el("reference-file").value = "";
+      el("reference-consent").checked = false;
+      el("reference-status").textContent = "";
+      el("preparation-status").textContent = "";
+      el("preparation-queue").disabled = true;
+      el("preparation-start").disabled = true;
+      el("preparation-cancel").disabled = true;
+      return;
+    }
+    const items = Array.isArray(snapshot.references) ? snapshot.references : [];
+    const descriptions = items.map((item) =>
+      (item.kind === "voice" ? "Голос" : "Внешность") + ": сохранён (" + item.bytes + " байт), версия " + item.persona_version + " · SHA-256 " + item.sha256
+    );
+    el("reference-status").textContent = descriptions.join(" · ") +
+      (available ? (items.length ? "" : "Материалов пока нет.") : " · Защищённое хранение недоступно.") +
+      " Подготовка модели не подтверждена.";
+    const attempts = Array.isArray(snapshot.preparation) ? snapshot.preparation : [];
+    const kind = el("reference-kind").value;
+    const relevant = attempts.filter((item) => item.reference?.kind === kind);
+    const current = relevant.find((item) => item.reference.persona_version === snapshot.persona_version && items.some((ref) => ref.kind === kind && ref.sha256 === item.reference.sha256));
+    const unresolved = relevant.some((item) => item.dispatch_unresolved || ["preparing", "validating"].includes(item.state));
+    const active = current && ["queued", "preparing", "validating"].includes(current.state);
+    el("preparation-queue").disabled = !enabled || !available || unresolved || Boolean(active) || !items.some((item) => item.kind === kind);
+    el("preparation-start").disabled = !enabled || !available || current?.state !== "queued" || unresolved;
+    el("preparation-cancel").disabled = !enabled || !active;
+    const labels = { queued: "В очереди", preparing: "Подготовка", validating: "Проверка", failed: "Ошибка", cancelled: "Отменено" };
+    el("preparation-status").textContent = relevant.map((item) => (kind === "appearance" && item.state === "validating" && item.resource_id && !item.dispatch_unresolved ? "Фото подготовлено для проверки в H3" : labels[item.state] || "Неизвестный статус") + (item.dispatch_unresolved ? " — требуется сверка" : "")).join(" · ") || "Заданий нет. Создайте задание для сохранённого материала.";
+  }
+
   function renderOwnerControls() {
     const key = el("owner-token").value.trim();
     const authorized = key && ownerSnapshotToken === key && ownerSnapshot;
     const publication = authorized ? ownerSnapshot.publication_status : null;
+    renderReferences(authorized ? ownerSnapshot : null);
     for (const id of ["budget-limit", "budget-save", "rights-id", "rights-revoke"]) {
       el(id).disabled = Boolean(visitorOnly || ownerBusy || !authorized);
     }
@@ -158,6 +197,8 @@
       }
       ownerSnapshot = snapshot;
       ownerSnapshotToken = token;
+      // Metadata belongs to the exact authenticated owner status response.
+      // No raw media, token, or cached readiness is persisted in the browser.
       if (snapshot.publication_status !== "published") clearOwnerInvite();
       renderOwnerControls();
     } catch (error) {
@@ -170,6 +211,8 @@
   }
 
   el("owner-token").addEventListener("input", () => {
+    // Retain the selected modality during same-owner status refreshes only.
+    el("reference-kind").value = "voice";
     // Invalidate immediately, including responses already in flight.
     // A token issued to the previous owner must not remain in the current UI.
     clearOwnerInvite();
@@ -407,6 +450,125 @@
     if (path.endsWith("/revoke")) clearOwnerInvite();
     await refreshOwnerStatus();
   }
+
+  el("reference-retain").addEventListener("click", () => busy(async () => {
+    const token = ownerToken();
+    const snapshot = ownerSnapshot;
+    const epoch = ownerStatusEpoch;
+    const file = el("reference-file").files[0];
+    const kind = el("reference-kind").value;
+    if (!snapshot || ownerSnapshotToken !== token || snapshot.reference_storage_available !== true) {
+      throw new Error("Защищённое хранение недоступно.");
+    }
+    if (!file || file.size === 0 || file.size > 2 * 1024 * 1024 || !el("reference-consent").checked) {
+      throw new Error("Выберите допустимый файл и подтвердите согласие на хранение.");
+    }
+    const mime = file.type === "audio/x-wav" ? "audio/wav" : file.type;
+    const allowed = kind === "voice" ? ["audio/wav", "audio/webm"] : ["image/png", "image/jpeg"];
+    if (!allowed.includes(mime)) throw new Error("Тип файла не соответствует выбранному материалу.");
+    // csrf was issued by the same authenticated status flow. No bearer in URL.
+    const response = await fetch("/api/rt1/owner/reference-retain", {
+      method: "POST",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/octet-stream", "X-VPR-CSRF": csrf,
+        "X-VPR-Owner-Token": token,
+        "X-VPR-Persona-Version": String(snapshot.persona_version),
+        "X-VPR-Reference-Kind": kind,
+        "X-VPR-Reference-Media-Type": mime,
+        "X-VPR-Reference-Consent": "retain-confirmed"
+      },
+      body: file
+    });
+    if (epoch !== ownerStatusEpoch || ownerSnapshotToken !== token) return;
+    if (!response.ok) throw new Error("Не удалось сохранить референс (RT1_REFERENCE_DENIED).");
+    el("reference-file").value = "";
+    el("reference-consent").checked = false;
+    await refreshOwnerStatus();
+    if (ownerSnapshotToken === token) message("Референс сохранён. Индивидуальная модель ещё не подготовлена.");
+  }));
+
+  el("reference-erase").addEventListener("click", () => busy(async () => {
+    if (!window.confirm("Удалить выбранный сохранённый материал?")) return;
+    await mutateOwnerControls("/api/rt1/owner/reference-erase", { kind: el("reference-kind").value });
+  }));
+
+  el("reference-file").addEventListener("change", () => {
+    el("reference-consent").checked = false;
+    renderOwnerControls();
+  });
+  el("reference-consent").addEventListener("change", renderOwnerControls);
+  el("reference-kind").addEventListener("change", () => {
+    el("reference-file").value = "";
+    el("reference-consent").checked = false;
+    renderOwnerControls();
+  });
+  el("preparation-queue").addEventListener("click", () => busy(async () => {
+    await mutateOwnerControls("/api/rt1/owner/reference-queue", { kind: el("reference-kind").value });
+  }));
+  el("preparation-start").addEventListener("click", () => busy(async () => {
+    const token = ownerToken();
+    const snapshot = ownerSnapshot;
+    const epoch = ownerStatusEpoch;
+    const kind = el("reference-kind").value;
+    if (!snapshot || ownerSnapshotToken !== token || !["voice","appearance"].includes(kind)) {
+      throw new Error("Сначала выберите материал и подтвердите ключ владельца.");
+    }
+    const current = (snapshot.preparation || []).find((item) =>
+      item.state === "queued" && item.reference?.kind === kind &&
+      item.reference.persona_version === snapshot.persona_version &&
+      (snapshot.references || []).some((ref) => ref.kind === kind && ref.sha256 === item.reference.sha256));
+    if (!current) throw new Error("Нет задания для выбранного материала.");
+    const identity = {
+      owner_token: token,
+      expected_persona_version: snapshot.persona_version,
+      job_id: current.job_id,
+      reference_sha256: current.reference.sha256
+    };
+    const quote = await api("/api/rt1/owner/reference-quote", identity);
+    const stillCurrent = () => epoch === ownerStatusEpoch &&
+      ownerSnapshotToken === token && el("owner-token").value.trim() === token &&
+      el("reference-kind").value === kind;
+    if (!stillCurrent()) return;
+    if (typeof quote.provider !== "string" || !quote.provider ||
+        typeof quote.model !== "string" || !quote.model ||
+        !Array.isArray(quote.configuration_sha256) || quote.configuration_sha256.length !== 32 ||
+        !quote.configuration_sha256.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255) ||
+        quote.job_id !== identity.job_id || quote.reference_sha256 !== identity.reference_sha256 ||
+        !Number.isSafeInteger(quote.maximum_charge) || quote.maximum_charge <= 0 ||
+        !["USD", "EUR", "RUB", "CNY"].includes(quote.currency) ||
+        typeof quote.contract_evidence_ref !== "string" || !quote.contract_evidence_ref) {
+      throw new Error("Сервер не подтвердил условия подготовки.");
+    }
+    const action = kind === "voice" ? "передать сохранённую запись голоса поставщику " : "обработать вашу фотографию для локального предпросмотра в ";
+    if (!window.confirm("Разрешаете " + action + quote.provider +
+        " (" + quote.model + ")? Максимальный резерв: " +
+        formatBudget(quote.maximum_charge, quote.currency) +
+        ". Создание ресурса не означает готовность или публикацию Persona.")) return;
+    if (!stillCurrent()) return;
+    try {
+      await api("/api/rt1/owner/reference-start", {
+        ...identity,
+        accepted_provider: quote.provider,
+        accepted_model: quote.model,
+        accepted_configuration_sha256: quote.configuration_sha256,
+        accepted_maximum_charge: quote.maximum_charge,
+        accepted_currency: quote.currency,
+        accepted_contract_evidence_ref: quote.contract_evidence_ref,
+        biometric_egress_confirmed: true
+      });
+    } finally {
+      if (stillCurrent()) await refreshOwnerStatus();
+    }
+  }));
+  el("preparation-cancel").addEventListener("click", () => busy(async () => {
+    const kind = el("reference-kind").value;
+    const attempts = ownerSnapshot?.preparation || [];
+    const current = attempts.find((item) => item.reference?.kind === kind && item.reference.persona_version === ownerSnapshot.persona_version && ["queued", "preparing", "validating"].includes(item.state));
+    if (!current) throw new Error("Нет активного задания.");
+    await mutateOwnerControls("/api/rt1/owner/reference-cancel", { kind, job_id: current.job_id });
+  }));
 
   el("owner-claims-load").addEventListener("click", () => busy(async () => {
     const token = ownerToken();

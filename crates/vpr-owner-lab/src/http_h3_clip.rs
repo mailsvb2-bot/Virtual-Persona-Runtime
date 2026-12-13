@@ -1,26 +1,12 @@
 //! Owner-only experimental H3 preview, not a visitor publishing route.
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::{io::Read, sync::atomic::Ordering};
+use std::sync::atomic::Ordering;
 use vpr_owner_lab::OwnerLabEngine;
-use vpr_provider_local_open_source::h3_clip::H3Clip;
+use vpr_owner_lab::rt1_h3::Binding;
 
 use super::{
     AppState, HttpResponse, error_response, http_evidence, lab_error_response, parse_json,
 };
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Binding {
-    persona_id: String,
-    persona_version: u64,
-    representation: String,
-    endpoint: String,
-    workflow_path: String,
-    workflow_sha256: String,
-    job_journal_path: std::path::PathBuf,
-    output_directory: std::path::PathBuf,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,36 +110,6 @@ fn new_job_id() -> Result<String, HttpResponse> {
     ))
 }
 
-fn provider(config: &Binding, job_id: String) -> Result<H3Clip, HttpResponse> {
-    let unavailable = || error_response(503, "H3_WORKFLOW_UNAVAILABLE");
-    let file = std::fs::File::open(&config.workflow_path).map_err(|_| unavailable())?;
-    let mut bytes = Vec::new();
-    file.take(1_048_577)
-        .read_to_end(&mut bytes)
-        .map_err(|_| unavailable())?;
-    if bytes.len() > 1_048_576 {
-        return Err(unavailable());
-    }
-    let mut digest = String::with_capacity(64);
-    for byte in Sha256::digest(&bytes) {
-        digest.push(char::from(super::HEX[usize::from(byte >> 4)]));
-        digest.push(char::from(super::HEX[usize::from(byte & 0x0f)]));
-    }
-    if config.workflow_sha256 != digest {
-        return Err(error_response(403, "H3_WORKFLOW_DIGEST_MISMATCH"));
-    }
-    let graph = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-    H3Clip::new(
-        &config.endpoint,
-        graph,
-        config.representation.clone(),
-        job_id,
-        config.job_journal_path.clone(),
-        config.output_directory.clone(),
-    )
-    .map_err(|_| unavailable())
-}
-
 fn private_accounting(
     config: &Binding,
     operation: &str,
@@ -224,7 +180,9 @@ pub(super) fn preview(
     let job_id = new_job_id()?;
     let operation = job_id.replace('-', "");
     let accounting = private_accounting(&config, &operation)?;
-    let provider = provider(&config, job_id)?;
+    let provider = config
+        .preview(job_id)
+        .map_err(|code| error_response(403, code))?;
     *state.h3_session_hold.lock() = Some((sequence, config.job_journal_path.clone()));
     let register = |handle: vpr_runtime::TurnInterruptHandle| {
         *state.active_voice_interrupt.lock() = Some(handle.clone());

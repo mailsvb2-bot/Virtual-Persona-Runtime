@@ -133,6 +133,30 @@ test("RT1 refuses a public visitor invite when only diagnostic video transport i
   await expect(page.locator("#owner-rights-budget")).toContainText("10.5 RUB");
   await expect(page.locator("#budget-currency")).toHaveValue("RUB");
   await expect(page.locator("#budget-currency")).toBeDisabled();
+  if (process.platform === "linux") {
+    // Exercise raw binary intake over the real RT1 transport and encrypted store.
+    const png = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 256;
+      canvas.getContext("2d")!.fillRect(0, 0, 256, 256);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    await page.locator("#reference-kind").selectOption("appearance");
+    await page.locator("#reference-file").setInputFiles({
+      name: "test.png", mimeType: "image/png", buffer: Buffer.from(png, "base64"),
+    });
+    await page.locator("#reference-consent").check();
+    const retained = page.waitForResponse("**/api/rt1/owner/reference-retain");
+    await page.locator("#reference-retain").click();
+    expect((await retained).status()).toBe(201);
+    await expect(page.locator("#reference-status")).toContainText("Внешность");
+    await expect(page.locator("#reference-kind")).toHaveValue("appearance");
+    await page.locator("#preparation-queue").click();
+    await expect(page.locator("#preparation-status")).toContainText("В очереди");
+    page.once("dialog", dialog => dialog.accept());
+    await page.locator("#reference-erase").click();
+    await expect(page.locator("#reference-status")).toContainText("Материалов пока нет");
+  }
   await page.locator("#owner-token").fill("another-owner-token");
   await expect(page.locator("#owner-rights-budget")).toHaveText("");
   await expect(page.locator("#budget-currency")).toHaveValue("");
@@ -182,4 +206,50 @@ test("RT1 owner invite uses the authenticated public HTTPS origin and visitor bo
   expect(new URL(link).pathname).toBe("/rt1/visit");
   expect(new URL(link).search).toBe("");
   expect(new URL(link).hash).toBe("#invite=" + bearer);
+});
+
+test("appearance preview asks for photo consent and binds the exact quoted attempt", async ({ page }) => {
+  const reference = { kind: "appearance", sha256: "a".repeat(64), persona_version: 2, bytes: 1200 };
+  const identity = { job_id: "b".repeat(32), reference_sha256: reference.sha256 };
+  const config = Array(32).fill(7);
+  let started = false;
+  await page.route("**/api/rt1/owner/status", route => route.fulfill({ json: {
+    owner_id: "owner", persona_id: "persona", persona_version: 2, publication_status: "private",
+    reference_storage_available: true, references: [reference],
+    preparation: [{ reference, job_id: identity.job_id, state: started ? "validating" : "queued",
+      resource_id: started ? "c".repeat(64) : null, dispatch_unresolved: false }],
+  } }));
+  await page.route("**/api/rt1/owner/reference-quote", route => route.fulfill({ json: {
+    ...identity, provider: "minimax-h3-comfyui", model: "h3-ref2va", configuration_sha256: config,
+    maximum_charge: 1000000, currency: "RUB", contract_evidence_ref: "test-contract",
+  } }));
+  await page.route("**/api/rt1/owner/reference-start", route => {
+    started = true;
+    return route.fulfill({ status: 202, json: { ok: true } });
+  });
+  await page.goto("/rt1");
+  await page.locator("#owner-token").fill("test-owner-credential");
+  await page.locator("#owner-refresh").click();
+  await page.locator("#reference-kind").selectOption("appearance");
+  const button = page.locator("#preparation-start");
+  await expect(button).toBeEnabled();
+  const dismissed = new Promise<void>((resolve, reject) => {
+    page.once("dialog", dialog => dialog.dismiss().then(resolve, reject));
+  });
+  await Promise.all([button.click(), dismissed]);
+  await expect(button).toBeEnabled();
+  expect(started).toBe(false);
+  page.once("dialog", async dialog => {
+    expect(dialog.message()).toContain("фотографию");
+    expect(dialog.message()).toContain("1 RUB");
+    await dialog.accept();
+  });
+  const posted = page.waitForRequest("**/api/rt1/owner/reference-start");
+  await button.click();
+  expect((await posted).postDataJSON()).toMatchObject({
+    ...identity, expected_persona_version: 2, biometric_egress_confirmed: true,
+    accepted_configuration_sha256: config, accepted_provider: "minimax-h3-comfyui",
+  });
+  await expect(page.locator("#preparation-status")).toContainText("Фото подготовлено для проверки в H3");
+  await expect(button).toBeDisabled();
 });

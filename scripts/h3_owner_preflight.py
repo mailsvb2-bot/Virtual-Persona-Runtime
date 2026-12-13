@@ -3,7 +3,9 @@
 import argparse
 import hashlib
 import json
+import os
 import pathlib
+import re
 import sys
 import urllib.request
 from urllib.parse import urlsplit
@@ -53,6 +55,19 @@ def qualify(args):
                    if node["class_type"] == kind and node.get("inputs", {}).get(field) == marker]
         if len(matches) != 1:
             raise ValueError("workflow requires exactly one approved input/output slot")
+    inputs = getattr(args, "input_directory", None)
+    images = [node for node in graph.values() if node["class_type"] == "LoadImage"]
+    slots = [node for node in images if node.get("inputs", {}).get("image") == "__VPR_PORTRAIT__"]
+    if inputs:
+        directory = pathlib.Path(inputs)
+        if (sys.platform != "linux" or directory.parent != pathlib.Path("/dev/shm")
+                or directory.resolve(strict=True) != directory or not directory.is_dir()
+                or directory.stat().st_uid != os.geteuid() or directory.stat().st_mode & 0o777 != 0o700
+                or len(slots) != 1 or len(images) != 1
+                or not re.fullmatch("[a-f0-9]{64}", args.representation)):
+            raise ValueError("private H3 input, one portrait slot and reference SHA-256 required")
+    elif slots:
+        raise ValueError("portrait workflow requires --input-directory")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     catalog = read_json(opener, args.endpoint + "object_info")
     stats = read_json(opener, args.endpoint + "system_stats")
@@ -64,6 +79,8 @@ def qualify(args):
         schema = catalog[node["class_type"]].get("input", {})
         inputs = {**schema.get("required", {}), **schema.get("optional", {})}
         for name, value in node.get("inputs", {}).items():
+            if node in slots and name == "image":
+                continue  # Filled only during an authorized preview.
             spec = inputs.get(name)
             if isinstance(value, str) and isinstance(spec, list) and spec and isinstance(spec[0], list):
                 if value not in spec[0]:
@@ -83,6 +100,7 @@ def qualify(args):
         "gpu_devices": devices,
         "generation_verified": False,
         "owner_binding": {
+            **({"input_directory": str(directory)} if slots else {}),
             "persona_id": args.persona_id,
             "persona_version": args.persona_version,
             "representation": args.representation,
@@ -101,6 +119,7 @@ def main():
     parser.add_argument("--workflow", required=True)
     parser.add_argument("--job-journal", required=True)
     parser.add_argument("--output-directory", required=True)
+    parser.add_argument("--input-directory", help="Dedicated ComfyUI --input-directory under /dev/shm (mode 0700); use __VPR_PORTRAIT__ in LoadImage and reference SHA-256 as --representation")
     parser.add_argument("--persona-id", required=True)
     parser.add_argument("--persona-version", required=True, type=int)
     parser.add_argument("--representation", required=True)

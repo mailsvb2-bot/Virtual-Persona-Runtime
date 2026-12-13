@@ -48,6 +48,19 @@ def drain_shutdown(lifecycle: MediaLifecycle, timeout: float = 4.0) -> bool:
     return confirmed
 
 
+def stop_on_resource_revocation(renderer, lifecycle, server, shutdown):
+    """Use the existing shutdown/STOP path, never a second sender manager."""
+    marker = getattr(renderer, "_candidate_revocation", None)
+    if marker is None:
+        return
+    while not shutdown.is_set():
+        if marker.exists():
+            lifecycle.request_shutdown()
+            server.shutdown()
+            return
+        shutdown.wait(0.1)
+
+
 def configure_worker_http_threads(server: ThreadingHTTPServer) -> None:
     """Never let a blocked HTTP handler hold shutdown ahead of durable STOP.
 
@@ -109,8 +122,15 @@ def main():
         ).start()
 
     previous_term = signal.signal(signal.SIGTERM, request_shutdown)
+    revocation = threading.Thread(
+        target=stop_on_resource_revocation,
+        args=(renderer, lifecycle, server, shutdown),
+        name="rt1-resource-revocation",
+        daemon=True,
+    )
     try:
         try:
+            revocation.start()
             server.serve_forever()
         finally:
             # This also covers KeyboardInterrupt and server faults. Always
@@ -121,6 +141,7 @@ def main():
                 server.server_close()
                 shutdown.set()
                 reconciler.join(timeout=3)
+                revocation.join(timeout=1)
                 confirmed = drain_shutdown(lifecycle)
             finally:
                 # Even SQLite quarantine failure cannot skip local teardown.

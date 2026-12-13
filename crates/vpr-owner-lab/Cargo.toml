@@ -10,6 +10,7 @@ default = []
 rt1-memory-postgres = ["dep:vpr-rt1-text-memory-postgres"]
 
 [dependencies]
+image = { version = "=0.25.9", default-features = false, features = ["png","jpeg"] }
 vpr-rt1-text-memory-postgres = { path = "../../staging/rt1-memory-postgres", optional = true }
 fs2 = "0.4"
 getrandom = "0.3"

@@ -173,6 +173,10 @@ class AiortcSenderBackend:
         identity = getattr(self._video_renderer, "persona_identity", None)
         return identity() if callable(identity) else None
 
+    def avatar_sha256(self) -> str | None:
+        probe = getattr(self._video_renderer, "avatar_sha256", None)
+        return probe() if callable(probe) else None
+
     def persona_video_ready(self) -> bool:
         """A diagnostic VideoStreamTrack can never certify Persona readiness.
 

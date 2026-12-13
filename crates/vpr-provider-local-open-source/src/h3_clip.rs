@@ -31,9 +31,15 @@ pub struct H3Clip {
     job_id: String,
     journal: PathBuf,
     output_directory: PathBuf,
+    portrait: Option<Portrait>,
     attempted: AtomicBool,
     stopped: AtomicBool,
 }
+
+#[path = "h3_portrait.rs"]
+mod portrait;
+use portrait::Portrait;
+pub use portrait::cleanup_portrait;
 
 impl H3Clip {
     /// Configure an isolated local worker and a reviewed, fixed H3 API workflow.
@@ -97,6 +103,7 @@ impl H3Clip {
             job_id,
             journal,
             output_directory,
+            portrait: None,
             attempted: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         })
@@ -160,6 +167,16 @@ impl H3Clip {
             return Err(unavailable());
         }
         let mut graph = self.graph.clone();
+        // Stage only after the canonical financial and cancellation checks.
+        let _input = self
+            .portrait
+            .as_ref()
+            .map(|p| p.stage(&mut graph, &self.job_id))
+            .transpose()?;
+        check(cancellation)?;
+        if Instant::now() >= deadline {
+            return Err(unavailable());
+        }
         let prefix = format!("vpr-h3-{}", self.job_id);
         graph[&self.prompt_node]["inputs"]["value"] = json!(prompt);
         graph[&self.output_node]["inputs"]["filename_prefix"] = json!(prefix);

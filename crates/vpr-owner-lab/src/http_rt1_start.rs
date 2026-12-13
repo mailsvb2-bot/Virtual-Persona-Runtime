@@ -25,6 +25,7 @@ fn selected_provider_bundle(
                 &scoped.worker_token,
                 &owner.persona_id,
                 owner.persona_version,
+                scoped.worker_avatar_sha256.as_deref(),
             )?
         } else {
             verified_worker::prepare(session_id)?
@@ -357,15 +358,12 @@ pub(super) fn validate_owner_publication(
     expected_version: u64,
 ) -> Result<(vpr_owner_lab::WorkspaceStatus, Option<OwnerProviderProfile>), HttpResponse> {
     let controller = Rt1OwnerController::new();
-    let owner = controller
-        .status(owner_token)
-        .map_err(|_| error_response(403, "RT1_OWNER_ACTION_DENIED"))?;
+    let (owner, scoped) = controller
+        .owner_provider_binding_for_owner(owner_token)
+        .map_err(|_| error_response(503, "RT1_OWNER_PROVIDER_BINDING_REQUIRED"))?;
     if owner.persona_version != expected_version {
         return Err(error_response(409, "RT1_STALE_PERSONA_VERSION"));
     }
-    let (_, scoped) = controller
-        .owner_provider_binding_for_owner(owner_token)
-        .map_err(|_| error_response(503, "RT1_OWNER_PROVIDER_BINDING_REQUIRED"))?;
     if scoped.is_none() {
         let primary = controller
             .current_persona_identity()
@@ -395,6 +393,7 @@ pub(super) fn publication_scoped_owner_ready(
         &scoped.worker_token,
         &owner.persona_id,
         owner.persona_version,
+        scoped.worker_avatar_sha256.as_deref(),
     )
     .map_err(|_| "RT1_OWNER_WORKER_NOT_READY")?;
     let providers = ProviderBundle::from_explicit_owner_profile_with_avatar(

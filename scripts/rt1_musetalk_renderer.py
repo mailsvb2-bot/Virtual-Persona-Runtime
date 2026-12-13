@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import asyncio
 from fractions import Fraction
 import logging
@@ -223,6 +224,7 @@ class MuseTalkRenderer:
         actual = prepared_avatar_digest(avatar)
         if not hmac.compare_digest(actual, pinned):
             raise RuntimeError("prepared Persona avatar digest mismatch")
+        self._avatar_sha256 = actual
         model_pin = os.environ.get("RT1_MUSETALK_MODELS_SHA256", "")
         if len(model_pin) != 64 or any(ch not in "0123456789abcdef" for ch in model_pin):
             raise RuntimeError("RT1_MUSETALK_MODELS_SHA256 pin required")
@@ -299,7 +301,13 @@ class MuseTalkRenderer:
         """Return the immutable, operator-approved Persona/asset binding."""
         return self._persona_id, self._persona_version
 
+    def avatar_sha256(self) -> str:
+        return self._avatar_sha256
+
     def ready(self) -> bool:
+        if getattr(self, "_candidate_revocation", None) is not None:
+            if self._candidate_revocation.exists():
+                return False
         if not self._healthy:
             return False
         try:
@@ -521,7 +529,8 @@ class _MuseTalkVideoTrack:
                 pts, time_base = await self.next_timestamp()
                 # STOP can arrive while pacing the next 25 fps frame.
                 # Never release an already-revoked image after that await.
-                if self.readyState != "live" or self._stop.is_set():
+                if (self.readyState != "live" or self._stop.is_set()
+                        or not renderer.ready()):
                     raise MediaStreamError
                 try:
                     self._current = self._frames.get_nowait()
@@ -548,6 +557,61 @@ class _MuseTalkVideoTrack:
         return Track()
 
 
+def candidate_from_environment(persona_id, persona_version):
+    """Resolve an independently pinned candidate under a process-lifetime lease."""
+    import fcntl
+    env = os.environ
+    job = env["RT1_MUSETALK_PREPARATION_JOB"]
+    if not re.fullmatch(r"[0-9a-f]{32}", job):
+        raise ValueError("invalid preparation job")
+    if env.get("VPR_PREPARATION_ENCRYPTED_VOLUME") != "true":
+        raise RuntimeError("encrypted preparation volume required")
+    base = Path(env["VPR_PREPARATION_DIRECTORY"]).resolve(strict=True)
+    folder = base / job
+    if (folder.is_symlink() or not folder.is_dir()
+            or base.stat().st_mode & 0o077 or folder.stat().st_mode & 0o077):
+        raise ValueError("private preparation directory required")
+    fd = os.open(folder / ".live.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    lease = os.fdopen(fd, "r+b")
+    try:
+        fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        marker = folder / "revoked"
+        if marker.exists():
+            raise RuntimeError("prepared resource revoked")
+        expected = {
+            "owner_id": env["VPR_PREPARATION_OWNER"],
+            "job_id": job, "persona_id": persona_id,
+            "persona_version": persona_version,
+            "reference_sha256": env["RT1_MUSETALK_REFERENCE_SHA256"],
+            "configuration_sha256": env["VPR_PREPARATION_CONFIGURATION_SHA256"],
+            "avatar_sha256": env["RT1_MUSETALK_AVATAR_SHA256"],
+            "state": "created",
+        }
+        receipt = json.loads((folder / "receipt.json").read_text())
+        if any(receipt.get(key) != value for key, value in expected.items()):
+            raise ValueError("prepared resource binding mismatch")
+        candidate = folder / "candidate"
+        if candidate.is_symlink():
+            raise ValueError("symlinked candidate")
+        report = json.loads((candidate / "candidate.json").read_text())
+        for key in ("persona_id", "persona_version", "reference_sha256", "avatar_sha256"):
+            if report.get(key) != expected[key]:
+                raise ValueError("candidate provenance mismatch")
+        for key, variable in (
+            ("source_revision", "RT1_MUSETALK_SOURCE_REVISION"),
+            ("models_sha256", "RT1_MUSETALK_MODELS_SHA256"),
+            ("environment_sha256", "RT1_MUSETALK_ENVIRONMENT_SHA256"),
+        ):
+            if report.get(key) != env[variable]:
+                raise ValueError("candidate configuration mismatch")
+        if prepared_avatar_digest(candidate) != expected["avatar_sha256"]:
+            raise ValueError("candidate digest mismatch")
+        return str(candidate), lease, marker
+    except BaseException:
+        lease.close()
+        raise
+
+
 def renderer_from_environment():
     """Explicit opt-in only. Failure is fatal; no diagnostic fallback."""
     choice = os.environ.get("RT1_VIDEO_RENDERER", "").strip()
@@ -556,11 +620,26 @@ def renderer_from_environment():
     if choice != "musetalk-v15":
         raise ValueError("unsupported RT1_VIDEO_RENDERER configuration")
     root = os.environ["RT1_MUSETALK_ROOT"]
-    avatar = os.environ["RT1_MUSETALK_AVATAR_DIR"]
     persona_id = os.environ["RT1_MUSETALK_PERSONA_ID"]
     persona_version = int(os.environ["RT1_MUSETALK_PERSONA_VERSION"])
-    return MuseTalkRenderer(
-        root, avatar, persona_id=persona_id,
-        persona_version=persona_version,
-        gpu_id=int(os.environ.get("RT1_MUSETALK_GPU_ID", "0"))
-    )
+    lease = marker = None
+    if os.environ.get("RT1_MUSETALK_PREPARATION_JOB"):
+        if os.environ.get("RT1_MUSETALK_AVATAR_DIR"):
+            raise ValueError("ambiguous prepared avatar source")
+        avatar, lease, marker = candidate_from_environment(persona_id, persona_version)
+    else:
+        avatar = os.environ["RT1_MUSETALK_AVATAR_DIR"]
+    try:
+        renderer = MuseTalkRenderer(
+            root, avatar, persona_id=persona_id,
+            persona_version=persona_version,
+            gpu_id=int(os.environ.get("RT1_MUSETALK_GPU_ID", "0"))
+        )
+        if lease is not None:
+            renderer._candidate_lease = lease
+            renderer._candidate_revocation = marker
+        return renderer
+    except BaseException:
+        if lease is not None:
+            lease.close()
+        raise

@@ -1,3 +1,6 @@
+mod preparation;
+pub use preparation::ElevenLabsPreparation;
+
 use std::time::Duration;
 
 use reqwest::Response;

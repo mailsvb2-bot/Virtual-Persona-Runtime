@@ -134,3 +134,204 @@ pub(super) fn owner_revoke(request: &mut tiny_http::Request, unpublish: bool) ->
         }),
     ))
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerReference {
+    owner_token: String,
+    expected_persona_version: u64,
+    kind: vpr_owner_lab::ReferenceKind,
+}
+
+pub(super) fn reference_status(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerToken = parse_json(request)?;
+    let references = vpr_owner_lab::Rt1WorkspaceService::new()
+        .reference_status(&body.owner_token)
+        .map_err(|_| error_response(403, "RT1_REFERENCE_DENIED"))?;
+    Ok(json_response(200, &references))
+}
+
+pub(super) fn reference_erase(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerReference = parse_json(request)?;
+    vpr_owner_lab::Rt1WorkspaceService::new()
+        .erase_reference(&body.owner_token, body.expected_persona_version, body.kind)
+        .map_err(|_| error_response(403, "RT1_REFERENCE_DENIED"))?;
+    Ok(json_response(200, &serde_json::json!({"ok": true})))
+}
+
+pub(super) fn reference_retain(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let header = |name| {
+        crate::header_value(request, name)
+            .map(str::to_owned)
+            .ok_or_else(|| error_response(400, "INVALID_INPUT"))
+    };
+    let token = header("X-VPR-Owner-Token")?;
+    let version = header("X-VPR-Persona-Version")?
+        .parse::<u64>()
+        .map_err(|_| error_response(400, "INVALID_INPUT"))?;
+    let kind = match header("X-VPR-Reference-Kind")?.as_str() {
+        "voice" => vpr_owner_lab::ReferenceKind::Voice,
+        "appearance" => vpr_owner_lab::ReferenceKind::Appearance,
+        _ => return Err(error_response(400, "INVALID_INPUT")),
+    };
+    let media = header("X-VPR-Reference-Media-Type")?;
+    if header("X-VPR-Reference-Consent")? != "retain-confirmed" {
+        return Err(error_response(403, "CONSENT_REQUIRED"));
+    }
+    let service = vpr_owner_lab::Rt1WorkspaceService::new();
+    service
+        .reference_status(&token)
+        .map_err(|_| error_response(403, "RT1_REFERENCE_DENIED"))?;
+    let payload = crate::http_json::read_body(request, 2 * 1024 * 1024)?;
+    let result = service
+        .retain_reference(&token, version, kind, media, payload)
+        .map_err(|_| error_response(403, "RT1_REFERENCE_DENIED"))?;
+    Ok(json_response(201, &result))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelPreparation {
+    owner_token: String,
+    expected_persona_version: u64,
+    kind: vpr_owner_lab::ReferenceKind,
+    job_id: String,
+}
+
+pub(super) fn preparation_queue(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerReference = parse_json(request)?;
+    let status = Rt1OwnerController::new()
+        .queue_preparation(&body.owner_token, body.expected_persona_version, body.kind)
+        .map_err(|_| error_response(403, "RT1_PREPARATION_DENIED"))?;
+    Ok(json_response(201, &status))
+}
+
+pub(super) fn preparation_cancel(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: CancelPreparation = parse_json(request)?;
+    Rt1OwnerController::new()
+        .cancel_preparation(
+            &body.owner_token,
+            body.expected_persona_version,
+            body.kind,
+            &body.job_id,
+        )
+        .map_err(|_| error_response(403, "RT1_PREPARATION_DENIED"))?;
+    Ok(json_response(200, &serde_json::json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerPreparationQuote {
+    owner_token: String,
+    expected_persona_version: u64,
+    job_id: String,
+    reference_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerPreparationStart {
+    owner_token: String,
+    expected_persona_version: u64,
+    job_id: String,
+    reference_sha256: String,
+    accepted_provider: String,
+    accepted_model: String,
+    accepted_configuration_sha256: [u8; 32],
+    accepted_maximum_charge: u64,
+    accepted_currency: vpr_policy::tariffs::Currency,
+    accepted_contract_evidence_ref: String,
+    biometric_egress_confirmed: bool,
+}
+
+type OwnerPreparationTerms = (
+    vpr_integration::PreparationBinding,
+    vpr_integration::ProviderDescriptor,
+    vpr_owner_lab::VerifiedProviderQuote,
+    String,
+);
+
+fn preparation_terms(
+    request: &OwnerPreparationQuote,
+) -> Result<OwnerPreparationTerms, super::HttpResponse> {
+    let deny = || error_response(403, "RT1_PREPARATION_DENIED");
+    let service = vpr_owner_lab::Rt1WorkspaceService::new();
+    let status = service
+        .owner_status(&request.owner_token)
+        .map_err(|_| deny())?;
+    let (binding, provider) = service
+        .scoped_preparation_binding(
+            &request.owner_token,
+            request.expected_persona_version,
+            &request.job_id,
+            &request.reference_sha256,
+        )
+        .map_err(|_| deny())?;
+    let owner = vpr_owner_lab::VisitorOwnerBinding {
+        owner_id: status.owner_id,
+        persona_id: status.persona_id,
+        persona_version: status.persona_version,
+        is_primary: false,
+    };
+    let pricing =
+        super::start::pricing::ServerPricing::load(&owner, &request.job_id).map_err(|_| deny())?;
+    let (quote, evidence) = pricing
+        .preparation_quote(&provider, binding.is_voice())
+        .map_err(|_| deny())?;
+    Ok((binding, provider, quote, evidence))
+}
+
+pub(super) fn preparation_quote(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerPreparationQuote = parse_json(request)?;
+    let (binding, provider, quote, evidence) = preparation_terms(&body)?;
+    Ok(json_response(
+        200,
+        &serde_json::json!({
+            "provider": provider.provider,
+            "model": provider.model,
+            "configuration_sha256": binding.configuration_sha256,
+            "maximum_charge": quote.maximum_charge,
+            "currency": quote.currency,
+            "contract_evidence_ref": evidence,
+            "job_id": body.job_id,
+            "reference_sha256": body.reference_sha256,
+        }),
+    ))
+}
+
+pub(super) fn preparation_start(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerPreparationStart = parse_json(request)?;
+    if !body.biometric_egress_confirmed {
+        return Err(error_response(403, "CONSENT_REQUIRED"));
+    }
+    let identity = OwnerPreparationQuote {
+        owner_token: body.owner_token,
+        expected_persona_version: body.expected_persona_version,
+        job_id: body.job_id,
+        reference_sha256: body.reference_sha256,
+    };
+    let (binding, provider, quote, evidence) = preparation_terms(&identity)?;
+    if body.accepted_provider != provider.provider
+        || body.accepted_model != provider.model
+        || body.accepted_configuration_sha256 != binding.configuration_sha256
+        || body.accepted_maximum_charge != quote.maximum_charge
+        || body.accepted_currency != quote.currency
+        || body.accepted_contract_evidence_ref != evidence
+    {
+        return Err(error_response(409, "RT1_PREPARATION_QUOTE_CHANGED"));
+    }
+    let admission = vpr_owner_lab::PreparationAdmission {
+        binding,
+        provider,
+        consent: vpr_policy::ConsentState::Granted,
+        provider_policy_allows: true,
+        local_only_required: false,
+        maximum_charge: quote.maximum_charge,
+        currency: quote.currency,
+        contract_evidence_ref: evidence,
+    };
+    vpr_owner_lab::Rt1WorkspaceService::new()
+        .execute_scoped_preparation(&identity.owner_token, &admission)
+        .map_err(|_| error_response(409, "RT1_PREPARATION_START_UNCONFIRMED"))?;
+    Ok(json_response(202, &serde_json::json!({"ok": true})))
+}

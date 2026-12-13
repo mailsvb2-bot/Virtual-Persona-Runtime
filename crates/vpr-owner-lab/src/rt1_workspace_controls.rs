@@ -30,14 +30,14 @@ impl Rt1WorkspaceService {
 
     /// Authorize an owner-only private preview with the existing owner credential.
     /// # Errors
-    /// Denies mismatched primary Persona, invalid credentials or unavailable storage.
+    /// Denies mismatched Persona, invalid credentials or unavailable storage.
     pub fn private_provider_accounting(
         self: &std::sync::Arc<Self>,
         owner_token: String,
         identity: (&str, u64),
         pricing: std::sync::Arc<dyn VerifiedProviderPricing>,
     ) -> Result<std::sync::Arc<dyn vpr_runtime::ProviderAccounting>, String> {
-        let binding = self.private_owner_binding(&owner_token)?;
+        let binding = self.private_accounting_binding(&owner_token)?;
         if binding.persona_id != identity.0 || binding.persona_version != identity.1 {
             return Err("private owner identity mismatch".into());
         }
@@ -243,6 +243,7 @@ impl Rt1WorkspaceService {
                 grant.revoked = true;
             }
         }
+        workspace.preparation.revoke_reference(representation_id)?;
         if matches!(
             workspace.status(),
             Some(vpr_policy::publication_lifecycle::PublicationStatus::Published)
@@ -321,10 +322,34 @@ impl Rt1WorkspaceService {
                 .ok_or("provider owner not found")?
                 .workspace
         };
-        workspace
+        let budget = workspace
             .session_budget
             .as_mut()
-            .ok_or("RT1_BUDGET_REQUIRED")?
+            .ok_or("RT1_BUDGET_REQUIRED")?;
+        if budget
+            .reservation_context(operation)
+            .is_some_and(|context| {
+                matches!(
+                    context.operation_kind.as_str(),
+                    "voice_preparation" | "appearance_preparation"
+                )
+            })
+            && workspace.preparation.find(operation).is_none_or(|attempt| {
+                attempt.dispatch_unresolved
+                    && !budget
+                        .reservation_context(operation)
+                        .is_some_and(|context| {
+                            ((context.provider == "musetalk-v15" && attempt.musetalk_candidate())
+                                || (context.provider == "elevenlabs"
+                                    && attempt.external_voice_candidate()))
+                                && context.representation.as_deref()
+                                    == Some(attempt.reference.sha256.as_str())
+                        })
+            })
+        {
+            return Err("RT1_PREPARATION_SETTLEMENT_UNRESOLVED".into());
+        }
+        budget
             .settle_with_receipt(operation, amount, receipt)
             .map_err(|error| {
                 use vpr_policy::session_budget::BudgetDenial;
@@ -431,7 +456,7 @@ fn require_representation_rights_for_use(
     Ok(())
 }
 
-fn bind_verified_provider_context(
+pub(super) fn bind_verified_provider_context(
     workspace: &mut crate::rt1_workspace::OwnerWorkspaceRecord,
     persona_id: &str,
     version: u64,

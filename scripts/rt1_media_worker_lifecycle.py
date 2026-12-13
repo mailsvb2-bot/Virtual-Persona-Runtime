@@ -156,6 +156,16 @@ class MediaLifecycle:
             raise RuntimeError("invalid worker Persona binding")
         return result
 
+    def avatar_sha256(self) -> str | None:
+        probe = getattr(self._backend, "avatar_sha256", None)
+        digest = probe() if callable(probe) else None
+        if digest is not None and (
+            not isinstance(digest, str) or len(digest) != 64
+            or any(ch not in "0123456789abcdef" for ch in digest)
+        ):
+            raise RuntimeError("invalid worker avatar digest")
+        return digest
+
     def publication_readiness(self) -> dict[str, bool | str | int]:
         """Read-only admission snapshot; never CREATE, CANCEL or claim STOP.
 
@@ -170,6 +180,9 @@ class MediaLifecycle:
             {"persona_id": identity[0], "persona_version": identity[1]}
             if identity is not None else {}
         )
+        digest = self.avatar_sha256()
+        if digest is not None:
+            metadata["avatar_sha256"] = digest
         if self._closing.is_set():
             return {"ready": False, "persona_video_ready": persona_video_ready, **metadata}
         with self._lock:

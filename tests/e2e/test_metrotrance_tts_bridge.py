@@ -128,6 +128,12 @@ class SpeechBridgeContract(unittest.TestCase):
             200,
         )
 
+    def test_clone_voice_identity_is_not_silently_substituted(self):
+        for voice in ("foreign-voice", "vpr-0123456789abcdef0123456789abcdef", "", None):
+            self.assertEqual(self.post(payload={"input": "Привет", "voice": voice})[0], 400)
+        self.assertEqual(self.phrases, [])
+        self.assertEqual(self.post(payload={"input": "Привет", "voice": "local"})[0], 200)
+
     def test_reverse_model_selection_requires_new_provider_configuration(self):
         self.server.shutdown()
         self.server.server_close()
@@ -268,6 +274,77 @@ class SpeechBridgeContract(unittest.TestCase):
 
         handler.send_response.assert_called_once_with(200)
         self.assertTrue(handler.close_connection)
+
+    def test_pinned_clone_routes_reject_wrong_reference_before_synthesis(self):
+        import hashlib
+        digest = hashlib.sha256(WAV).hexdigest()
+        for provider in ("metrotrance-qwen", "metrotrance-chatterbox"):
+            self.server.shutdown()
+            self.server.server_close()
+            self.worker.join(timeout=2)
+            self.server = ThreadingHTTPServer(
+                ("127.0.0.1", 0), module.make_handler(
+                    TOKEN, self._voice, provider, reference_sha256=digest
+                ),
+            )
+            self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+            self.worker.start()
+            self.phrases.clear()
+            for voice in (None, "local", "a" * 64):
+                self.assertEqual(self.post(payload={
+                    "input": "Привет", "model": provider, "voice": voice
+                })[0], 400)
+            self.assertEqual(self.phrases, [])
+            self.assertEqual(self.post(payload={
+                "input": "Привет", "model": provider, "voice": digest
+            })[0], 200)
+            self.assertEqual(self.phrases, ["Привет"])
+
+    def test_pinned_reference_rejects_replaced_or_invalid_audio(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "reference.wav"
+            path.write_bytes(WAV)
+            digest = hashlib.sha256(WAV).hexdigest()
+            self.assertEqual(module.read_bound_reference(path, digest), WAV)
+            path.write_bytes(fixture_wav(frames=320))
+            with self.assertRaises(ValueError):
+                module.read_bound_reference(path, digest)
+            path.write_bytes(b"not audio")
+            with self.assertRaises(ValueError):
+                module.read_bound_reference(path, hashlib.sha256(b"not audio").hexdigest())
+
+    def test_authenticated_clone_reference_probe_checks_current_bytes(self):
+        import hashlib
+        digest = hashlib.sha256(WAV).hexdigest()
+        current = [WAV]
+        self.server.shutdown()
+        self.server.server_close()
+        self.worker.join(timeout=2)
+        self.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), module.make_handler(
+                TOKEN, self._voice, "metrotrance-chatterbox",
+                reference_sha256=digest, reference_probe=lambda: current[0],
+            ),
+        )
+        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker.start()
+
+        def probe(token):
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+            try:
+                connection.request("GET", "/v1/audio/reference", headers={"Authorization": "Bearer " + token})
+                response = connection.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                connection.close()
+
+        self.assertEqual(probe("wrong")[0], 401)
+        self.assertEqual(probe(TOKEN), (200, {"provider": "metrotrance-chatterbox", "reference_sha256": digest}))
+        current[0] = fixture_wav(frames=320)
+        self.assertEqual(probe(TOKEN)[0], 409)
+        self.assertEqual(self.phrases, [])
 
     def test_short_token_cannot_start_listener(self):
         with self.assertRaises(ValueError):

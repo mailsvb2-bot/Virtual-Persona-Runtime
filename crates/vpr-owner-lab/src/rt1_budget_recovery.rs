@@ -297,6 +297,7 @@ impl Rt1WorkspaceService {
         struct RecoveryBinding {
             job_journal_path: PathBuf,
             output_directory: PathBuf,
+            input_directory: Option<PathBuf>,
         }
 
         let raw = match std::env::var("VPR_H3_OWNER_PREVIEW") {
@@ -349,6 +350,10 @@ impl Rt1WorkspaceService {
         if !ready {
             self.record_recovered_worker_stop(&owner, &operation, &job)?;
         }
+        if let Some(input) = binding.input_directory {
+            vpr_provider_local_open_source::h3_clip::cleanup_portrait(&input, &job)
+                .map_err(|_| "H3 portrait cleanup failed")?;
+        }
         cleanup_recovered_h3_job(&binding.job_journal_path, &binding.output_directory, &job)
             .map_err(|_| "H3 recovery cleanup failed".into())
     }
@@ -377,6 +382,21 @@ impl Rt1WorkspaceService {
         self.reconcile_budget_inner(verify, true)
     }
 
+    fn reconcile_settled_preparation_cleanup(
+        &self,
+        cleanup: Vec<(String, String)>,
+        report: &mut BudgetRecoveryReport,
+    ) {
+        for (owner, operation) in cleanup {
+            if !self
+                .recover_scoped_preparation(&owner, &operation)
+                .unwrap_or(false)
+            {
+                report.unresolved += 1;
+            }
+        }
+    }
+
     fn reconcile_budget_inner(
         &self,
         verify: impl Fn(&str, &str, u64, &ReservationContext) -> Option<(u64, String)>,
@@ -386,12 +406,13 @@ impl Rt1WorkspaceService {
         if after_restart {
             self.recover_h3_journal_before_listener()?;
         }
-        let (pending, unbound) = {
+        let (pending, cleanup, unbound) = {
             let _transaction = persona_transaction::begin_workspace(self.transaction)?;
             let Some(record) = load_current_record()? else {
                 return Ok(BudgetRecoveryReport::default());
             };
             let mut pending = Vec::new();
+            let mut cleanup = Vec::new();
             let mut unbound = 0_usize;
             for workspace in record.workspace.iter().chain(
                 record
@@ -400,6 +421,16 @@ impl Rt1WorkspaceService {
                     .map(|entry| &entry.workspace),
             ) {
                 if let Some(budget) = &workspace.session_budget {
+                    for attempt in workspace.preparation.statuses() {
+                        if attempt.dispatch_unresolved
+                            && attempt.state == "cancelled"
+                            && budget
+                                .confirmed_charge(&attempt.job_id)
+                                .is_ok_and(|charge| charge.is_some())
+                        {
+                            cleanup.push((workspace.owner_id.clone(), attempt.job_id));
+                        }
+                    }
                     unbound = unbound.saturating_add(budget.unbound_pending_count());
                     pending.extend(budget.pending_contexts().map(|(id, maximum, context)| {
                         (
@@ -417,14 +448,23 @@ impl Rt1WorkspaceService {
                     }));
                 }
             }
-            (pending, unbound)
+            (pending, cleanup, unbound)
         };
         let mut report = BudgetRecoveryReport {
             settled: 0,
             unresolved: unbound,
         };
+        self.reconcile_settled_preparation_cleanup(cleanup, &mut report);
         for (ready, session_id, owner, operation, maximum, context) in pending {
-            let ready = if !ready
+            let ready = if matches!(
+                context.operation_kind.as_str(),
+                "voice_preparation" | "appearance_preparation"
+            ) {
+                ready
+                    && self
+                        .recover_scoped_preparation(&owner, &operation)
+                        .unwrap_or(false)
+            } else if !ready
                 && context.operation_kind == "avatar"
                 && context.provider == "rt1-operation-worker"
             {

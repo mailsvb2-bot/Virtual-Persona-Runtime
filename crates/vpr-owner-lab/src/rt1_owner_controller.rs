@@ -115,7 +115,8 @@ impl Rt1OwnerController {
         String,
     > {
         let owner = self.workspace.owner_binding_for_visitor(visitor_token)?;
-        let scoped = crate::rt1_owner_provider_profile::profile_for_owner(&owner.owner_id)?;
+        let scoped =
+            self.executor_profile(&owner.owner_id, &owner.persona_id, owner.persona_version)?;
         Ok((owner, scoped))
     }
 
@@ -128,8 +129,62 @@ impl Rt1OwnerController {
         owner_token: &str,
     ) -> Result<(WorkspaceStatus, Option<crate::OwnerProviderProfile>), String> {
         let owner = self.workspace.owner_status(owner_token)?;
-        let scoped = crate::rt1_owner_provider_profile::profile_for_owner(&owner.owner_id)?;
+        let scoped =
+            self.executor_profile(&owner.owner_id, &owner.persona_id, owner.persona_version)?;
+        if let Some(reference) = owner
+            .references
+            .iter()
+            .find(|reference| reference.kind == crate::ReferenceKind::Appearance)
+        {
+            let profile = scoped.as_ref().ok_or("RT1_PERSONALIZED_PROFILE_REQUIRED")?;
+            if profile.worker_reference_sha256.as_deref() != Some(reference.sha256.as_str())
+                || profile.worker_avatar_sha256.is_none()
+            {
+                return Err("RT1_PERSONALIZED_AVATAR_BINDING_REQUIRED".into());
+            }
+            if let Some(preparation) = &profile.musetalk_preparation {
+                let candidate = self.workspace.prepared_avatar_for_executor(
+                    &owner.owner_id,
+                    &owner.persona_id,
+                    owner.persona_version,
+                )?;
+                let configuration = crate::providers::musetalk_preparation::configuration(
+                    &owner.owner_id,
+                    preparation,
+                    &reference.sha256,
+                )?;
+                if candidate.configuration_sha256 != Some(configuration)
+                    || candidate.resource_id != profile.worker_avatar_sha256
+                {
+                    return Err("RT1_PERSONALIZED_AVATAR_CANDIDATE_MISMATCH".into());
+                }
+            }
+        }
         Ok((owner, scoped))
+    }
+
+    fn executor_profile(
+        &self,
+        owner_id: &str,
+        persona: &str,
+        version: u64,
+    ) -> Result<Option<crate::OwnerProviderProfile>, String> {
+        let mut scoped = crate::rt1_owner_provider_profile::profile_for_owner(owner_id)?;
+        if let Some(status) = self
+            .workspace
+            .prepared_voice_for_executor(owner_id, persona, version)?
+        {
+            let profile = scoped.as_mut().ok_or("RT1_PERSONALIZED_PROFILE_REQUIRED")?;
+            let credential = profile
+                .profile
+                .tts
+                .as_ref()
+                .ok_or("OWNER_TTS_NOT_CONFIGURED")?;
+            profile.profile.tts = Some(crate::providers::bind_prepared_voice(
+                owner_id, credential, &status,
+            )?);
+        }
+        Ok(scoped)
     }
 
     /// Start a private, bounded owner interview. The bearer is random and
@@ -208,6 +263,31 @@ impl Rt1OwnerController {
     /// Denies invalid owner credentials or missing workspace.
     pub fn status(&self, owner_token: &str) -> Result<WorkspaceStatus, String> {
         self.workspace.owner_status(owner_token)
+    }
+
+    /// Queue a private preparation attempt through the canonical owner workspace.
+    /// # Errors
+    /// Denies stale versions, missing references or invalid owner credentials.
+    pub fn queue_preparation(
+        &self,
+        token: &str,
+        version: u64,
+        kind: crate::ReferenceKind,
+    ) -> Result<crate::PreparationStatus, String> {
+        self.workspace.queue_preparation(token, version, kind)
+    }
+
+    /// Cancel the exact attempt without claiming remote STOP or refund.
+    /// # Errors
+    /// Denies stale attempts or invalid owner credentials.
+    pub fn cancel_preparation(
+        &self,
+        token: &str,
+        version: u64,
+        kind: crate::ReferenceKind,
+        id: &str,
+    ) -> Result<(), String> {
+        self.workspace.cancel_preparation(token, version, kind, id)
     }
 
     /// Read only the authenticated additional owner's reviewed claims.
