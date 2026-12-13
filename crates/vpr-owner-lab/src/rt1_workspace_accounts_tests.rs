@@ -155,8 +155,7 @@ fn additional_owner_correction_cannot_skip_or_overwrite_a_revision() {
 #[test]
 fn private_accounting_identity_resolves_only_the_authenticated_owner() {
     let (mut record, a, b, c) = three_owners();
-    let (primary, primary_snapshot, is_primary) =
-        private_authority_in_record(&record, &a).unwrap();
+    let (primary, primary_snapshot, is_primary) = private_authority_in_record(&record, &a).unwrap();
     assert!(is_primary);
     assert_eq!(primary_snapshot.persona_id, "legacy-primary");
     let (second, snapshot, is_primary) = private_authority_in_record(&record, &b).unwrap();

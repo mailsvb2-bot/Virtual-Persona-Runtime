@@ -213,8 +213,7 @@ impl Rt1WorkspaceService {
         crate::persona_store_lease::require_live_runtime_owner()?;
         let _tx = persona_transaction::begin_workspace(self.transaction)?;
         let record = super::required_persona()?;
-        let (workspace, snapshot, is_primary) =
-            private_authority_in_record(&record, owner_token)?;
+        let (workspace, snapshot, is_primary) = private_authority_in_record(&record, owner_token)?;
         Ok(super::VisitorOwnerBinding {
             owner_id: workspace.owner_id.clone(),
             persona_id: snapshot.persona_id.clone(),
