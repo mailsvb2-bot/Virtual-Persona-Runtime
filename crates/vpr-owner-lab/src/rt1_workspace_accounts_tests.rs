@@ -142,3 +142,12 @@ fn swapped_owner_map_key_is_rejected_before_disk_commit() {
         .insert(format!("untrusted-{key}"), data);
     assert!(record.validate().is_err());
 }
+
+#[test]
+fn additional_owner_correction_cannot_skip_or_overwrite_a_revision() {
+    let (mut record, _, b, _) = three_owners();
+    assert!(correction_in_record(&mut record, &b, reviewed("persona-b", 5)).is_err());
+    correction_in_record(&mut record, &b, reviewed("persona-b", 4)).unwrap();
+    assert!(correction_in_record(&mut record, &b, reviewed("persona-b", 4)).is_err());
+    assert_eq!(status_for(&record, &b).unwrap().persona_version, 4);
+}

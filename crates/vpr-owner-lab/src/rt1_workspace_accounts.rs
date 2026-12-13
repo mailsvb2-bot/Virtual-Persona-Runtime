@@ -129,7 +129,7 @@ fn correction_in_record(
         .find(|(_, owned)| owned.workspace.authenticate_owner(owner_token))
         .ok_or("owner authorization denied")?;
     if owned.snapshot.persona_id != next.persona_id
-        || next.persona_version <= owned.snapshot.persona_version
+        || owned.snapshot.persona_version.checked_add(1) != Some(next.persona_version)
     {
         return Err("cross-owner or nonmonotonic Persona correction denied".into());
     }

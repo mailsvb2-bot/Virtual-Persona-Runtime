@@ -80,6 +80,34 @@ pub(super) fn protected_reference_store() -> bool {
     }
 }
 
+fn executor_workspace<'a>(
+    record: &'a crate::persona_persistence::PersistedPersonaV2,
+    owner_id: &str,
+    persona: &str,
+    version: u64,
+) -> Result<&'a super::OwnerWorkspaceRecord, String> {
+    let (workspace, snapshot) = if let Some(primary) = record
+        .workspace
+        .as_ref()
+        .filter(|workspace| workspace.owner_id == owner_id)
+    {
+        (primary, &record.snapshot)
+    } else {
+        let entry = record
+            .additional_owner_personas
+            .get(owner_id)
+            .ok_or("preparation owner missing")?;
+        (&entry.workspace, &entry.snapshot)
+    };
+    if workspace.owner_id != owner_id
+        || snapshot.persona_id != persona
+        || snapshot.persona_version != version
+    {
+        return Err("stale preparation owner identity".into());
+    }
+    Ok(workspace)
+}
+
 impl Rt1WorkspaceService {
     /// Resolve a current owner voice from the canonical record for adapter construction.
     /// The caller still owns all session, publication, rights and accounting gates.
@@ -91,17 +119,7 @@ impl Rt1WorkspaceService {
     ) -> Result<Option<crate::PreparationStatus>, String> {
         let _transaction = persona_transaction::begin_workspace(self.transaction)?;
         let record = required_persona()?;
-        let workspace = record
-            .workspace
-            .iter()
-            .chain(
-                record
-                    .additional_owner_personas
-                    .values()
-                    .map(|entry| &entry.workspace),
-            )
-            .find(|workspace| workspace.owner_id == owner_id);
-        let workspace = workspace.ok_or("preparation owner missing")?;
+        let workspace = executor_workspace(&record, owner_id, persona, version)?;
         let Some(reference) = workspace.references.summary(ReferenceKind::Voice) else {
             return Ok(None);
         };
@@ -146,17 +164,7 @@ impl Rt1WorkspaceService {
     ) -> Result<crate::PreparationStatus, String> {
         let _transaction = persona_transaction::begin_workspace(self.transaction)?;
         let record = required_persona()?;
-        let workspace = record
-            .workspace
-            .iter()
-            .chain(
-                record
-                    .additional_owner_personas
-                    .values()
-                    .map(|entry| &entry.workspace),
-            )
-            .find(|workspace| workspace.owner_id == owner_id)
-            .ok_or("preparation owner missing")?;
+        let workspace = executor_workspace(&record, owner_id, persona, version)?;
         workspace.require_private_preparation()?;
         let reference = workspace
             .references
