@@ -2,7 +2,7 @@
 use super::{Rt1WorkspaceService, required_persona};
 use crate::persona_persistence::commit_current_record;
 use crate::persona_transaction;
-use crate::providers::scoped_preparation_provider;
+use crate::providers::recovery_preparation_provider;
 use vpr_integration::{PreparationObservation, PreparationOperation};
 
 impl Rt1WorkspaceService {
@@ -40,8 +40,7 @@ impl Rt1WorkspaceService {
         if !status.dispatch_unresolved {
             return Ok(true);
         }
-        let provider =
-            scoped_preparation_provider(owner, status.reference.kind, &status.reference.sha256)?;
+        let provider = recovery_preparation_provider(owner, &status)?;
         if status.configuration_sha256 != Some(provider.configuration) {
             return Ok(false);
         }

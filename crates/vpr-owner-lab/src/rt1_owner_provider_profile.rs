@@ -27,6 +27,15 @@ pub struct OwnerProviderProfile {
     pub worker_reference_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub musetalk_preparation: Option<MuseTalkPreparationProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) retired_preparation: Vec<RetiredPreparationProfile>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RetiredPreparationProfile {
+    pub(crate) tts: Option<crate::StoredTtsCredential>,
+    pub(crate) musetalk: Option<MuseTalkPreparationProfile>,
 }
 
 /// Operator-configured endpoint of an owner-isolated preparation worker.
@@ -86,6 +95,7 @@ impl OwnerProviderProfile {
             worker_avatar_sha256: None,
             worker_reference_sha256: None,
             musetalk_preparation: None,
+            retired_preparation: Vec::new(),
         };
         configured.validate(owner_id)?;
         Ok(configured)
@@ -123,6 +133,20 @@ impl OwnerProviderProfile {
         }
         if let Some(preparation) = &self.musetalk_preparation {
             preparation.validate()?;
+        }
+        if self.retired_preparation.len() > 8 {
+            return Err("RT1_RETIRED_PREPARATION_LIMIT".into());
+        }
+        for retired in &self.retired_preparation {
+            if retired.tts.is_some() == retired.musetalk.is_some() {
+                return Err("RT1_RETIRED_PREPARATION_INVALID".into());
+            }
+            if let Some(tts) = &retired.tts {
+                tts.validate()?;
+            }
+            if let Some(musetalk) = &retired.musetalk {
+                musetalk.validate()?;
+            }
         }
         self.profile
             .validate()

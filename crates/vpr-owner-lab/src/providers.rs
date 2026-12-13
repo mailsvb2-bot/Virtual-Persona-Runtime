@@ -16,7 +16,8 @@ use avatar_selection::select_environment_avatar_provider_with;
 use fingerprint::{bind_tts_descriptor, descriptor};
 use owner_explicit::{ProviderSource, provider_value};
 pub(crate) use tts_factory::{
-    ScopedPreparationProvider, bind_prepared_voice, scoped_preparation_provider,
+    ScopedPreparationProvider, bind_prepared_voice, recovery_preparation_provider,
+    scoped_preparation_provider,
 };
 use tts_factory::{build_tts, build_tts_fallback, ensure_avatar_pcm_compatible};
 

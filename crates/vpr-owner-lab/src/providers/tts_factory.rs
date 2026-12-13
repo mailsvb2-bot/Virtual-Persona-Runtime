@@ -218,6 +218,80 @@ pub(crate) struct ScopedPreparationProvider {
     pub(crate) port: Box<dyn vpr_integration::PreparationPort>,
 }
 
+fn scoped_voice_preparation(
+    owner: &str,
+    credential: &StoredTtsCredential,
+    digest: &str,
+) -> Result<ScopedPreparationProvider, String> {
+    credential.validate()?;
+    match credential.provider.as_str() {
+        "elevenlabs" => {
+            if !official_elevenlabs_speech_endpoint(&credential.endpoint) {
+                return Err(
+                    "preparation and speech must use the same official ElevenLabs API".into(),
+                );
+            }
+            let configuration = elevenlabs_configuration(owner, credential);
+            let port = vpr_provider_elevenlabs_tts::ElevenLabsPreparation::new(
+                credential.api_key.clone(),
+                configuration,
+            )
+            .map_err(|_| "preparation adapter unavailable")?;
+            Ok(ScopedPreparationProvider {
+                descriptor: vpr_integration::ProviderDescriptor {
+                    provider: "elevenlabs".into(),
+                    model: "instant-voice-cloning".into(),
+                    representation: Some(digest.to_owned()),
+                },
+                configuration,
+                port: Box::new(port),
+            })
+        }
+        "metrotrance-qwen" | "metrotrance-chatterbox" => {
+            super::local_voice_preparation::scoped(owner, credential, digest)
+        }
+        _ => Err("configured provider has no preparation adapter".into()),
+    }
+}
+
+// Recovery-only selection. Never substitute a different configuration for a
+// previously dispatched operation; retired credentials cannot admit CREATE.
+pub(crate) fn recovery_preparation_provider(
+    owner: &str,
+    status: &crate::PreparationStatus,
+) -> Result<ScopedPreparationProvider, String> {
+    let expected = status
+        .configuration_sha256
+        .ok_or("preparation configuration missing")?;
+    let digest = &status.reference.sha256;
+    let kind = status.reference.kind;
+    if let Ok(provider) = scoped_preparation_provider(owner, kind, digest)
+        && provider.configuration == expected
+    {
+        return Ok(provider);
+    }
+    let profile = crate::rt1_owner_provider_profile::profile_for_owner(owner)?
+        .ok_or("preparation recovery credentials unavailable")?;
+    for retired in &profile.retired_preparation {
+        let candidate = match kind {
+            crate::ReferenceKind::Voice => retired
+                .tts
+                .as_ref()
+                .map(|tts| scoped_voice_preparation(owner, tts, digest)),
+            crate::ReferenceKind::Appearance => retired
+                .musetalk
+                .as_ref()
+                .map(|item| super::musetalk_preparation::scoped(owner, item, digest)),
+        };
+        if let Some(Ok(provider)) = candidate
+            && provider.configuration == expected
+        {
+            return Ok(provider);
+        }
+    }
+    Err("original preparation configuration unavailable".into())
+}
+
 pub(crate) fn scoped_preparation_provider(
     owner: &str,
     kind: crate::ReferenceKind,
@@ -233,36 +307,7 @@ pub(crate) fn scoped_preparation_provider(
                 .profile
                 .tts
                 .ok_or("preparation TTS credentials unavailable")?;
-            credential.validate()?;
-            match credential.provider.as_str() {
-                "elevenlabs" => {
-                    if !official_elevenlabs_speech_endpoint(&credential.endpoint) {
-                        return Err(
-                            "preparation and speech must use the same official ElevenLabs API"
-                                .into(),
-                        );
-                    }
-                    let configuration = elevenlabs_configuration(owner, &credential);
-                    let port = vpr_provider_elevenlabs_tts::ElevenLabsPreparation::new(
-                        credential.api_key,
-                        configuration,
-                    )
-                    .map_err(|_| "preparation adapter unavailable")?;
-                    Ok(ScopedPreparationProvider {
-                        descriptor: vpr_integration::ProviderDescriptor {
-                            provider: "elevenlabs".into(),
-                            model: "instant-voice-cloning".into(),
-                            representation: Some(digest.to_owned()),
-                        },
-                        configuration,
-                        port: Box::new(port),
-                    })
-                }
-                "metrotrance-qwen" | "metrotrance-chatterbox" => {
-                    super::local_voice_preparation::scoped(owner, &credential, digest)
-                }
-                _ => Err("configured provider has no preparation adapter".into()),
-            }
+            scoped_voice_preparation(owner, &credential, digest)
         }
         crate::ReferenceKind::Appearance => {
             if let Some(profile) = crate::rt1_owner_provider_profile::profile_for_owner(owner)?
