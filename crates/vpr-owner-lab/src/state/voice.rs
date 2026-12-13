@@ -94,6 +94,7 @@ fn produce(
     llm: &dyn LlmPort,
     request: &LlmRequest,
     sender: &SyncSender<LlmEvent>,
+    natural_boundaries: bool,
 ) {
     let started = Instant::now();
     let mut stream = match turn.open_llm_stream(llm, request) {
@@ -105,7 +106,7 @@ fn produce(
     };
     let mut reply = String::new();
     let mut first_meaningful = None;
-    let mut phrases = RealtimePhraseBuffer::default();
+    let mut phrases = RealtimePhraseBuffer::with_natural_boundaries(natural_boundaries);
     loop {
         let next = match stream.next_chunk() {
             Ok(chunk) => chunk,
@@ -454,7 +455,11 @@ impl OwnerLabEngine {
         // starting multiple concurrent avatar speaks.
         std::thread::scope(|scope| {
             let (sender, receiver) = sync_channel::<LlmEvent>(2);
-            scope.spawn(move || produce(turn, llm, request, &sender));
+            let natural_boundaries = self
+                .reviewed_owner_context
+                .as_ref()
+                .is_some_and(|context| context.has_reviewed_speech_style());
+            scope.spawn(move || produce(turn, llm, request, &sender, natural_boundaries));
             let mut output_sequences = Vec::new();
             let mut avatar_millis = 0_u64;
             let mut first_audio_timings = None;

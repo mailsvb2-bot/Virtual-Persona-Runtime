@@ -321,6 +321,7 @@ mod tests {
         capture.complete_initial_review().unwrap();
         let profile = capture.into_profile();
         let context = crate::owner_context::ReviewedOwnerContext::new(profile).unwrap();
+        assert!(context.has_reviewed_speech_style());
         let instructions = context.conversation_instructions();
         assert!(instructions.contains("behavior-speech"));
         assert!(instructions.contains("behavior-reasoning"));

@@ -155,6 +155,14 @@ impl ReviewedOwnerContext {
             })
     }
 
+    pub(crate) fn has_reviewed_speech_style(&self) -> bool {
+        self.profile.claims().iter().any(|record| {
+            record.id().as_str() == "behavior-speech"
+                && record.is_owner_reviewed()
+                && record.current().claim().kind == ClaimKind::Preference
+        })
+    }
+
     pub(crate) fn conversation_instructions(&self) -> String {
         let mut instructions = String::with_capacity(CONTEXT_HEADER.len() + 256);
         instructions.push_str(CONTEXT_HEADER);
