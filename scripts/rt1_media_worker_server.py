@@ -75,7 +75,7 @@ def configure_worker_http_threads(server: ThreadingHTTPServer) -> None:
 def main():
     token = os.environ["RT1_WORKER_TOKEN"]
     path = os.environ["RT1_WORKER_DB"]
-    from rt1_musetalk_renderer import renderer_from_environment
+    from rt1_video_model_connector import renderer_from_environment
     # A configured but unavailable GPU/model is fatal during startup. Never
     # silently substitute aiortc's test-pattern renderer.
     renderer = renderer_from_environment()

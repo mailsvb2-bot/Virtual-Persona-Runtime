@@ -917,12 +917,13 @@ def candidate_from_environment(persona_id, persona_version):
 
 
 def renderer_from_environment():
-    """Explicit opt-in only. Failure is fatal; no diagnostic fallback."""
-    choice = os.environ.get("RT1_VIDEO_RENDERER", "").strip()
-    if not choice:
-        return None
-    if choice != "musetalk-v15":
-        raise ValueError("unsupported RT1_VIDEO_RENDERER configuration")
+    """Compatibility entry point; selection belongs to the single connector."""
+    from rt1_video_model_connector import renderer_from_environment as select_renderer
+    return select_renderer()
+
+
+def create_musetalk_renderer():
+    """Construct only the approved MuseTalk model; selection is external."""
     root = os.environ["RT1_MUSETALK_ROOT"]
     persona_id = os.environ["RT1_MUSETALK_PERSONA_ID"]
     persona_version = int(os.environ["RT1_MUSETALK_PERSONA_VERSION"])
