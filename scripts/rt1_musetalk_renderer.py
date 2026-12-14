@@ -307,6 +307,8 @@ class MuseTalkRenderer:
         )
         if self._motion_profile is not None and not any(self._landmark_regions):
             raise RuntimeError("approved facial dynamics profile has no calibrated landmarks")
+        from rt1_musetalk_mesh_motion import MeshMotion
+        self._mesh_motion = MeshMotion.from_environment(self._motion_profile)
 
     def persona_identity(self) -> tuple[str, int]:
         """Return the immutable, operator-approved Persona/asset binding."""
@@ -700,11 +702,18 @@ class _MuseTalkVideoTrack:
                             continue
                         pcm = np.frombuffer(payload, dtype="<i2")
                         frames = renderer._infer(pcm, self._frame_index)
-                        frames = self._upper_face.apply(
-                            frames, self._frame_index, intent,
-                            landmark_cheeks=bool(getattr(renderer, "_landmark_regions", ()))
-                        )
-                        frames = self._landmark_motion.apply(frames, self._frame_index, intent)
+                        mesh_motion = getattr(renderer, "_mesh_motion", None)
+                        if mesh_motion is not None:
+                            frames = mesh_motion.apply(
+                                frames, pcm, intent, renderer._landmark_regions,
+                                self._frame_index, self._stop
+                            )
+                        else:
+                            frames = self._upper_face.apply(
+                                frames, self._frame_index, intent,
+                                landmark_cheeks=bool(getattr(renderer, "_landmark_regions", ()))
+                            )
+                            frames = self._landmark_motion.apply(frames, self._frame_index, intent)
                         frames = self._motion.apply(frames, pcm, intent=intent)
                         self._frame_index += len(frames)
                         for frame in frames:

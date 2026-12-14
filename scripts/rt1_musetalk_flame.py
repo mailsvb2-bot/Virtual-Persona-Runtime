@@ -46,13 +46,20 @@ def fit_flame(profile, raw):
         return fitted, faces, coeff
 
 
-def execute_sdk(executable, executable_pin, model, pcm, width):
+def execute_sdk(executable, executable_pin, model, pcm, width, *, emotions=None, timeout=120):
     """Call native SDK adapter for authorized offline calibration audio."""
     approved_bytes(executable, executable_pin, 128 * 1024 * 1024)
     if not 0 < len(pcm) <= 1920000 or len(pcm) % 2 or not 1 <= width <= 256:
         raise ValueError("invalid PCM or blendshape mapping")
-    result = subprocess.run([str(Path(executable).resolve()), str(Path(model).resolve())],
-                            input=pcm, capture_output=True, check=True, timeout=120)
+    emotions = emotions or {}
+    if len(emotions) > 32 or any(not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name)
+                                or type(value) not in (int, float)
+                                or not np.isfinite(value) or not 0 <= value <= 1
+                                for name, value in emotions.items()):
+        raise ValueError("invalid named emotion weights")
+    result = subprocess.run([str(Path(executable).resolve()), str(Path(model).resolve()),
+                             *[f"{name}={value}" for name, value in sorted(emotions.items())]],
+                            input=pcm, capture_output=True, check=True, timeout=timeout)
     if len(result.stdout) > 16 * 1024 * 1024:
         raise ValueError("SDK result exceeded bounds")
     rows = result.stdout.decode("ascii").splitlines()
