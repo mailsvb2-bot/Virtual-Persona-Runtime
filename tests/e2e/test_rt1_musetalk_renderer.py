@@ -194,6 +194,19 @@ class MuseTalkRtpTimingTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(track.wait_quiesced(1.0))
 
 
+class DenseMotionTest(unittest.TestCase):
+    def test_channels_preserve_independent_observed_amplitude(self):
+        import numpy as np
+        from rt1_musetalk_dense_motion import CHANNELS, summarize
+        rows = np.zeros((100, len(CHANNELS)))
+        rows[:, 0] = 0.4 + 0.3 * np.sin(np.linspace(0, 12, 100))
+        rows[:, 1] = 0.2 + 0.1 * np.sin(np.linspace(0, 12, 100))
+        profile = summarize(rows)
+        self.assertGreater(profile["eyeBlinkRight"]["gain"], profile["eyeBlinkLeft"]["gain"])
+        with self.assertRaises(ValueError):
+            summarize(rows[:10])
+
+
 class MotionProfileTest(unittest.TestCase):
     def test_normalization_removes_translation_scale_and_roll(self):
         import numpy as np

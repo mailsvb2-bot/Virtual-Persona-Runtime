@@ -56,7 +56,7 @@ def estimate(samples):
             "observations": len(values)}
 
 
-def extract(video, expected_digest):
+def extract(video, expected_digest, *, dense_model=None, dense_pin=None):
     import cv2
     from tempfile import TemporaryDirectory
 
@@ -69,6 +69,10 @@ def extract(video, expected_digest):
     detector = approved_detector()
     if detector is None:
         raise ValueError("approved landmark model required")
+    dense = None
+    if dense_model:
+        from rt1_musetalk_dense_motion import DenseDetector
+        dense = DenseDetector(dense_model, dense_pin or "")
     # Decode the exact authorized bytes; temporary data remains private.
     with TemporaryDirectory(prefix="vpr-face-motion-") as tmp:
         snapshot = Path(tmp) / "reference.video"
@@ -80,6 +84,7 @@ def extract(video, expected_digest):
             if not math.isfinite(fps) or not 10 <= fps <= 60 or not 30 <= count <= 4500:
                 raise ValueError("unsupported video duration or frame rate")
             best, run = [], []
+            best_dense, run_dense = [], []
             next_sample = 0.0
             for index in range(int(count)):
                 ok, frame = cap.read()
@@ -96,15 +101,27 @@ def extract(video, expected_digest):
                 detector.setInputSize((width, height))
                 _, faces = detector.detect(frame)
                 points = geometry(faces[0][4:14].reshape(5, 2), width, height) if faces is not None and len(faces) == 1 else None
-                if points is None:
+                observation = dense.observe(frame, round(index * 1000 / fps)) if dense else None
+                if points is None or (dense is not None and observation is None):
                     if len(run) > len(best):
-                        best = run
-                    run = []
+                        best, best_dense = run, run_dense
+                    run, run_dense = [], []
                     continue
                 run.append(normalize(points))
-            return estimate(max((best, run), key=len))
+                if observation is not None:
+                    run_dense.append(observation)
+            if len(run) > len(best):
+                best, best_dense = run, run_dense
+            profile = estimate(best)
+            if dense is not None:
+                from rt1_musetalk_dense_motion import summarize
+                profile["dense_channels"] = summarize(best_dense)
+                profile["dense_model_sha256"] = dense_pin
+            return profile
         finally:
             cap.release()
+            if dense is not None:
+                dense.close()
 
 
 def load_approved(persona, version, avatar_digest):
@@ -133,6 +150,19 @@ def load_approved(persona, version, avatar_digest):
             for v in values
         ):
             raise RuntimeError("invalid facial dynamics coefficients")
+    if "dense_channels" in profile:
+        from rt1_musetalk_dense_motion import CHANNELS
+        channels = profile["dense_channels"]
+        if (not digest(profile.get("dense_model_sha256"))
+                or not isinstance(channels, dict) or set(channels) != set(CHANNELS)):
+            raise RuntimeError("invalid dense facial motion profile")
+        for entry in channels.values():
+            if not isinstance(entry, dict) or set(entry) != {"gain", "response"}:
+                raise RuntimeError("invalid dense facial motion channel")
+            for key, low, high in (("gain", 0.45, 1.6), ("response", 0.06, 0.28)):
+                value = entry[key]
+                if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+                    raise RuntimeError("invalid dense facial motion coefficient")
     if type(profile.get("observations")) is not int or not 30 <= profile["observations"] <= MAX_SAMPLES:
         raise RuntimeError("insufficient facial dynamics evidence")
     return profile
@@ -144,11 +174,16 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--persona-version", type=int, required=True)
     parser.add_argument("--authorized-owner-recording", action="store_true", required=True)
+    parser.add_argument("--dense-model")
+    parser.add_argument("--dense-model-sha256")
     args = parser.parse_args()
+    if bool(args.dense_model) != bool(args.dense_model_sha256):
+        parser.error("dense model and approved digest must be supplied together")
     if (not digest(args.reference_sha256) or not digest(args.avatar_sha256)
             or not args.persona_id.strip() or len(args.persona_id) > 256 or args.persona_version < 1):
         parser.error("invalid approved Persona binding")
-    profile = extract(args.video, args.reference_sha256)
+    profile = extract(args.video, args.reference_sha256,
+                      dense_model=args.dense_model, dense_pin=args.dense_model_sha256)
     profile.update(schema=1, persona_id=args.persona_id, persona_version=args.persona_version,
                    avatar_sha256=args.avatar_sha256, reference_sha256=args.reference_sha256,
                    detector_sha256=os.environ["RT1_FACE_LANDMARK_SHA256"])

@@ -419,14 +419,20 @@ class _UpperFaceMotion:
         "playful": (0.025, -0.01, 0.075),
     }
 
-    def __init__(self, regions):
+    def __init__(self, regions, profile=None):
         self._regions = regions
+        self._channels = profile.get("dense_channels", {}) if profile else {}
         self._closure = 0.0
         self._brow = 0.0
         self._gaze_x = 0.0
         self._gaze_y = 0.0
         self._cheek = 0.0
         self._tick = 0
+        self._individual = [[0.0] * 4 for _ in range(2)]
+
+    def _channel(self, name, target, previous, alpha):
+        entry = self._channels.get(name, {"gain": 1.0, "response": alpha})
+        return previous + entry["response"] * (target * entry["gain"] - previous)
 
     @staticmethod
     def _cheek_patch(frame, eye, lift):
@@ -513,7 +519,7 @@ class _UpperFaceMotion:
                 continue
             moved = frame.copy()
             height, width = frame.shape[:2]
-            for cx, cy, w, h, upper in eyes:
+            for side, (cx, cy, w, h, upper) in enumerate(eyes):
                 left, right = max(0, cx - w // 2), min(width, cx + w // 2 + 1)
                 top, bottom = max(0, cy - h), min(height, upper, cy + h // 2 + 1)
                 if right - left < 4 or bottom - top < 4:
@@ -524,13 +530,27 @@ class _UpperFaceMotion:
                 taper = np.maximum(0.0, 1.0 - dx * dx) ** 2
                 eye_weight = taper * np.maximum(0.0, 1.0 - dy * dy) ** 2
                 brow_weight = taper * np.maximum(0.0, 1.0 - ((dy + 1.1) / 0.7) ** 2) ** 2
-                closure = min(0.48, self._closure + blink)
+                suffix = ("Right", "Left")[side]
+                if self._channels:
+                    state = self._individual[side]
+                    horizontal = "eyeLookIn" if (target_x >= 0) == (side == 0) else "eyeLookOut"
+                    vertical = "eyeLookDown" if target_y >= 0 else "eyeLookUp"
+                    names = ("eyeBlink", "browOuterUp", horizontal, vertical)
+                    targets = (target_closure, target_brow, target_x, target_y)
+                    for n, (name, target) in enumerate(zip(names, targets)):
+                        state[n] = self._channel(name + suffix, target, state[n], 0.15)
+                    eye_closure, brow, gaze_x, gaze_y = state
+                else:
+                    eye_closure, brow, gaze_x, gaze_y = (
+                        self._closure, self._brow, self._gaze_x, self._gaze_y
+                    )
+                closure = min(0.48, eye_closure + blink)
                 source_y = yy + eye_weight * (yy - cy) * closure
-                source_y += brow_weight * self._brow * h * 0.45
+                source_y += brow_weight * brow * h * 0.45
                 # Conjugate ocular motion, attenuated while the lid closes.
                 gaze_weight = eye_weight * (1.0 - closure)
-                source_x = np.clip(xx - gaze_weight * self._gaze_x * w, left, right - 1)
-                source_y -= gaze_weight * self._gaze_y * h
+                source_x = np.clip(xx - gaze_weight * gaze_x * w, left, right - 1)
+                source_y -= gaze_weight * gaze_y * h
                 # Restrict displacement to the calibrated upper-face patch.
                 source_y = np.clip(source_y, top, bottom - 1)
                 patch = cv2.remap(frame, source_x, source_y, cv2.INTER_LINEAR,
@@ -618,7 +638,8 @@ class _MuseTalkVideoTrack:
                 self._idle_index = 0
                 self._motion = _AcousticHeadMotion()
                 self._upper_face = _UpperFaceMotion(
-                    getattr(renderer, "_upper_face_regions", ())
+                    getattr(renderer, "_upper_face_regions", ()),
+                    getattr(renderer, "_motion_profile", None),
                 )
                 from rt1_musetalk_landmark_motion import LandmarkMotion
                 self._landmark_motion = LandmarkMotion(

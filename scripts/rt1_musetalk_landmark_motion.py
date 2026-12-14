@@ -126,8 +126,12 @@ class LandmarkMotion:
             for side in range(2):
                 gain = self._profile["gain"][side] if self._profile else 1.0
                 alpha = self._profile["response"][side] if self._profile else 0.15
-                self._cheek[side] += alpha * (cheek * gain - self._cheek[side])
-                self._corner[side] += alpha * (corner * gain - self._corner[side])
+                channels = self._profile.get("dense_channels", {}) if self._profile else {}
+                suffix = ("Right", "Left")[side]
+                cheek_channel = channels.get("cheekSquint" + suffix, {"gain": gain, "response": alpha})
+                corner_channel = channels.get("mouthSmile" + suffix, {"gain": gain, "response": alpha})
+                self._cheek[side] += cheek_channel["response"] * (cheek * cheek_channel["gain"] - self._cheek[side])
+                self._corner[side] += corner_channel["response"] * (corner * corner_channel["gain"] - self._corner[side])
             points = self._regions[(start + index) % len(self._regions)]
             if points is None:
                 result.append(frame)
