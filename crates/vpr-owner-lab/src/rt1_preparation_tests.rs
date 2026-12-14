@@ -313,3 +313,39 @@ fn external_voice_creation_preserves_cleanup_fence() {
         .unwrap();
     assert!(attempts.require_resolved(ReferenceKind::Voice).is_ok());
 }
+
+#[test]
+fn flashhead_candidate_retains_external_cleanup_fence() {
+    let mut status = validating_attempt();
+    status.reference.kind = ReferenceKind::Appearance;
+    status.reference.media_type = "image/png".into();
+    status.configuration_sha256 = Some([3; 32]);
+    status.dispatch_unresolved = true;
+    let operation = PreparationOperation {
+        binding: status.binding([3; 32]).unwrap(),
+        external_id: "flashhead:job-1".into(),
+    };
+    let mut attempts = PreparationAttempts {
+        appearance: Some(status),
+        ..Default::default()
+    };
+    let resource_id = "b".repeat(64);
+    attempts
+        .apply_observation(&operation, &PreparationObservation::Created { resource_id })
+        .unwrap();
+    assert!(attempts.find("job-1").unwrap().musetalk_candidate());
+    assert!(
+        attempts
+            .require_resolved(ReferenceKind::Appearance)
+            .is_err()
+    );
+    attempts.invalidate(ReferenceKind::Appearance).unwrap();
+    let cancelled = attempts.find("job-1").unwrap();
+    assert!(!cancelled.musetalk_candidate());
+    assert!(cancelled.dispatch_unresolved);
+    attempts
+        .apply_observation(&operation, &PreparationObservation::Cancelled)
+        .unwrap();
+    assert!(attempts.require_resolved(ReferenceKind::Appearance).is_ok());
+}
+

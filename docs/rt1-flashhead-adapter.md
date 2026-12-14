@@ -32,3 +32,5 @@ Do not enable on a public worker without canonical candidate lifecycle,
 revocation/deletion, budget and acceptance evidence.
 
 Preparation uses the existing authenticated worker with RT1_PREPARATION_MODEL=soulx-flashhead-lite. It writes the canonical job receipt and candidate in the existing job folder and respects the same live lease and revocation path. The original upload digest and normalized PNG digest are distinct. CPU preparation does not establish GPU readiness. Do not route owner requests until the Rust provider descriptor and model selection are explicitly wired.
+
+Owner-side selection: set `model: "soulx-flashhead-lite"` inside the existing operator-owned `musetalk_preparation` credential object. Its legacy name is retained for persisted profile compatibility. Omitted model means MuseTalk and preserves its prior configuration digest. FlashHead has a distinct provider, model, operation prefix and configuration domain; retired credentials retain the model for recovery. Keep old credentials until cleanup is confirmed. This is not a browser-controlled selection or GPU acceptance.

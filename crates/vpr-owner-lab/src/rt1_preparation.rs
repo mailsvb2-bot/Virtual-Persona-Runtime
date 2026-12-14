@@ -65,7 +65,10 @@ impl PreparationStatus {
             && self
                 .external_operation_id
                 .as_ref()
-                .is_some_and(|id| id == &format!("musetalk:{}", self.job_id))
+                .is_some_and(|id| {
+                    id == &format!("musetalk:{}", self.job_id)
+                        || id == &format!("flashhead:{}", self.job_id)
+                })
             && self.resource_id.as_ref().is_some_and(|id| {
                 id.len() == 64
                     && id

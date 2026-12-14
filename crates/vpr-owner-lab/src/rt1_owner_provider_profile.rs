@@ -42,9 +42,55 @@ pub(crate) struct RetiredPreparationProfile {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MuseTalkPreparationProfile {
+    #[serde(default, skip_serializing_if = "AppearancePreparationModel::is_musetalk")]
+    pub model: AppearancePreparationModel,
     pub endpoint: String,
     pub token: String,
     pub configuration_sha256: String,
+}
+
+/// Model selection is operator-owned and retained with retired credentials.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum AppearancePreparationModel {
+    #[default]
+    #[serde(rename = "musetalk-v15")]
+    MuseTalk,
+    #[serde(rename = "soulx-flashhead-lite")]
+    FlashHead,
+}
+
+impl AppearancePreparationModel {
+    fn is_musetalk(&self) -> bool {
+        *self == Self::MuseTalk
+    }
+
+    pub(crate) fn provider(self) -> &'static str {
+        match self {
+            Self::MuseTalk => "musetalk-v15",
+            Self::FlashHead => "soulx-flashhead-lite",
+        }
+    }
+
+    pub(crate) fn preparation_model(self) -> &'static str {
+        match self {
+            Self::MuseTalk => "musetalk-avatar-preparation",
+            Self::FlashHead => "flashhead-avatar-preparation",
+        }
+    }
+
+    pub(crate) fn operation_prefix(self) -> &'static str {
+        match self {
+            Self::MuseTalk => "musetalk",
+            Self::FlashHead => "flashhead",
+        }
+    }
+
+    pub(crate) fn configuration_domain(self) -> &'static [u8] {
+        match self {
+            Self::MuseTalk => b"vpr-musetalk-preparation-v1",
+            Self::FlashHead => b"vpr-flashhead-preparation-v1",
+        }
+    }
 }
 
 impl MuseTalkPreparationProfile {
