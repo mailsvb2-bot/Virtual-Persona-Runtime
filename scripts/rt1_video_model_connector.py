@@ -29,9 +29,15 @@ def _musetalk():
     return create_musetalk_renderer()
 
 
+def _flashhead():
+    from rt1_flashhead_renderer import create_flashhead_renderer
+    return create_flashhead_renderer()
+
+
 # Explicit reviewed code registration only. No import paths from HTTP or env.
 ADAPTERS = MappingProxyType({
     "musetalk-v15": ModelAdapter(_musetalk, "https://github.com/TMElyralab/MuseTalk"),
+    "soulx-flashhead-lite": ModelAdapter(_flashhead, "https://github.com/Soul-AILab/SoulX-FlashHead"),
 })
 
 # Discovery is not authorization. These cannot be selected until their

@@ -25,14 +25,14 @@ MAX_AUDIO_CHUNKS = 4
 MAX_VIDEO_FRAMES = 25
 
 
-def validate_frame_batch(frames, expected_shape=None):
+def validate_frame_batch(frames, expected_shape=None, *, frame_count=CHUNK_FRAMES):
     """Validate the sender's actual 8-bit BGR video contract, without pixels in evidence.
 
     This is a structural CUDA output check, NOT proof of lip-sync or face quality.
     A later window may not silently change frame geometry or pixel encoding.
     """
-    if len(frames) != CHUNK_FRAMES:
-        raise RuntimeError("real model did not produce ten BGR frames")
+    if len(frames) != frame_count:
+        raise RuntimeError("real model did not produce expected BGR frames")
     shape = expected_shape
     for frame in frames:
         frame_shape = getattr(frame, "shape", None)
@@ -71,10 +71,14 @@ class ModelVideoTrack:
             def __init__(self):
                 super().__init__()
                 self._renderer = renderer
+                self._window_frames = getattr(renderer, 'window_frames', CHUNK_FRAMES)
+                if (type(self._window_frames) is not int or not 1 <= self._window_frames <= 32):
+                    raise ValueError('unsupported model window')
+                self._window_bytes = self._window_frames * SAMPLES_PER_FRAME * PCM_BYTES_PER_SAMPLE
                 self._pcm = bytearray()
                 self._pcm_intent = None
                 self._chunks = queue.Queue(maxsize=MAX_AUDIO_CHUNKS)
-                self._frames = queue.Queue(maxsize=MAX_VIDEO_FRAMES)
+                self._frames = queue.Queue(maxsize=max(MAX_VIDEO_FRAMES, self._window_frames))
                 self._lock = threading.Lock()
                 self._stop = threading.Event()
                 self._failed = None
@@ -116,19 +120,19 @@ class ModelVideoTrack:
                     if self._pcm and self._pcm_intent != intent:
                         raise ValueError("delivery intent changed before utterance boundary")
                     whole = bytes(self._pcm) + pcm
-                    if final and len(whole) % PCM_WINDOW_BYTES:
+                    if final and len(whole) % self._window_bytes:
                         # An explicit utterance boundary is the ONLY safe
                         # time to pad. A timer would inject silence between
                         # the canonical provider's paced streaming chunks.
-                        whole += bytes(PCM_WINDOW_BYTES - len(whole) % PCM_WINDOW_BYTES)
-                    chunks = len(whole) // PCM_WINDOW_BYTES
+                        whole += bytes(self._window_bytes - len(whole) % self._window_bytes)
+                    chunks = len(whole) // self._window_bytes
                     if self._chunks.qsize() + chunks > MAX_AUDIO_CHUNKS:
                         raise RuntimeError("MuseTalk PCM backlog exceeded")
-                    self._pcm = bytearray(whole[chunks * PCM_WINDOW_BYTES:])
+                    self._pcm = bytearray(whole[chunks * self._window_bytes:])
                     self._pcm_intent = intent if self._pcm else None
-                    for start in range(0, chunks * PCM_WINDOW_BYTES, PCM_WINDOW_BYTES):
-                        self._chunks.put_nowait((whole[start:start + PCM_WINDOW_BYTES], intent,
-                                                 final and start + PCM_WINDOW_BYTES == chunks * PCM_WINDOW_BYTES))
+                    for start in range(0, chunks * self._window_bytes, self._window_bytes):
+                        self._chunks.put_nowait((whole[start:start + self._window_bytes], intent,
+                                                 final and start + self._window_bytes == chunks * self._window_bytes))
 
             def _process(self):
                 import numpy as np
@@ -139,7 +143,7 @@ class ModelVideoTrack:
                     for frames in batches:
                         if self._stop.is_set():
                             return
-                        validate_frame_batch(frames, self._current.shape)
+                        validate_frame_batch(frames, self._current.shape, frame_count=self._window_frames)
                         try:
                             payload = pending.get_nowait()
                         except queue.Empty as error:
