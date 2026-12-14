@@ -135,6 +135,11 @@ def prepared_avatar_digest(avatar_dir: str | Path) -> str:
     full_imgs, masks = validated_avatar_frame_paths(avatar)
     paths.extend(full_imgs)
     paths.extend(masks)
+    optional = [avatar / name for name in ("appearance_surface.npz", "appearance_provenance.json")]
+    if any(path.exists() or path.is_symlink() for path in optional):
+        if not all(path.is_file() and not path.is_symlink() for path in optional):
+            raise RuntimeError("incomplete or symlinked candidate appearance")
+        paths.extend(optional)
     digest = hashlib.sha256(b"VPR-MuseTalk-prepared-avatar-v1\\0")
     for path in sorted(paths, key=lambda candidate: candidate.relative_to(avatar).as_posix()):
         if path.is_symlink() or not path.is_file():
@@ -308,7 +313,9 @@ class MuseTalkRenderer:
         if self._motion_profile is not None and not any(self._landmark_regions):
             raise RuntimeError("approved facial dynamics profile has no calibrated landmarks")
         from rt1_musetalk_mesh_motion import MeshMotion
-        self._mesh_motion = MeshMotion.from_environment(self._motion_profile)
+        from rt1_musetalk_candidate_appearance import candidate_surface
+        surface = candidate_surface(avatar, persona_id, persona_version)
+        self._mesh_motion = MeshMotion.from_environment(self._motion_profile, candidate_surface=surface)
 
     def persona_identity(self) -> tuple[str, int]:
         """Return the immutable, operator-approved Persona/asset binding."""

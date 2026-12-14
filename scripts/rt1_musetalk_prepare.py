@@ -113,6 +113,9 @@ def prepare(root, reference, destination, *, reference_sha256, revision,
                     shutil.copyfile(source, target / source.name)
             if prepared_avatar_digest(candidate) != digest:
                 raise ValueError("candidate changed during copy")
+            from rt1_musetalk_candidate_appearance import prepare_appearance
+            appearance = prepare_appearance(candidate, raw, digest, persona_id, persona_version)
+            digest = prepared_avatar_digest(candidate)
             report = {
                 "persona_id": persona_id, "persona_version": persona_version,
                 "reference_sha256": reference_sha256, "avatar_sha256": digest,
@@ -120,6 +123,8 @@ def prepare(root, reference, destination, *, reference_sha256, revision,
                 "environment_sha256": environment_sha256,
                 "approved": False, "gpu_acceptance": False,
             }
+            if appearance is not None:
+                report["appearance_candidate"] = appearance
             (candidate / "candidate.json").write_text(json.dumps(report), encoding="utf-8")
             # Reserve the destination atomically. Never replace existing data.
             destination.mkdir(mode=0o700)

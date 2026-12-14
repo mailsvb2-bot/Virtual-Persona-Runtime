@@ -29,7 +29,7 @@ def transfer(vertices, basis, mapping, weights):
 
 
 class MeshMotion:
-    def __init__(self, profile, config, rig, flame):
+    def __init__(self, profile, config, rig, flame, *, candidate_surface=None):
         if profile is None or config["persona_id"] != profile["persona_id"] or config["persona_version"] != profile["persona_version"] or config["avatar_sha256"] != profile["avatar_sha256"]:
             raise ValueError("motion rig identity mismatch")
         if config["profile_sha256"] != os.environ.get("RT1_FACE_MOTION_PROFILE_SHA256"):
@@ -37,7 +37,12 @@ class MeshMotion:
         self.config = config
         self.vertices, self.faces, _ = fit_flame(profile, flame)
         self.surface = None
-        if config.get("surface") or config.get("surface_sha256"):
+        if candidate_surface is not None:
+            if config.get("surface") or config.get("surface_sha256"):
+                raise ValueError("ambiguous candidate appearance surface")
+            from rt1_musetalk_textured_surface import TexturedSurface
+            self.surface = TexturedSurface(candidate_surface, self.faces)
+        elif config.get("surface") or config.get("surface_sha256"):
             from rt1_musetalk_textured_surface import TexturedSurface
             self.surface = TexturedSurface(
                 approved_bytes(config["surface"], config["surface_sha256"], 128 * 1024**2),
@@ -74,7 +79,7 @@ class MeshMotion:
                 config["restoration_size"],config["restoration_maximum_delta"])
 
     @classmethod
-    def from_environment(cls, profile):
+    def from_environment(cls, profile, *, candidate_surface=None):
         path = os.environ.get("RT1_MESH_MOTION_CONFIG", "")
         pin = os.environ.get("RT1_MESH_MOTION_CONFIG_SHA256", "")
         if not path and not pin:
@@ -99,7 +104,8 @@ class MeshMotion:
         config["model"] = str(root / config["model_json"])
         return cls(profile, config,
                    approved_bytes(config["rig"], config["rig_sha256"], 128 * 1024**2),
-                   approved_bytes(config["flame"], config["flame_sha256"], 128 * 1024**2))
+                   approved_bytes(config["flame"], config["flame_sha256"], 128 * 1024**2),
+                   candidate_surface=candidate_surface)
 
     def apply(self, frames, pcm, intent, regions, start, stop, *, weights=None, head_pose=None):
         import cv2

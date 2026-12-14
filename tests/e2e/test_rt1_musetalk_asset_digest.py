@@ -29,6 +29,20 @@ class PreparedAvatarDigestTest(unittest.TestCase):
             (avatar / "full_imgs/0001.png").write_bytes(b"replaced")
             self.assertNotEqual(pinned, prepared_avatar_digest(avatar))
 
+    def test_optional_appearance_is_bound_to_candidate_digest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            avatar = Path(temp)
+            prepare(avatar)
+            legacy = prepared_avatar_digest(avatar)
+            (avatar / "appearance_surface.npz").write_bytes(b"surface")
+            with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                prepared_avatar_digest(avatar)
+            (avatar / "appearance_provenance.json").write_bytes(b"provenance")
+            pinned = prepared_avatar_digest(avatar)
+            self.assertNotEqual(legacy, pinned)
+            (avatar / "appearance_surface.npz").write_bytes(b"tampered")
+            self.assertNotEqual(pinned, prepared_avatar_digest(avatar))
+
     def test_digest_detects_changed_pickle_and_added_frame(self):
         with tempfile.TemporaryDirectory() as temp:
             avatar = Path(temp)
