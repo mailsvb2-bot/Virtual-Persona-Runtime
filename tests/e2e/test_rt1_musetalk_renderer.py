@@ -142,6 +142,34 @@ class MuseTalkRtpTimingTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(track.wait_quiesced(1.0))
 
 
+    async def test_idle_uses_silence_frames_and_speech_takes_priority(self):
+        import numpy as np
+
+        class PreparedAvatar:
+            _prepare_sample = np.zeros((48, 64, 3), dtype=np.uint8)
+            _idle_frames = tuple(np.full((48, 64, 3), n, dtype=np.uint8)
+                                 for n in (10, 20, 30))
+
+            def ready(self):
+                return True
+
+        track = model._MuseTalkVideoTrack(PreparedAvatar(), "idle", 1)
+        try:
+            values = []
+            for _ in range(5):
+                frame = await track.recv()
+                values.append(int(frame.to_ndarray(format="bgr24")[0, 0, 0]))
+            self.assertEqual(values, [10, 20, 30, 20, 10])
+            track._frames.put_nowait(np.full((48, 64, 3), 90, dtype=np.uint8))
+            speech = await track.recv()
+            self.assertEqual(int(speech.to_ndarray(format="bgr24")[0, 0, 0]), 90)
+            idle = await track.recv()
+            self.assertEqual(int(idle.to_ndarray(format="bgr24")[0, 0, 0]), 10)
+            self.assertEqual(idle.pts - speech.pts, model.VIDEO_FRAME_PTS)
+        finally:
+            track.stop()
+            self.assertTrue(track.wait_quiesced(1.0))
+
     async def test_stop_during_frame_pacing_never_releases_late_video(self):
         import numpy as np
         from aiortc.mediastreams import MediaStreamError

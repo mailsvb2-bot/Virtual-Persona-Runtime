@@ -294,8 +294,10 @@ class MuseTalkRenderer:
         warmup = self._infer(
             np.zeros(PCM_WINDOW_SAMPLES, dtype="<i2"), 0
         )
-        if len(warmup) != CHUNK_FRAMES:
-            raise RuntimeError("MuseTalk GPU model warmup produced no video")
+        validate_frame_batch(warmup, self._prepare_sample.shape)
+        # Reuse actual silence-conditioned frames from the approved avatar.
+        # Idle motion needs no new GPU work, audio, or independent media path.
+        self._idle_frames = tuple(frame.copy() for frame in warmup)
 
     def persona_identity(self) -> tuple[str, int]:
         """Return the immutable, operator-approved Persona/asset binding."""
@@ -410,6 +412,8 @@ class _MuseTalkVideoTrack:
                 self._frame_index = 0
                 self._audio_track = None
                 self._current = renderer._prepare_sample.copy()
+                self._idle_frames = getattr(renderer, "_idle_frames", (self._current,))
+                self._idle_index = 0
                 self._producer = threading.Thread(
                     target=self._process, name="musetalk-gpu-frame",
                     daemon=True,
@@ -534,9 +538,16 @@ class _MuseTalkVideoTrack:
                     raise MediaStreamError
                 try:
                     self._current = self._frames.get_nowait()
+                    self._idle_index = 0
                 except queue.Empty:
-                    # A real prepared avatar frame, never a synthetic face.
-                    pass
+                    # Speech always wins over idle. Ping-pong the silence
+                    # frames to avoid a hard jump at the end of the loop.
+                    # Never replay a frozen speaking mouth during silence.
+                    count = len(self._idle_frames)
+                    period = max(1, 2 * (count - 1))
+                    index = self._idle_index % period
+                    self._current = self._idle_frames[min(index, period - index)]
+                    self._idle_index = (self._idle_index + 1) % period
                 frame = VideoFrame.from_ndarray(
                     np.ascontiguousarray(self._current), format="bgr24"
                 )
