@@ -177,9 +177,16 @@ impl super::OwnerLabEngine {
         )
     }
 
-    pub(super) fn performance_tts(&self) -> Option<vpr_integration::PacedTts<'_>> {
+    pub(super) fn performance_tts(
+        &self,
+        intent: Option<vpr_integration::SpeechIntent>,
+    ) -> Option<vpr_integration::PacedTts<'_>> {
+        let mut performance = self.reviewed_speech_performance();
+        if let (Some(intent), Some(expression)) = (intent, performance.expression) {
+            performance.expression = Some(intent.expression(expression));
+        }
         self.tts.as_deref().map(|tts| {
-            vpr_integration::PacedTts::with_performance(tts, self.reviewed_speech_performance())
+            vpr_integration::PacedTts::with_performance(tts, performance)
         })
     }
 
@@ -188,8 +195,9 @@ impl super::OwnerLabEngine {
         turn: &ActiveTurn,
         handle: Option<&vpr_runtime::RealtimeAvatarHandle>,
         phrase: &str,
+        intent: Option<vpr_integration::SpeechIntent>,
     ) -> Result<StreamPhraseDelivery, LabError> {
-        let paced = self.performance_tts();
+        let paced = self.performance_tts(intent);
         let tts = paced.as_ref().map(|tts| tts as &dyn TtsPort);
         if let Some(handle) = handle {
             let (delivery, command, timings) = super::voice_delivery::deliver_phrase(

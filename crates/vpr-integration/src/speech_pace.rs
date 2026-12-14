@@ -56,6 +56,43 @@ pub struct SpeechPerformance {
     pub expression: Option<SpeechExpression>,
 }
 
+/// Communicative intent selected by the same LLM that writes the spoken reply.
+/// It describes delivery, never the listener's psychological state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeechIntent {
+    Neutral,
+    Empathetic,
+    Joyful,
+    Serious,
+    Reflective,
+    Playful,
+}
+
+impl SpeechIntent {
+    #[must_use]
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "neutral" => Some(Self::Neutral),
+            "empathetic" => Some(Self::Empathetic),
+            "joyful" => Some(Self::Joyful),
+            "serious" => Some(Self::Serious),
+            "reflective" => Some(Self::Reflective),
+            "playful" => Some(Self::Playful),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn expression(self, baseline: SpeechExpression) -> SpeechExpression {
+        match (self, baseline) {
+            (Self::Serious | Self::Reflective, _) => SpeechExpression::Restrained,
+            (Self::Empathetic, SpeechExpression::Expressive) => SpeechExpression::Warm,
+            (Self::Joyful | Self::Playful, SpeechExpression::Warm) => SpeechExpression::Warm,
+            (_, baseline) => baseline,
+        }
+    }
+}
+
 /// Linguistic delivery cue, not a classification of a person's emotions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhraseContour {
@@ -103,28 +140,6 @@ impl PhraseContour {
     }
 }
 
-#[cfg(test)]
-mod contour_tests {
-    use super::PhraseContour;
-
-    #[test]
-    fn contour_follows_spoken_punctuation() {
-        assert_eq!(PhraseContour::from_text("Да."), PhraseContour::Statement);
-        assert_eq!(
-            PhraseContour::from_text("«Правда?!»"),
-            PhraseContour::Question
-        );
-        assert_eq!(
-            PhraseContour::from_text("Отлично!"),
-            PhraseContour::Emphasis
-        );
-        assert_eq!(
-            PhraseContour::from_text("Во-первых,"),
-            PhraseContour::Continuation
-        );
-    }
-}
-
 /// A borrowed parameter binding, not a provider or execution authority.
 /// Its descriptor and all operations delegate to the already selected TTS.
 pub struct PacedTts<'a> {
@@ -169,5 +184,27 @@ impl TtsPort for PacedTts<'_> {
     ) -> Result<UsageEvidence, ProviderError> {
         self.provider
             .synthesize_with_performance(request, self.performance, cancellation, sink)
+    }
+}
+
+#[cfg(test)]
+mod contour_tests {
+    use super::PhraseContour;
+
+    #[test]
+    fn contour_follows_spoken_punctuation() {
+        assert_eq!(PhraseContour::from_text("Да."), PhraseContour::Statement);
+        assert_eq!(
+            PhraseContour::from_text("«Правда?!»"),
+            PhraseContour::Question
+        );
+        assert_eq!(
+            PhraseContour::from_text("Отлично!"),
+            PhraseContour::Emphasis
+        );
+        assert_eq!(
+            PhraseContour::from_text("Во-первых,"),
+            PhraseContour::Continuation
+        );
     }
 }
