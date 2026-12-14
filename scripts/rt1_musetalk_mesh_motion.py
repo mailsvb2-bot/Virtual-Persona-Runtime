@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 import numpy as np
-from rt1_musetalk_flame import approved_bytes, execute_sdk, fit_flame
+from rt1_musetalk_flame import approved_bytes, fit_flame
 
 INTENTS = ("neutral", "empathetic", "joyful", "serious", "reflective", "playful")
 
@@ -35,7 +35,14 @@ class MeshMotion:
         if config["profile_sha256"] != os.environ.get("RT1_FACE_MOTION_PROFILE_SHA256"):
             raise ValueError("motion rig profile mismatch")
         self.config = config
-        self.vertices, _, _ = fit_flame(profile, flame)
+        self.vertices, self.faces, _ = fit_flame(profile, flame)
+        self.surface = None
+        if config.get("surface") or config.get("surface_sha256"):
+            from rt1_musetalk_textured_surface import TexturedSurface
+            self.surface = TexturedSurface(
+                approved_bytes(config["surface"], config["surface_sha256"], 128 * 1024**2),
+                self.faces,
+            )
         with np.load(io.BytesIO(rig), allow_pickle=False) as data:
             self.basis = data["expression_basis"]
             self.mapping = data["sdk_mapping"]
@@ -102,6 +109,10 @@ class MeshMotion:
             left, right, _, ml, mr = points
             # Protect the MuseTalk articulation area completely.
             h, w = frame.shape[:2]
+            if self.surface is not None:
+                protected = min(ml[1], mr[1]) - .35 * (right[0] - left[0])
+                result.append(self.surface.apply(frame, animated[i], protected, stop))
+                continue
             base = neutral @ self.projection.T
             base += np.asarray(left) - base.min(axis=0)
             yy, xx = np.mgrid[:h, :w].astype(np.float32)

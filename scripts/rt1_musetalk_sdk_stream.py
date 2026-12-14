@@ -1,5 +1,7 @@
 """Bounded per-utterance native SDK stream, owned by the existing video track."""
+import os
 import queue
+import select
 import subprocess
 import threading
 import time
@@ -18,6 +20,7 @@ class SdkStream:
             [str(Path(config["executable"]).resolve()), str(Path(config["model"]).resolve()), "--stream"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )
+        os.set_blocking(self.process.stdin.fileno(), False)
         self.lines = queue.Queue(maxsize=1600)
         self.closed = threading.Event()
         self.next_timestamp = None
@@ -43,10 +46,22 @@ class SdkStream:
             raise RuntimeError("native stream unavailable")
         fields = " ".join(f"{key}={value}" for key, value in sorted(self.emotions.items()))
         header = f"{len(pcm)//2} {fields}\n".encode("ascii")
-        self.process.stdin.write(header + pcm)
-        self.process.stdin.flush()
-        result = []
         deadline = time.monotonic() + 3
+        data = memoryview(header + pcm)
+        fd = self.process.stdin.fileno()
+        while data:
+            if stop.is_set() or self.closed.is_set() or time.monotonic() >= deadline:
+                raise RuntimeError("native stream write cancelled or timed out")
+            if not select.select([], [fd], [], .05)[1]:
+                continue
+            try:
+                written = os.write(fd, data)
+            except BlockingIOError:
+                continue
+            if written <= 0:
+                raise RuntimeError("native stream write failed")
+            data = data[written:]
+        result = []
         while not stop.is_set() and time.monotonic() < deadline:
             try:
                 line = self.lines.get(timeout=.05)
