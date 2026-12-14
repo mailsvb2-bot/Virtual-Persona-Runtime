@@ -11,12 +11,12 @@ from pathlib import Path
 import re
 
 
-def calibrate(images):
+def approved_detector():
     """Use a locally approved ONNX face detector; never fetch weights."""
     path = os.environ.get("RT1_FACE_LANDMARK_MODEL", "")
     pin = os.environ.get("RT1_FACE_LANDMARK_SHA256", "")
     if not path and not pin:
-        return ()
+        return None
     model = Path(path)
     if (not re.fullmatch(r"[0-9a-f]{64}", pin) or model.is_symlink()
             or not model.is_file() or not 1 <= model.stat().st_size <= 16 * 1024 * 1024):
@@ -28,10 +28,17 @@ def calibrate(images):
     import numpy as np
 
     # Load verified bytes, not a second read of a mutable filesystem path.
-    detector = cv2.FaceDetectorYN.create(
+    return cv2.FaceDetectorYN.create(
         "onnx", np.frombuffer(raw, dtype=np.uint8), np.empty(0, dtype=np.uint8),
         (320, 320), 0.90, 0.3, 10
     )
+
+
+
+def calibrate(images):
+    detector = approved_detector()
+    if detector is None:
+        return ()
     regions = []
     for frame in images:
         height, width = frame.shape[:2]
@@ -82,10 +89,11 @@ class LandmarkMotion:
         "playful": (0.08, 0.04),
     }
 
-    def __init__(self, regions):
+    def __init__(self, regions, profile=None):
         self._regions = regions
-        self._cheek = 0.0
-        self._corner = 0.0
+        self._profile = profile
+        self._cheek = [0.0, 0.0]
+        self._corner = [0.0, 0.0]
 
     @staticmethod
     def _patch(frame, cx, cy, rx, ry, lift, protected):
@@ -115,8 +123,11 @@ class LandmarkMotion:
         cheek, corner = self.TARGETS.get(intent, (0.0, 0.0))
         result = []
         for index, frame in enumerate(frames):
-            self._cheek += 0.15 * (cheek - self._cheek)
-            self._corner += 0.15 * (corner - self._corner)
+            for side in range(2):
+                gain = self._profile["gain"][side] if self._profile else 1.0
+                alpha = self._profile["response"][side] if self._profile else 0.15
+                self._cheek[side] += alpha * (cheek * gain - self._cheek[side])
+                self._corner[side] += alpha * (corner * gain - self._corner[side])
             points = self._regions[(start + index) % len(self._regions)]
             if points is None:
                 result.append(frame)
@@ -129,14 +140,14 @@ class LandmarkMotion:
                          right_corner[0] - 0.12 * mouth_width,
                          max(left_corner[1], right_corner[1]) + 0.24 * mouth_width)
             moved = frame.copy()
-            for eye, mouth in ((left_eye, left_corner), (right_eye, right_corner)):
+            for side, (eye, mouth) in enumerate(((left_eye, left_corner), (right_eye, right_corner))):
                 # Separate anatomical scales rather than forcing mirror symmetry.
                 span = max(0.2 * distance, abs(eye[0] - nose[0]))
                 cx = 0.65 * eye[0] + 0.35 * mouth[0]
                 cy = 0.45 * eye[1] + 0.55 * mouth[1]
                 self._patch(moved, cx, cy, 0.36 * span, 0.18 * distance,
-                            self._cheek * span, protected)
+                            self._cheek[side] * span, protected)
                 self._patch(moved, mouth[0], mouth[1], 0.13 * mouth_width,
-                            0.15 * mouth_width, self._corner * span, protected)
+                            0.15 * mouth_width, self._corner[side] * span, protected)
             result.append(moved)
         return result

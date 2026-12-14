@@ -301,6 +301,12 @@ class MuseTalkRenderer:
         self._upper_face_regions = _UpperFaceMotion.calibrate(self._images, self._coords)
         from rt1_musetalk_landmark_motion import calibrate
         self._landmark_regions = calibrate(self._images)
+        from rt1_musetalk_motion_profile import load_approved
+        self._motion_profile = load_approved(
+            self._persona_id, self._persona_version, self._avatar_sha256
+        )
+        if self._motion_profile is not None and not any(self._landmark_regions):
+            raise RuntimeError("approved facial dynamics profile has no calibrated landmarks")
 
     def persona_identity(self) -> tuple[str, int]:
         """Return the immutable, operator-approved Persona/asset binding."""
@@ -616,7 +622,8 @@ class _MuseTalkVideoTrack:
                 )
                 from rt1_musetalk_landmark_motion import LandmarkMotion
                 self._landmark_motion = LandmarkMotion(
-                    getattr(renderer, "_landmark_regions", ())
+                    getattr(renderer, "_landmark_regions", ()),
+                    getattr(renderer, "_motion_profile", None),
                 )
                 self._producer = threading.Thread(
                     target=self._process, name="musetalk-gpu-frame",

@@ -194,6 +194,30 @@ class MuseTalkRtpTimingTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(track.wait_quiesced(1.0))
 
 
+class MotionProfileTest(unittest.TestCase):
+    def test_normalization_removes_translation_scale_and_roll(self):
+        import numpy as np
+        from rt1_musetalk_motion_profile import normalize
+        points = np.array([(40, 35), (100, 37), (67, 58), (49, 80), (91, 83)])
+        angle = 0.1
+        rotation = np.array([[np.cos(angle), -np.sin(angle)],
+                             [np.sin(angle), np.cos(angle)]])
+        np.testing.assert_allclose(normalize(points),
+                                   normalize(points @ rotation.T * 1.4 + 30),
+                                   atol=1e-8)
+
+    def test_estimation_retains_observed_bilateral_motion(self):
+        import numpy as np
+        from rt1_musetalk_motion_profile import estimate
+        phases = np.linspace(0, 12, 100)
+        profile = estimate(np.column_stack((0.05 * np.sin(phases),
+                                            0.015 * np.sin(phases))))
+        self.assertGreater(profile["gain"][0], profile["gain"][1])
+        self.assertEqual(profile["observations"], 100)
+        with self.assertRaises(ValueError):
+            estimate(np.zeros((40, 2)))
+
+
 class LandmarkMotionTest(unittest.TestCase):
     def test_geometry_rejects_invalid_and_preserves_asymmetry(self):
         from rt1_musetalk_landmark_motion import geometry
