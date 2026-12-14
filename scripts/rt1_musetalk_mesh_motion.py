@@ -101,7 +101,7 @@ class MeshMotion:
                    approved_bytes(config["rig"], config["rig_sha256"], 128 * 1024**2),
                    approved_bytes(config["flame"], config["flame_sha256"], 128 * 1024**2))
 
-    def apply(self, frames, pcm, intent, regions, start, stop, *, weights=None):
+    def apply(self, frames, pcm, intent, regions, start, stop, *, weights=None, head_pose=None):
         import cv2
         if stop.is_set():
             return frames
@@ -128,7 +128,16 @@ class MeshMotion:
             if self.surface is not None:
                 protected = min(ml[1], mr[1]) - .35 * (right[0] - left[0])
                 attachment = self.anatomy.deform(self.vertices,animated[i],coefficients[i]) if self.anatomy is not None else None
-                result.append(self.surface.apply(frame, animated[i], protected, stop,
+                vertices = animated[i]
+                if head_pose is not None and self.config.get("head_pose_enabled") is True:
+                    from rt1_musetalk_multiview import rotate_mesh
+                    energy = np.sqrt(np.mean(pcm[i*640:(i+1)*640].astype(float)**2))/32768
+                    matrix = head_pose.advance(intent,energy)
+                    pivot = self.vertices.mean(axis=0)
+                    vertices = rotate_mesh(vertices,matrix,pivot)
+                    if attachment is not None:
+                        attachment = rotate_mesh(attachment,matrix,pivot)
+                result.append(self.surface.apply(frame, vertices, protected, stop,
                                                  anatomy=self.anatomy, attachment_vertices=attachment,
                                                  restorer=self.restorer))
                 continue

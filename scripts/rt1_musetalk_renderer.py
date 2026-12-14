@@ -698,6 +698,8 @@ class _MuseTalkVideoTrack:
                 pending = deque()
                 weights = deque()
                 mesh_motion = getattr(renderer, "_mesh_motion", None)
+                from rt1_musetalk_multiview import HeadPose
+                head_pose = HeadPose() if mesh_motion is not None else None
 
                 def publish(payload, intent, native_weights=None):
                     pcm = np.frombuffer(payload, dtype="<i2")
@@ -705,7 +707,7 @@ class _MuseTalkVideoTrack:
                     if mesh_motion is not None:
                         frames = mesh_motion.apply(
                             frames, pcm, intent, renderer._landmark_regions,
-                            self._frame_index, self._stop, weights=native_weights
+                            self._frame_index, self._stop, weights=native_weights, head_pose=head_pose
                         )
                     else:
                         frames = self._upper_face.apply(

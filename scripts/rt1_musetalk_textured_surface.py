@@ -74,7 +74,8 @@ def rasterize(vertices, triangles, uv, texture, camera, size, light, opacity, *,
         pixels = ((1-fx)*(1-fy)*texture[iy,ix]+fx*(1-fy)*texture[iy,jx]
                   +(1-fx)*fy*texture[jy,ix]+fx*fy*texture[jy,jx])
         # Camera-space geometric normals; ambient + bounded diffuse light.
-        normal = np.cross(p[1]-p[0], p[2]-p[0])
+        world = vertices[face]
+        normal = np.cross(world[1]-world[0], world[2]-world[0])
         norm = np.linalg.norm(normal)
         if norm < 1e-12:
             continue
