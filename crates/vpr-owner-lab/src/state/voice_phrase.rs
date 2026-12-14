@@ -211,10 +211,7 @@ mod tests {
     #[test]
     fn russian_abbreviation_does_not_end_the_phrase() {
         let mut buffer = RealtimePhraseBuffer::default();
-        assert_eq!(
-            buffer.push("Это г. Москва. Продолжим"),
-            ["Это г. Москва."]
-        );
+        assert_eq!(buffer.push("Это г. Москва. Продолжим"), ["Это г. Москва."]);
         assert_eq!(buffer.finish().as_deref(), Some("Продолжим"));
     }
 

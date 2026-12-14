@@ -458,7 +458,7 @@ impl OwnerLabEngine {
             let natural_boundaries = self
                 .reviewed_owner_context
                 .as_ref()
-                .is_some_and(|context| context.has_reviewed_speech_style());
+                .is_some_and(crate::owner_context::ReviewedOwnerContext::has_reviewed_speech_style);
             scope.spawn(move || produce(turn, llm, request, &sender, natural_boundaries));
             let mut output_sequences = Vec::new();
             let mut avatar_millis = 0_u64;

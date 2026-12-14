@@ -302,11 +302,9 @@ mod tests {
 
     #[test]
     fn detailed_behavior_uses_the_same_reviewed_profile() {
-        let mut capture = Rt0OwnerCapture::with_behavior_profile(
-            PersonaId::new("behavior-test").unwrap(),
-            true,
-        )
-        .unwrap();
+        let mut capture =
+            Rt0OwnerCapture::with_behavior_profile(PersonaId::new("behavior-test").unwrap(), true)
+                .unwrap();
         assert_eq!(capture.snapshot().question_count, 9);
         while let Some(question) = capture.snapshot().current_question {
             capture.submit_answer(question.prompt).unwrap();
