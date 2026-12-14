@@ -202,6 +202,25 @@ class UpperFaceMotionTest(unittest.TestCase):
         frames = [frame]
         self.assertIs(motion.apply(frames, 0, "joyful"), frames)
 
+    def test_gaze_and_cheek_preserve_lower_face(self):
+        try:
+            __import__("cv2")
+        except ImportError:
+            self.skipTest("OpenCV is required for image-space motion")
+        import numpy as np
+        rng = np.random.default_rng(42)
+        frame = rng.integers(0, 256, (120, 160, 3), dtype=np.uint8)
+        eyes = ((50, 40, 24, 20, 66), (110, 40, 24, 20, 66))
+        motion = model._UpperFaceMotion((eyes,))
+        output = motion.apply([frame] * 25, 0, "playful")
+        self.assertTrue(any(not np.array_equal(item, frame) for item in output))
+        self.assertTrue(all(np.array_equal(item[66:], frame[66:]) for item in output))
+        self.assertGreater(motion._gaze_x, 0)
+        self.assertGreater(motion._cheek, 0)
+        previous = motion._cheek
+        motion.apply([frame] * 25, 0, "neutral")
+        self.assertLess(motion._cheek, previous)
+
     def test_semantic_targets_are_independent_and_bounded(self):
         targets = model._UpperFaceMotion.TARGETS
         self.assertNotEqual(targets["joyful"], targets["serious"])

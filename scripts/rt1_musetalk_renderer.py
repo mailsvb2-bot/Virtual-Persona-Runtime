@@ -401,11 +401,47 @@ class _UpperFaceMotion:
         "playful": (0.04, 0.12),
     }
 
+    # Separate gaze and cheek coefficients; they do not modify lip geometry.
+    GAZE_CHEEK = {
+        "neutral": (0.0, 0.0, 0.0),
+        "empathetic": (0.0, 0.025, 0.025),
+        "joyful": (0.0, -0.015, 0.10),
+        "serious": (0.0, 0.0, 0.0),
+        "reflective": (0.035, -0.025, 0.0),
+        "playful": (0.025, -0.01, 0.075),
+    }
+
     def __init__(self, regions):
         self._regions = regions
         self._closure = 0.0
         self._brow = 0.0
+        self._gaze_x = 0.0
+        self._gaze_y = 0.0
+        self._cheek = 0.0
         self._tick = 0
+
+    @staticmethod
+    def _cheek_patch(frame, eye, lift):
+        """Conservative infraorbital patch, bounded above the lip-sync region."""
+        import cv2
+        import numpy as np
+
+        cx, cy, w, h, upper = eye
+        height, width = frame.shape[:2]
+        left, right = max(0, cx - w // 2), min(width, cx + w // 2 + 1)
+        top = max(0, cy + h // 2 + 1)
+        bottom = min(height, upper, cy + h + 1)
+        if right - left < 4 or bottom - top < 4 or abs(lift) < 0.001:
+            return
+        yy, xx = np.mgrid[top:bottom, left:right].astype(np.float32)
+        dx = (xx - cx) / max(1.0, w * 0.5)
+        dy = (yy - (top + bottom - 1) * 0.5) / max(1.0, (bottom - top - 1) * 0.5)
+        weight = np.maximum(0.0, 1.0 - dx * dx) ** 2
+        weight *= np.maximum(0.0, 1.0 - dy * dy) ** 2
+        source_y = np.clip(yy + lift * h * weight, top, bottom - 1)
+        frame[top:bottom, left:right] = cv2.remap(
+            frame, xx, source_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+        )
 
     @staticmethod
     def calibrate(images, bounds):
@@ -451,10 +487,14 @@ class _UpperFaceMotion:
         import numpy as np
 
         target_closure, target_brow = self.TARGETS.get(intent, (0.0, 0.0))
+        target_x, target_y, target_cheek = self.GAZE_CHEEK.get(intent, (0.0, 0.0, 0.0))
         output = []
         for index, frame in enumerate(frames):
             self._closure += 0.18 * (target_closure - self._closure)
             self._brow += 0.18 * (target_brow - self._brow)
+            self._gaze_x += 0.12 * (target_x - self._gaze_x)
+            self._gaze_y += 0.12 * (target_y - self._gaze_y)
+            self._cheek += 0.15 * (target_cheek - self._cheek)
             self._tick += 1
             # A brief blink, tied to the video frame clock.
             blink_phase = self._tick % 103
@@ -479,11 +519,16 @@ class _UpperFaceMotion:
                 closure = min(0.48, self._closure + blink)
                 source_y = yy + eye_weight * (yy - cy) * closure
                 source_y += brow_weight * self._brow * h * 0.45
+                # Conjugate ocular motion, attenuated while the lid closes.
+                gaze_weight = eye_weight * (1.0 - closure)
+                source_x = np.clip(xx - gaze_weight * self._gaze_x * w, left, right - 1)
+                source_y -= gaze_weight * self._gaze_y * h
                 # Restrict displacement to the calibrated upper-face patch.
                 source_y = np.clip(source_y, top, bottom - 1)
-                patch = cv2.remap(frame, xx, source_y, cv2.INTER_LINEAR,
+                patch = cv2.remap(frame, source_x, source_y, cv2.INTER_LINEAR,
                                   borderMode=cv2.BORDER_REPLICATE)
                 moved[top:bottom, left:right] = patch
+                self._cheek_patch(moved, (cx, cy, w, h, upper), self._cheek)
             output.append(moved)
         return output
 
