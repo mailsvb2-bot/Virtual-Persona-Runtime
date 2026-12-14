@@ -37,6 +37,8 @@ pub struct WorkspaceStatus {
     pub references: Vec<crate::ReferenceSummary>,
     pub preparation: Vec<crate::PreparationStatus>,
     pub reference_storage_available: bool,
+    pub appearance_preparation_provider: Option<&'static str>,
+    pub appearance_preparation_configuration_status: &'static str,
     pub budget_currency: Option<vpr_policy::tariffs::Currency>,
     pub budget_remaining_minor_units: Option<u64>,
     pub budget_confirmed_minor_units: Option<u64>,
