@@ -383,6 +383,46 @@ class MuseTalkRenderer:
             return output
 
 
+class _AcousticHeadMotion:
+    """Session-local, bounded head motion driven by the exact 40ms speech frames.
+
+    This is an acoustic accent, not an emotion classifier or a replacement for
+    MuseTalk. It translates the whole composed frame without warping the mouth.
+    """
+
+    def __init__(self):
+        self._level = 0.0
+        self._offset = 0.0
+
+    def apply(self, frames, pcm):
+        import numpy as np
+
+        output = []
+        for index, frame in enumerate(frames):
+            samples = pcm[index * SAMPLES_PER_FRAME:(index + 1) * SAMPLES_PER_FRAME]
+            signal = np.asarray(samples, dtype=np.float32) / 32768.0
+            rms = float(np.sqrt(np.mean(signal * signal)))
+            previous = self._level
+            self._level = 0.65 * previous + 0.35 * rms
+            # A positive envelope onset produces a small, damped nod.
+            onset = min(1.0, max(0.0, (self._level - previous) * 12.0))
+            target = onset * min(3.0, frame.shape[0] * 0.006)
+            self._offset = 0.70 * self._offset + 0.30 * target
+            shift = min(3, max(0, round(self._offset)))
+            if shift:
+                moved = frame.copy()
+                moved[shift:] = frame[:-shift]
+                moved[:shift] = frame[:1]
+                output.append(moved)
+            else:
+                output.append(frame)
+        return output
+
+    def reset(self):
+        self._level = 0.0
+        self._offset = 0.0
+
+
 class _TrackTransportBackpressure(RuntimeError):
     """Session-local RTP/queue failure, not a shared CUDA model failure."""
 
@@ -414,6 +454,7 @@ class _MuseTalkVideoTrack:
                 self._current = renderer._prepare_sample.copy()
                 self._idle_frames = getattr(renderer, "_idle_frames", (self._current,))
                 self._idle_index = 0
+                self._motion = _AcousticHeadMotion()
                 self._producer = threading.Thread(
                     target=self._process, name="musetalk-gpu-frame",
                     daemon=True,
@@ -458,9 +499,11 @@ class _MuseTalkVideoTrack:
                         try:
                             payload = self._chunks.get(timeout=0.1)
                         except queue.Empty:
+                            self._motion.reset()
                             continue
                         pcm = np.frombuffer(payload, dtype="<i2")
                         frames = renderer._infer(pcm, self._frame_index)
+                        frames = self._motion.apply(frames, pcm)
                         self._frame_index += len(frames)
                         for frame in frames:
                             if self._stop.is_set():

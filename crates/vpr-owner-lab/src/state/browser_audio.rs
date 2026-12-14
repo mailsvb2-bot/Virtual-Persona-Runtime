@@ -185,11 +185,9 @@ impl super::OwnerLabEngine {
         if let (Some(intent), Some(expression)) = (intent, performance.expression) {
             performance.expression = Some(intent.expression(expression));
         }
-        self.tts
-            .as_deref()
-            .map(|tts| {
-                vpr_integration::PacedTts::with_performance(tts, performance).with_intent(intent)
-            })
+        self.tts.as_deref().map(|tts| {
+            vpr_integration::PacedTts::with_performance(tts, performance).with_intent(intent)
+        })
     }
 
     pub(super) fn deliver_stream_phrase(

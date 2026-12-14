@@ -194,6 +194,30 @@ class MuseTalkRtpTimingTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(track.wait_quiesced(1.0))
 
 
+class AcousticHeadMotionTest(unittest.TestCase):
+    def test_silence_preserves_frames_and_speech_motion_is_bounded(self):
+        import numpy as np
+
+        motion = model._AcousticHeadMotion()
+        frame = np.repeat(np.arange(480, dtype=np.uint16)[:, None, None] % 256,
+                          64, axis=1).astype(np.uint8)
+        frame = np.repeat(frame, 3, axis=2)
+        frames = [frame.copy() for _ in range(model.CHUNK_FRAMES)]
+        silence = np.zeros(model.PCM_WINDOW_SAMPLES, dtype=np.int16)
+        silent = motion.apply(frames, silence)
+        self.assertTrue(all(np.array_equal(item, frame) for item in silent))
+        speech = np.full(model.PCM_WINDOW_SAMPLES, 28000, dtype=np.int16)
+        moving = motion.apply(frames, speech)
+        self.assertTrue(any(not np.array_equal(item, frame) for item in moving))
+        for item in moving:
+            self.assertEqual(item.shape, frame.shape)
+            self.assertTrue(any(np.array_equal(item[shift:], frame[:480-shift])
+                                for shift in range(4)))
+        motion.reset()
+        self.assertTrue(all(np.array_equal(item, frame)
+                            for item in motion.apply(frames, silence)))
+
+
 class MuseTalkPcmWindowTest(unittest.TestCase):
     def _track(self):
         import numpy as np

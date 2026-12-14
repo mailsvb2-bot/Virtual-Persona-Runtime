@@ -2,6 +2,7 @@ use super::{
     ActiveTurn, Instant, LlmPort, LlmRequest, ProviderExecutionError, RealtimePhraseBuffer,
     UsageEvidence, contextual_delivery, elapsed_millis,
 };
+use contextual_delivery::{DeliveryDecoder, DeliveryEvent};
 use std::sync::mpsc::SyncSender;
 
 pub(super) enum LlmEvent {
@@ -35,7 +36,8 @@ pub(super) fn produce(
     let mut reply = String::new();
     let mut first_meaningful = None;
     let mut phrases = RealtimePhraseBuffer::with_natural_boundaries(natural_boundaries);
-    let mut delivery = contextual_delivery::DeliveryPrefix::default();
+    let mut delivery = DeliveryDecoder::default();
+    let mut intent = None;
     loop {
         let next = match stream.next_chunk() {
             Ok(chunk) => chunk,
@@ -47,31 +49,44 @@ pub(super) fn produce(
         let Some(chunk) = next else {
             break;
         };
-        if first_meaningful.is_none() && !chunk.trim().is_empty() {
-            first_meaningful = Some(elapsed_millis(started));
-        }
-        let chunk = if contextual {
+        let events = if contextual {
             delivery.push(&chunk)
         } else {
-            chunk
+            vec![DeliveryEvent::Text(chunk)]
         };
-        reply.push_str(&chunk);
-        for phrase in phrases.push(&chunk) {
-            if sender
-                .send(LlmEvent::Phrase(phrase, delivery.intent))
-                .is_err()
-            {
-                return;
+        for event in events {
+            match event {
+                DeliveryEvent::Intent(next) => {
+                    // Flush the old intention before changing it, even when
+                    // both spans arrived in the same provider chunk.
+                    if let Some(phrase) = phrases.finish() {
+                        if sender.send(LlmEvent::Phrase(phrase, intent)).is_err() {
+                            return;
+                        }
+                    }
+                    intent = Some(next);
+                }
+                DeliveryEvent::Text(text) => {
+                    if first_meaningful.is_none() && !text.trim().is_empty() {
+                        first_meaningful = Some(elapsed_millis(started));
+                    }
+                    reply.push_str(&text);
+                    for phrase in phrases.push(&text) {
+                        if sender.send(LlmEvent::Phrase(phrase, intent)).is_err() {
+                            return;
+                        }
+                    }
+                }
             }
         }
     }
     let tail = delivery.finish();
+    if first_meaningful.is_none() && !tail.trim().is_empty() {
+        first_meaningful = Some(elapsed_millis(started));
+    }
     reply.push_str(&tail);
     for phrase in phrases.push(&tail).into_iter().chain(phrases.finish()) {
-        if sender
-            .send(LlmEvent::Phrase(phrase, delivery.intent))
-            .is_err()
-        {
+        if sender.send(LlmEvent::Phrase(phrase, intent)).is_err() {
             return;
         }
     }
