@@ -181,14 +181,18 @@ impl ReviewedOwnerContext {
                     && record.is_owner_reviewed()
                     && record.current().claim().kind == ClaimKind::Preference
             })
-            .and_then(|record| {
-                match record.current().claim().statement.lines().next()?.trim() {
-                    "Выразительность: сдержанная" => Some(SpeechExpression::Restrained),
+            .and_then(
+                |record| match record.current().claim().statement.lines().next()?.trim() {
+                    "Выразительность: сдержанная" => {
+                        Some(SpeechExpression::Restrained)
+                    }
                     "Выразительность: тёплая" => Some(SpeechExpression::Warm),
-                    "Выразительность: яркая" => Some(SpeechExpression::Expressive),
+                    "Выразительность: яркая" => {
+                        Some(SpeechExpression::Expressive)
+                    }
                     _ => None,
-                }
-            });
+                },
+            );
         SpeechPerformance {
             pace: self.speech_pace(),
             expression,

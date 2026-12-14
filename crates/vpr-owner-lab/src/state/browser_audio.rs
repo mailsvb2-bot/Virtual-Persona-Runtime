@@ -171,12 +171,10 @@ impl super::OwnerLabEngine {
     }
 
     pub(super) fn reviewed_speech_performance(&self) -> vpr_integration::SpeechPerformance {
-        self.reviewed_owner_context
-            .as_ref()
-            .map_or_else(
-                vpr_integration::SpeechPerformance::default,
-                crate::owner_context::ReviewedOwnerContext::speech_performance,
-            )
+        self.reviewed_owner_context.as_ref().map_or_else(
+            vpr_integration::SpeechPerformance::default,
+            crate::owner_context::ReviewedOwnerContext::speech_performance,
+        )
     }
 
     pub(super) fn performance_tts(&self) -> Option<vpr_integration::PacedTts<'_>> {

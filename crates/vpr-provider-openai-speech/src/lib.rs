@@ -147,6 +147,54 @@ impl TtsPort for OpenAiSpeechTts {
 }
 
 impl OpenAiSpeechTts {
+    fn speech_request<'a>(
+        &'a self,
+        request: &'a TtsRequest,
+        performance: vpr_integration::SpeechPerformance,
+    ) -> SpeechRequest<'a> {
+        SpeechRequest {
+            model: &self.config.model,
+            input: &request.text,
+            voice: &self.config.voice,
+            response_format: if self.config.stream_pcm { "pcm" } else { "wav" },
+            speed: if (self.config.provider_name == "openai-speech"
+                && self.config.endpoint == "https://api.openai.com/v1/audio/speech")
+                || (is_loopback_endpoint(&self.config.endpoint)
+                    && matches!(
+                        self.config.provider_name.as_str(),
+                        "metrotrance-qwen" | "metrotrance-chatterbox" | "metrotrance-qwen-preset"
+                    ))
+            {
+                performance
+                    .pace
+                    .map(vpr_integration::SpeechPace::multiplier)
+            } else {
+                None
+            },
+            expression: if is_loopback_endpoint(&self.config.endpoint)
+                && matches!(
+                    self.config.provider_name.as_str(),
+                    "metrotrance-qwen" | "metrotrance-chatterbox"
+                ) {
+                performance
+                    .expression
+                    .map(vpr_integration::SpeechExpression::wire_name)
+            } else {
+                None
+            },
+            instructions: if self.config.provider_name == "openai-speech"
+                && self.config.endpoint == "https://api.openai.com/v1/audio/speech"
+                && self.config.model == "gpt-4o-mini-tts"
+            {
+                performance
+                    .expression
+                    .map(vpr_integration::SpeechExpression::instruction)
+            } else {
+                None
+            },
+        }
+    }
+
     fn synthesize_inner(
         &self,
         request: &TtsRequest,
@@ -169,46 +217,7 @@ impl OpenAiSpeechTts {
         if request.text.trim().is_empty() {
             return Err(invalid_response());
         }
-        let body = SpeechRequest {
-            model: &self.config.model,
-            input: &request.text,
-            voice: &self.config.voice,
-            response_format: if self.config.stream_pcm { "pcm" } else { "wav" },
-            speed: if (self.config.provider_name == "openai-speech"
-                && self.config.endpoint == "https://api.openai.com/v1/audio/speech")
-                || (is_loopback_endpoint(&self.config.endpoint)
-                    && matches!(
-                        self.config.provider_name.as_str(),
-                        "metrotrance-qwen" | "metrotrance-chatterbox" | "metrotrance-qwen-preset"
-                    ))
-            {
-                performance.pace.map(vpr_integration::SpeechPace::multiplier)
-            } else {
-                None
-            },
-            expression: if is_loopback_endpoint(&self.config.endpoint)
-                && matches!(
-                    self.config.provider_name.as_str(),
-                    "metrotrance-qwen" | "metrotrance-chatterbox"
-                )
-            {
-                performance
-                    .expression
-                    .map(vpr_integration::SpeechExpression::wire_name)
-            } else {
-                None
-            },
-            instructions: if self.config.provider_name == "openai-speech"
-                && self.config.endpoint == "https://api.openai.com/v1/audio/speech"
-                && self.config.model == "gpt-4o-mini-tts"
-            {
-                performance
-                    .expression
-                    .map(vpr_integration::SpeechExpression::instruction)
-            } else {
-                None
-            },
-        };
+        let body = self.speech_request(request, performance);
         let provider_request = self
             .client
             .post(&self.config.endpoint)
