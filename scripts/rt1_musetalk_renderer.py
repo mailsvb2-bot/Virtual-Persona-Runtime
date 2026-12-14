@@ -298,6 +298,7 @@ class MuseTalkRenderer:
         # Reuse actual silence-conditioned frames from the approved avatar.
         # Idle motion needs no new GPU work, audio, or independent media path.
         self._idle_frames = tuple(frame.copy() for frame in warmup)
+        self._upper_face_regions = _UpperFaceMotion.calibrate(self._images, self._coords)
 
     def persona_identity(self) -> tuple[str, int]:
         """Return the immutable, operator-approved Persona/asset binding."""
@@ -383,6 +384,110 @@ class MuseTalkRenderer:
             return output
 
 
+class _UpperFaceMotion:
+    """Bounded, source-calibrated 2D eyelid and brow animation.
+
+    This is image-space motion, not a 3D muscle rig. Only measured eye
+    regions are used; missing or ambiguous detection leaves the frame intact.
+    The lower face remains exclusively owned by MuseTalk.
+    """
+
+    TARGETS = {
+        "neutral": (0.0, 0.0),
+        "empathetic": (0.12, -0.07),
+        "joyful": (0.08, 0.08),
+        "serious": (0.15, -0.10),
+        "reflective": (0.09, 0.04),
+        "playful": (0.04, 0.12),
+    }
+
+    def __init__(self, regions):
+        self._regions = regions
+        self._closure = 0.0
+        self._brow = 0.0
+        self._tick = 0
+
+    @staticmethod
+    def calibrate(images, bounds):
+        import cv2
+
+        detector = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_eye_tree_eyeglasses.xml"
+        )
+        if detector.empty():
+            return ()
+        regions = []
+        # Cache by source frame index; no detection or new model inference
+        # on the live RTP path.
+        for image, box in zip(images, bounds):
+            height, width = image.shape[:2]
+            x1, y1, x2, y2 = map(int, box)
+            x1, x2 = max(0, x1), min(width, x2)
+            y1, y2 = max(0, y1), min(height, y2)
+            upper = y1 + int((y2 - y1) * 0.55)
+            if x2 - x1 < 32 or upper - y1 < 24:
+                regions.append(())
+                continue
+            gray = cv2.cvtColor(image[y1:upper, x1:x2], cv2.COLOR_BGR2GRAY)
+            detected = detector.detectMultiScale(
+                gray, scaleFactor=1.1, minNeighbors=5, minSize=(12, 12)
+            )
+            eyes = sorted(
+                [(int(x + x1 + w / 2), int(y + y1 + h / 2), int(w), int(h))
+                 for x, y, w, h in detected],
+                key=lambda eye: eye[0],
+            )
+            # Reject uncertain detections, occlusions and overlapping eyes.
+            if (len(eyes) != 2 or abs(eyes[0][1] - eyes[1][1]) > max(eyes[0][3], eyes[1][3]) * 0.4
+                    or eyes[1][0] - eyes[0][0] < max(eyes[0][2], eyes[1][2])):
+                eyes = []
+            regions.append(tuple((cx, cy, w, h, upper) for cx, cy, w, h in eyes))
+        return tuple(regions)
+
+    def apply(self, frames, start, intent):
+        if not self._regions:
+            return frames
+        import cv2
+        import numpy as np
+
+        target_closure, target_brow = self.TARGETS.get(intent, (0.0, 0.0))
+        output = []
+        for index, frame in enumerate(frames):
+            self._closure += 0.18 * (target_closure - self._closure)
+            self._brow += 0.18 * (target_brow - self._brow)
+            self._tick += 1
+            # A brief blink, tied to the video frame clock.
+            blink_phase = self._tick % 103
+            blink = (0.18, 0.42, 0.18)[blink_phase] if blink_phase < 3 else 0.0
+            eyes = self._regions[(start + index) % len(self._regions)] if self._regions else ()
+            if not eyes:
+                output.append(frame)
+                continue
+            moved = frame.copy()
+            height, width = frame.shape[:2]
+            for cx, cy, w, h, upper in eyes:
+                left, right = max(0, cx - w // 2), min(width, cx + w // 2 + 1)
+                top, bottom = max(0, cy - h), min(height, upper, cy + h // 2 + 1)
+                if right - left < 4 or bottom - top < 4:
+                    continue
+                yy, xx = np.mgrid[top:bottom, left:right].astype(np.float32)
+                dx = (xx - cx) / max(1.0, w * 0.5)
+                dy = (yy - cy) / max(1.0, h * 0.5)
+                taper = np.maximum(0.0, 1.0 - dx * dx) ** 2
+                eye_weight = taper * np.maximum(0.0, 1.0 - dy * dy) ** 2
+                brow_weight = taper * np.maximum(0.0, 1.0 - ((dy + 1.1) / 0.7) ** 2) ** 2
+                closure = min(0.48, self._closure + blink)
+                source_y = yy + eye_weight * (yy - cy) * closure
+                source_y += brow_weight * self._brow * h * 0.45
+                # Restrict displacement to the calibrated upper-face patch.
+                source_y = np.clip(source_y, top, bottom - 1)
+                patch = cv2.remap(frame, xx, source_y, cv2.INTER_LINEAR,
+                                  borderMode=cv2.BORDER_REPLICATE)
+                moved[top:bottom, left:right] = patch
+            output.append(moved)
+        return output
+
+
 class _AcousticHeadMotion:
     """Session-local, bounded head motion driven by the exact 40ms speech frames.
 
@@ -458,6 +563,9 @@ class _MuseTalkVideoTrack:
                 self._idle_frames = getattr(renderer, "_idle_frames", (self._current,))
                 self._idle_index = 0
                 self._motion = _AcousticHeadMotion()
+                self._upper_face = _UpperFaceMotion(
+                    getattr(renderer, "_upper_face_regions", ())
+                )
                 self._producer = threading.Thread(
                     target=self._process, name="musetalk-gpu-frame",
                     daemon=True,
@@ -512,6 +620,7 @@ class _MuseTalkVideoTrack:
                             continue
                         pcm = np.frombuffer(payload, dtype="<i2")
                         frames = renderer._infer(pcm, self._frame_index)
+                        frames = self._upper_face.apply(frames, self._frame_index, intent)
                         frames = self._motion.apply(frames, pcm, intent=intent)
                         self._frame_index += len(frames)
                         for frame in frames:

@@ -194,6 +194,23 @@ class MuseTalkRtpTimingTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(track.wait_quiesced(1.0))
 
 
+class UpperFaceMotionTest(unittest.TestCase):
+    def test_missing_calibration_does_not_change_frames(self):
+        import numpy as np
+        frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        motion = model._UpperFaceMotion(())
+        frames = [frame]
+        self.assertIs(motion.apply(frames, 0, "joyful"), frames)
+
+    def test_semantic_targets_are_independent_and_bounded(self):
+        targets = model._UpperFaceMotion.TARGETS
+        self.assertNotEqual(targets["joyful"], targets["serious"])
+        self.assertNotEqual(targets["empathetic"], targets["playful"])
+        for closure, brow in targets.values():
+            self.assertTrue(0 <= closure <= 0.2)
+            self.assertTrue(-0.15 <= brow <= 0.15)
+
+
 class AcousticHeadMotionTest(unittest.TestCase):
     def test_silence_preserves_frames_and_speech_motion_is_bounded(self):
         import numpy as np
