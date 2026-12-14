@@ -155,6 +155,21 @@ impl ReviewedOwnerContext {
             })
     }
 
+    pub(crate) fn speech_pace(&self) -> Option<vpr_integration::SpeechPace> {
+        use vpr_integration::SpeechPace;
+        let record = self.profile.claims().iter().find(|record| {
+            record.id().as_str() == "behavior-speech"
+                && record.is_owner_reviewed()
+                && record.current().claim().kind == ClaimKind::Preference
+        })?;
+        match record.current().claim().statement.lines().next()?.trim() {
+            "Темп: медленный" => Some(SpeechPace::Deliberate),
+            "Темп: обычный" => Some(SpeechPace::Natural),
+            "Темп: быстрый" => Some(SpeechPace::Brisk),
+            _ => None,
+        }
+    }
+
     pub(crate) fn has_reviewed_speech_style(&self) -> bool {
         self.profile.claims().iter().any(|record| {
             record.id().as_str() == "behavior-speech"

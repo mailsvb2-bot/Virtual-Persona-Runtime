@@ -109,6 +109,28 @@ impl TtsPort for OpenAiSpeechTts {
         cancellation: &dyn CancellationProbe,
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderError> {
+        self.synthesize_inner(request, None, cancellation, sink)
+    }
+
+    fn synthesize_with_pace(
+        &self,
+        request: &TtsRequest,
+        pace: vpr_integration::SpeechPace,
+        cancellation: &dyn CancellationProbe,
+        sink: &mut dyn GeneratedAudioSink,
+    ) -> Result<UsageEvidence, ProviderError> {
+        self.synthesize_inner(request, Some(pace), cancellation, sink)
+    }
+}
+
+impl OpenAiSpeechTts {
+    fn synthesize_inner(
+        &self,
+        request: &TtsRequest,
+        pace: Option<vpr_integration::SpeechPace>,
+        cancellation: &dyn CancellationProbe,
+        sink: &mut dyn GeneratedAudioSink,
+    ) -> Result<UsageEvidence, ProviderError> {
         if cancellation.is_cancelled() {
             return Err(cancelled());
         }
@@ -129,6 +151,13 @@ impl TtsPort for OpenAiSpeechTts {
             input: &request.text,
             voice: &self.config.voice,
             response_format: if self.config.stream_pcm { "pcm" } else { "wav" },
+            speed: if self.config.provider_name == "openai-speech"
+                && self.config.endpoint == "https://api.openai.com/v1/audio/speech"
+            {
+                pace.map(vpr_integration::SpeechPace::multiplier)
+            } else {
+                None
+            },
         };
         let provider_request = self
             .client
@@ -190,6 +219,8 @@ struct SpeechRequest<'a> {
     input: &'a str,
     voice: &'a str,
     response_format: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speed: Option<f32>,
 }
 
 fn read_body(

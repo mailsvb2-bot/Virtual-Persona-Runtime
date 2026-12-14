@@ -240,7 +240,7 @@ fn owner_interview_plan(detailed: bool) -> Result<InterviewPlan, OwnerCaptureErr
             ),
             (
                 "behavior-speech",
-                "Опишите свой темп речи, паузы, интонации и характерные выражения.",
+                "Начните с отдельной строки: Темп: медленный / Темп: обычный / Темп: быстрый (выберите один вариант). Далее опишите паузы, интонации и характерные выражения.",
                 ClaimKind::Preference,
             ),
             (
@@ -307,7 +307,12 @@ mod tests {
                 .unwrap();
         assert_eq!(capture.snapshot().question_count, 9);
         while let Some(question) = capture.snapshot().current_question {
-            capture.submit_answer(question.prompt).unwrap();
+            let answer = if question.claim_id == "behavior-speech" {
+                "Темп: медленный\nДелаю смысловые паузы".to_owned()
+            } else {
+                question.prompt
+            };
+            capture.submit_answer(answer).unwrap();
         }
         capture.finish_capture().unwrap();
         assert!(capture.complete_initial_review().is_err());
@@ -320,6 +325,10 @@ mod tests {
         let profile = capture.into_profile();
         let context = crate::owner_context::ReviewedOwnerContext::new(profile).unwrap();
         assert!(context.has_reviewed_speech_style());
+        assert_eq!(
+            context.speech_pace(),
+            Some(vpr_integration::SpeechPace::Deliberate)
+        );
         let instructions = context.conversation_instructions();
         assert!(instructions.contains("behavior-speech"));
         assert!(instructions.contains("behavior-reasoning"));

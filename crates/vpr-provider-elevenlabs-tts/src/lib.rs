@@ -113,6 +113,28 @@ impl TtsPort for ElevenLabsTts {
         cancellation: &dyn CancellationProbe,
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderError> {
+        self.synthesize_inner(request, None, cancellation, sink)
+    }
+
+    fn synthesize_with_pace(
+        &self,
+        request: &TtsRequest,
+        pace: vpr_integration::SpeechPace,
+        cancellation: &dyn CancellationProbe,
+        sink: &mut dyn GeneratedAudioSink,
+    ) -> Result<UsageEvidence, ProviderError> {
+        self.synthesize_inner(request, Some(pace), cancellation, sink)
+    }
+}
+
+impl ElevenLabsTts {
+    fn synthesize_inner(
+        &self,
+        request: &TtsRequest,
+        pace: Option<vpr_integration::SpeechPace>,
+        cancellation: &dyn CancellationProbe,
+        sink: &mut dyn GeneratedAudioSink,
+    ) -> Result<UsageEvidence, ProviderError> {
         if cancellation.is_cancelled() {
             return Err(cancelled());
         }
@@ -133,6 +155,9 @@ impl TtsPort for ElevenLabsTts {
             text: &request.text,
             model_id: &self.config.model,
             language_code,
+            voice_settings: pace.map(|pace| VoiceSettings {
+                speed: pace.multiplier(),
+            }),
         };
         let provider_request = self
             .client
@@ -176,6 +201,13 @@ struct SpeechRequest<'a> {
     model_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     language_code: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    voice_settings: Option<VoiceSettings>,
+}
+
+#[derive(Serialize)]
+struct VoiceSettings {
+    speed: f32,
 }
 
 /// Incremental provider PCM decoding. Frame alignment is preserved across
