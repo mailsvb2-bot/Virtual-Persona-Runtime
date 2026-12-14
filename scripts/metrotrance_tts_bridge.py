@@ -151,6 +151,35 @@ def validate_echo_wav(data: bytes) -> bool:
 
 
 
+def apply_speech_speed(wav: bytes, speed: float) -> bytes:
+    """Bounded, pitch-preserving tempo adjustment before canonical PCM delivery."""
+    if speed == 1.0:
+        return wav
+    import subprocess
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "wav", "-i", "pipe:0",
+         "-af", f"atempo={speed:.1f}", "-c:a", "pcm_s16le", "-f", "wav",
+         "pipe:1"],
+        input=wav, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=30, check=True,
+    )
+    # ffmpeg's non-seekable WAV header has unknown sizes. Rebuild the
+    # finite PCM WAV container before the existing strict Rust decoder.
+    import wave
+    with wave.open(io.BytesIO(result.stdout), "rb") as source:
+        pcm = source.readframes(source.getnframes())
+        output = io.BytesIO()
+        with wave.open(output, "wb") as target:
+            target.setnchannels(source.getnchannels())
+            target.setsampwidth(source.getsampwidth())
+            target.setframerate(source.getframerate())
+            target.writeframes(pcm)
+    data = output.getvalue()
+    if len(data) > MAX_WAV_BYTES or not validate_echo_wav(data):
+        raise RuntimeError("tempo transform returned invalid WAV")
+    return data
+
+
 def piper_pcm_parts(phrase, synthesizer):
     """Yield validated sentence PCM, without buffering the full utterance."""
     sentences = re.findall(r"[^.!?…]+[.!?…]*", phrase)
@@ -288,6 +317,14 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                     # silently render with a different voice.
                     if payload.get("voice") not in ("local", configured):
                         return self.send_error_code(400, "preset_voice_mismatch")
+                speed = payload.get("speed", 1.0)
+                if (type(speed) not in (int, float)
+                        or speed not in (0.9, 1.0, 1.1)):
+                    return self.send_error_code(400, "invalid_speed")
+                if speed != 1.0 and provider_id not in (
+                    "metrotrance-qwen", "metrotrance-chatterbox", "metrotrance-qwen-preset"
+                ):
+                    return self.send_error_code(400, "unsupported_speed")
                 stream_pcm = provider_id == "piper" and payload.get("response_format") == "pcm"
                 if not stream_pcm and payload.get("response_format", "wav") != "wav":
                     return self.send_error_code(400, "wav_required")
@@ -299,6 +336,10 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                     if stream_pcm:
                         return self.send_piper_pcm(phrase, synthesizer)
                     wav = synthesizer(phrase)
+                    if speed != 1.0:
+                        if not validate_echo_wav(wav):
+                            return self.send_error_code(502, "invalid_audio")
+                        wav = apply_speech_speed(wav, speed)
                 finally:
                     inference_slot.release()
                 if not validate_echo_wav(wav):

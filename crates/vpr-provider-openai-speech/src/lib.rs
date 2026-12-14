@@ -151,8 +151,13 @@ impl OpenAiSpeechTts {
             input: &request.text,
             voice: &self.config.voice,
             response_format: if self.config.stream_pcm { "pcm" } else { "wav" },
-            speed: if self.config.provider_name == "openai-speech"
-                && self.config.endpoint == "https://api.openai.com/v1/audio/speech"
+            speed: if (self.config.provider_name == "openai-speech"
+                && self.config.endpoint == "https://api.openai.com/v1/audio/speech")
+                || (is_loopback_endpoint(&self.config.endpoint)
+                    && matches!(
+                        self.config.provider_name.as_str(),
+                        "metrotrance-qwen" | "metrotrance-chatterbox" | "metrotrance-qwen-preset"
+                    ))
             {
                 pace.map(vpr_integration::SpeechPace::multiplier)
             } else {
