@@ -79,13 +79,12 @@ class MeshMotion:
                    approved_bytes(config["rig"], config["rig_sha256"], 128 * 1024**2),
                    approved_bytes(config["flame"], config["flame_sha256"], 128 * 1024**2))
 
-    def apply(self, frames, pcm, intent, regions, start, stop):
+    def apply(self, frames, pcm, intent, regions, start, stop, *, weights=None):
         import cv2
         if stop.is_set():
             return frames
-        _, weights = execute_sdk(self.config["executable"], self.config["executable_sha256"],
-                                 self.config["model"], pcm.tobytes(), self.mapping.shape[1],
-                                 emotions=self.config["emotions"][intent or "neutral"], timeout=3)
+        if weights is None:
+            raise RuntimeError("canonical native stream weights required")
         if stop.is_set():
             return frames
         if len(weights) != len(frames):

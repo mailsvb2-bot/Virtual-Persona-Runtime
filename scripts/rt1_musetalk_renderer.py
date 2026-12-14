@@ -693,67 +693,97 @@ class _MuseTalkVideoTrack:
 
             def _process(self):
                 import numpy as np
+                from collections import deque
+                stream = None
+                pending = deque()
+                weights = deque()
+                mesh_motion = getattr(renderer, "_mesh_motion", None)
+
+                def publish(payload, intent, native_weights=None):
+                    pcm = np.frombuffer(payload, dtype="<i2")
+                    frames = renderer._infer(pcm, self._frame_index)
+                    if mesh_motion is not None:
+                        frames = mesh_motion.apply(
+                            frames, pcm, intent, renderer._landmark_regions,
+                            self._frame_index, self._stop, weights=native_weights
+                        )
+                    else:
+                        frames = self._upper_face.apply(
+                            frames, self._frame_index, intent,
+                            landmark_cheeks=bool(getattr(renderer, "_landmark_regions", ()))
+                        )
+                        frames = self._landmark_motion.apply(frames, self._frame_index, intent)
+                    frames = self._motion.apply(frames, pcm, intent=intent)
+                    self._frame_index += len(frames)
+                    for frame in frames:
+                        if self._stop.is_set():
+                            return
+                        try:
+                            self._frames.put(frame, timeout=0.2)
+                        except queue.Full:
+                            raise _TrackTransportBackpressure("MuseTalk frame backlog exceeded")
+                    if self._stop.is_set():
+                        return
+                    audio = self._audio_track
+                    if audio is None:
+                        raise _TrackTransportBackpressure("MuseTalk session audio sender not bound")
+                    try:
+                        audio.push_pcm(payload)
+                    except Exception as error:
+                        raise _TrackTransportBackpressure("MuseTalk session audio sender rejected PCM") from error
+
+                def release_ready():
+                    while pending and len(weights) >= 10 and not self._stop.is_set():
+                        payload, intent = pending.popleft()
+                        publish(payload, intent, np.asarray([weights.popleft() for _ in range(10)]))
+
+                def drain():
+                    nonlocal stream
+                    if stream is None:
+                        return
+                    try:
+                        weights.extend(stream.request(b"", self._stop))
+                        release_ready()
+                        if pending or weights:
+                            raise RuntimeError("native stream did not match canonical PCM timeline")
+                    finally:
+                        stream.close()
+                        stream = None
+
                 try:
                     while not self._stop.is_set():
                         try:
-                            payload, intent = self._chunks.get(timeout=0.1)
+                            payload, intent = self._chunks.get(timeout=0.15)
                         except queue.Empty:
+                            if stream is not None:
+                                drain()
                             self._motion.reset()
                             continue
-                        pcm = np.frombuffer(payload, dtype="<i2")
-                        frames = renderer._infer(pcm, self._frame_index)
-                        mesh_motion = getattr(renderer, "_mesh_motion", None)
-                        if mesh_motion is not None:
-                            frames = mesh_motion.apply(
-                                frames, pcm, intent, renderer._landmark_regions,
-                                self._frame_index, self._stop
-                            )
-                        else:
-                            frames = self._upper_face.apply(
-                                frames, self._frame_index, intent,
-                                landmark_cheeks=bool(getattr(renderer, "_landmark_regions", ()))
-                            )
-                            frames = self._landmark_motion.apply(frames, self._frame_index, intent)
-                        frames = self._motion.apply(frames, pcm, intent=intent)
-                        self._frame_index += len(frames)
-                        for frame in frames:
-                            if self._stop.is_set():
-                                return
-                            try:
-                                self._frames.put(frame, timeout=0.2)
-                            except queue.Full:
-                                raise _TrackTransportBackpressure("MuseTalk frame backlog exceeded")
-                        if self._stop.is_set():
-                            return
-                        # Hold audio until its real inferred lip-sync frames
-                        # have been queued; audio/video now become available
-                        # to the EXISTING aiortc senders together.
-                        audio = self._audio_track
-                        if audio is None:
-                            # A missing binding is a bad session allocation,
-                            # not evidence of a failed shared CUDA model.
-                            raise _TrackTransportBackpressure(
-                                "MuseTalk session audio sender not bound"
-                            )
-                        try:
-                            audio.push_pcm(payload)
-                        except Exception as error:
-                            # The sender is an independently owned transport.
-                            # Regardless of its local exception class, it must
-                            # not poison the shared GPU model for other visitors.
-                            raise _TrackTransportBackpressure(
-                                "MuseTalk session audio sender rejected PCM"
-                            ) from error
+                        if mesh_motion is None:
+                            publish(payload, intent)
+                            continue
+                        from rt1_musetalk_sdk_stream import SdkStream
+                        intent = intent or "neutral"
+                        if stream is not None and stream.intent != intent:
+                            drain()
+                        if stream is None:
+                            stream = SdkStream(mesh_motion.config, mesh_motion.mapping.shape[1], intent)
+                        pending.append((payload, intent))
+                        weights.extend(stream.request(payload, self._stop))
+                        release_ready()
+                        if len(pending) > 8 or len(weights) > 80:
+                            raise RuntimeError("native stream lookahead exceeded bound")
                 except Exception as error:
-                    self._failed = error
-                    if isinstance(error, _TrackTransportBackpressure):
-                        LOG.warning(
-                            "MuseTalk session transport failed; canonical "
-                            "STOP reconciliation required", exc_info=True
-                        )
-                    else:
-                        renderer._healthy = False
-                        LOG.exception("MuseTalk model inference failed; renderer not ready")
+                    if not self._stop.is_set():
+                        self._failed = error
+                        if isinstance(error, _TrackTransportBackpressure):
+                            LOG.warning("MuseTalk session transport failed; canonical STOP reconciliation required", exc_info=True)
+                        else:
+                            renderer._healthy = False
+                            LOG.exception("MuseTalk model inference failed; renderer not ready")
+                finally:
+                    if stream is not None:
+                        stream.close()
 
             def render_failed(self) -> bool:
                 """Expose asynchronous GPU/transport failures to the ONE ledger owner."""
