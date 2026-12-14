@@ -15,17 +15,20 @@ via digest_tree(), independently approve reference and manifest.
 Required variables: RT1_FLASHHEAD_ROOT, RT1_FLASHHEAD_MODELS,
 RT1_FLASHHEAD_MODELS_SHA256, RT1_FLASHHEAD_WAV2VEC,
 RT1_FLASHHEAD_WAV2VEC_SHA256, RT1_FLASHHEAD_ENVIRONMENT_SHA256,
-RT1_FLASHHEAD_CANDIDATE_DIR, RT1_FLASHHEAD_AVATAR_SHA256,
+RT1_FLASHHEAD_PREPARATION_JOB, RT1_FLASHHEAD_REFERENCE_SHA256,
+VPR_PREPARATION_DIRECTORY, VPR_PREPARATION_OWNER,
+VPR_PREPARATION_CONFIGURATION_SHA256, RT1_FLASHHEAD_AVATAR_SHA256,
 RT1_FLASHHEAD_PERSONA_ID, RT1_FLASHHEAD_PERSONA_VERSION,
 VPR_PREPARATION_ENCRYPTED_VOLUME=true. Candidate manifest format is validated
 in create_flashhead_renderer; private reference.png and candidate.json,
 hash of manifest is avatar digest. The canonical owner approval must match
 this digest, not a MuseTalk digest. No public promotion is implied.
 
-Known limitations: separate FlashHead candidate preparation/enrollment owner
-integration not yet implemented; no GPU acceptance; single session per worker;
+Known limitations: owner-side model descriptor and enrollment selection not yet implemented; no GPU acceptance; single session per worker;
 native window can increase first-frame delay; idle uses warmup silence frames,
 not live listener behavior. SpeechIntent is not a supported explicit emotion
 control in upstream. Rights review required for all weights including VAE.
 Do not enable on a public worker without canonical candidate lifecycle,
 revocation/deletion, budget and acceptance evidence.
+
+Preparation uses the existing authenticated worker with RT1_PREPARATION_MODEL=soulx-flashhead-lite. It writes the canonical job receipt and candidate in the existing job folder and respects the same live lease and revocation path. The original upload digest and normalized PNG digest are distinct. CPU preparation does not establish GPU readiness. Do not route owner requests until the Rust provider descriptor and model selection are explicitly wired.

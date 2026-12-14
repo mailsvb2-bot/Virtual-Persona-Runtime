@@ -180,7 +180,13 @@ def create_flashhead_renderer():
     require_pin(digest_tree(wav),env["RT1_FLASHHEAD_WAV2VEC_SHA256"])
     if env.get("VPR_PREPARATION_ENCRYPTED_VOLUME") != "true":
         raise ValueError("encrypted candidate volume required")
-    folder = Path(env["RT1_FLASHHEAD_CANDIDATE_DIR"])
+    job = env["RT1_FLASHHEAD_PREPARATION_JOB"]
+    if not re.fullmatch(r"[0-9a-f]{32}",job):
+        raise ValueError("invalid FlashHead preparation job")
+    base = Path(env["VPR_PREPARATION_DIRECTORY"])
+    if base.is_symlink() or not base.is_dir() or base.stat().st_mode & 0o077:
+        raise ValueError("private preparation directory required")
+    folder = base/job
     if folder.is_symlink() or not folder.is_dir() or folder.stat().st_mode & 0o077:
         raise ValueError("private FlashHead candidate directory required")
     lease = os.fdopen(os.open(folder/".live.lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600),"r+b")
@@ -189,14 +195,16 @@ def create_flashhead_renderer():
         marker = folder/"revoked"
         if marker.exists():
             raise ValueError("FlashHead candidate revoked")
-        manifest = folder/"candidate.json"
-        reference = folder/"reference.png"
+        candidate = folder/"candidate"
+        from rt1_flashhead_preparation import candidate_digest
+        manifest = candidate/"candidate.json"
+        reference = candidate/"reference.png"
         if any(p.is_symlink() or not p.is_file() for p in (manifest,reference)):
             raise ValueError("invalid FlashHead candidate files")
         if manifest.stat().st_size > 16384 or reference.stat().st_size > 2*1024*1024:
             raise ValueError("FlashHead candidate size exceeded")
         raw = manifest.read_bytes()
-        digest = hashlib.sha256(raw).hexdigest()
+        digest = candidate_digest(candidate)
         require_pin(digest,env["RT1_FLASHHEAD_AVATAR_SHA256"])
         data = json.loads(raw)
         persona_id = env["RT1_FLASHHEAD_PERSONA_ID"]
@@ -206,7 +214,13 @@ def create_flashhead_renderer():
                     "models_sha256":env["RT1_FLASHHEAD_MODELS_SHA256"],
                     "wav2vec_sha256":env["RT1_FLASHHEAD_WAV2VEC_SHA256"],
                     "environment_sha256":env["RT1_FLASHHEAD_ENVIRONMENT_SHA256"],
-                    "reference_sha256":hashlib.sha256(reference.read_bytes()).hexdigest()}
+                    "owner_id":env["VPR_PREPARATION_OWNER"],"job_id":job,
+                    "configuration_sha256":env["VPR_PREPARATION_CONFIGURATION_SHA256"],
+                    "reference_sha256":env["RT1_FLASHHEAD_REFERENCE_SHA256"],
+                    "prepared_reference_sha256":hashlib.sha256(reference.read_bytes()).hexdigest()}
+        receipt = json.loads((folder/"receipt.json").read_text())
+        if any(receipt.get(k)!=expected[k] for k in ("owner_id","job_id","persona_id","persona_version","configuration_sha256","reference_sha256")) or receipt.get("state")!="created" or receipt.get("avatar_sha256")!=digest:
+            raise ValueError("FlashHead canonical receipt mismatch")
         if data != expected or not persona_id.strip() or version<1:
             raise ValueError("FlashHead candidate identity/configuration mismatch")
         # Reject unapproved reference dimensions before GPU decode.
