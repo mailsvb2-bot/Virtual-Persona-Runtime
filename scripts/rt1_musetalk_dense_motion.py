@@ -63,6 +63,8 @@ class DenseDetector:
         from mediapipe.tasks.python import vision
         from mediapipe.tasks.python import BaseOptions
         self._mp = mp
+        from rt1_musetalk_spatial_geometry import SpatialCalibration
+        self._spatial = SpatialCalibration()
         self._detector = vision.FaceLandmarker.create_from_options(
             vision.FaceLandmarkerOptions(
                 base_options=BaseOptions(model_asset_buffer=raw),
@@ -84,7 +86,15 @@ class DenseDetector:
                 or len(result.face_landmarks[0]) != 478
                 or len(result.face_blendshapes) != 1):
             return None
-        return scores(result.face_blendshapes[0])
+        observation = scores(result.face_blendshapes[0])
+        if observation is None:
+            return None
+        landmarks = [(point.x, point.y, point.z) for point in result.face_landmarks[0]]
+        self._spatial.add(landmarks, frame.shape[1] / frame.shape[0])
+        return observation
+
+    def spatial_profile(self):
+        return self._spatial.finish()
 
     def close(self):
         self._detector.close()

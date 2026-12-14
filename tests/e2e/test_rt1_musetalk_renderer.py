@@ -194,6 +194,41 @@ class MuseTalkRtpTimingTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(track.wait_quiesced(1.0))
 
 
+class SpatialGeometryTest(unittest.TestCase):
+    def test_similarity_recovers_proper_spatial_transform(self):
+        import numpy as np
+        from rt1_musetalk_spatial_geometry import similarity
+        points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1.]])
+        rotation = np.array([[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]])
+        target = 1.5 * points @ rotation + [2, 3, 4]
+        scale, fitted_rotation, translation = similarity(points, target)
+        np.testing.assert_allclose(scale * points @ fitted_rotation + translation, target)
+        self.assertAlmostEqual(np.linalg.det(fitted_rotation), 1.0)
+
+    def test_spatial_profile_aggregates_and_validates_geometry(self):
+        import numpy as np
+        from rt1_musetalk_spatial_geometry import SpatialCalibration, validate_shape
+        points = np.random.default_rng(42).uniform(0.1, 0.7, (478, 3))
+        calibration = SpatialCalibration()
+        for _ in range(30):
+            self.assertTrue(calibration.add(points, 1.0))
+        result = validate_shape(calibration.finish())
+        self.assertEqual(result.shape, (478, 3))
+        self.assertAlmostEqual(np.linalg.norm(result[33] - result[263]), 1.0, places=5)
+
+    def test_linear_mesh_fit_uses_real_correspondence_and_basis(self):
+        import numpy as np
+        from rt1_musetalk_spatial_geometry import retarget_mesh
+        vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1.],
+                             [1, 1, 1.]])
+        basis = np.zeros((5, 3, 1))
+        basis[4, 2, 0] = 0.2
+        target = vertices + basis[:, :, 0]
+        fitted, coefficients = retarget_mesh(vertices, np.arange(5), target, basis)
+        self.assertGreater(coefficients[0], 0)
+        self.assertLess(np.linalg.norm(fitted - target), np.linalg.norm(vertices - target))
+
+
 class DenseMotionTest(unittest.TestCase):
     def test_channels_preserve_independent_observed_amplitude(self):
         import numpy as np

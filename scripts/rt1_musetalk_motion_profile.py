@@ -117,6 +117,7 @@ def extract(video, expected_digest, *, dense_model=None, dense_pin=None):
                 from rt1_musetalk_dense_motion import summarize
                 profile["dense_channels"] = summarize(best_dense)
                 profile["dense_model_sha256"] = dense_pin
+                profile["spatial_geometry"] = dense.spatial_profile()
             return profile
         finally:
             cap.release()
@@ -130,10 +131,10 @@ def load_approved(persona, version, avatar_digest):
     if not path and not pin:
         return None
     file = Path(path)
-    if not digest(pin) or file.is_symlink() or not file.is_file() or file.stat().st_size > 8192:
+    if not digest(pin) or file.is_symlink() or not file.is_file() or file.stat().st_size > 65536:
         raise RuntimeError("approved facial dynamics profile required")
     raw = file.read_bytes()
-    if len(raw) > 8192 or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), pin):
+    if len(raw) > 65536 or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), pin):
         raise RuntimeError("facial dynamics profile digest mismatch")
     profile = json.loads(raw)
     if (profile.get("schema") != 1 or profile.get("persona_id") != persona
@@ -163,6 +164,11 @@ def load_approved(persona, version, avatar_digest):
                 value = entry[key]
                 if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
                     raise RuntimeError("invalid dense facial motion coefficient")
+    if "spatial_geometry" in profile:
+        from rt1_musetalk_spatial_geometry import validate_shape
+        validate_shape(profile["spatial_geometry"])
+        if "dense_channels" not in profile:
+            raise RuntimeError("spatial calibration requires dense observations")
     if type(profile.get("observations")) is not int or not 30 <= profile["observations"] <= MAX_SAMPLES:
         raise RuntimeError("insufficient facial dynamics evidence")
     return profile
