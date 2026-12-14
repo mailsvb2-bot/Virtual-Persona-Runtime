@@ -109,7 +109,12 @@ impl TtsPort for OpenAiSpeechTts {
         cancellation: &dyn CancellationProbe,
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderError> {
-        self.synthesize_inner(request, None, cancellation, sink)
+        self.synthesize_inner(
+            request,
+            vpr_integration::SpeechPerformance::default(),
+            cancellation,
+            sink,
+        )
     }
 
     fn synthesize_with_pace(
@@ -119,7 +124,25 @@ impl TtsPort for OpenAiSpeechTts {
         cancellation: &dyn CancellationProbe,
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderError> {
-        self.synthesize_inner(request, Some(pace), cancellation, sink)
+        self.synthesize_inner(
+            request,
+            vpr_integration::SpeechPerformance {
+                pace: Some(pace),
+                expression: None,
+            },
+            cancellation,
+            sink,
+        )
+    }
+
+    fn synthesize_with_performance(
+        &self,
+        request: &TtsRequest,
+        performance: vpr_integration::SpeechPerformance,
+        cancellation: &dyn CancellationProbe,
+        sink: &mut dyn GeneratedAudioSink,
+    ) -> Result<UsageEvidence, ProviderError> {
+        self.synthesize_inner(request, performance, cancellation, sink)
     }
 }
 
@@ -127,7 +150,7 @@ impl OpenAiSpeechTts {
     fn synthesize_inner(
         &self,
         request: &TtsRequest,
-        pace: Option<vpr_integration::SpeechPace>,
+        performance: vpr_integration::SpeechPerformance,
         cancellation: &dyn CancellationProbe,
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderError> {
@@ -159,7 +182,29 @@ impl OpenAiSpeechTts {
                         "metrotrance-qwen" | "metrotrance-chatterbox" | "metrotrance-qwen-preset"
                     ))
             {
-                pace.map(vpr_integration::SpeechPace::multiplier)
+                performance.pace.map(vpr_integration::SpeechPace::multiplier)
+            } else {
+                None
+            },
+            expression: if is_loopback_endpoint(&self.config.endpoint)
+                && matches!(
+                    self.config.provider_name.as_str(),
+                    "metrotrance-qwen" | "metrotrance-chatterbox"
+                )
+            {
+                performance
+                    .expression
+                    .map(vpr_integration::SpeechExpression::wire_name)
+            } else {
+                None
+            },
+            instructions: if self.config.provider_name == "openai-speech"
+                && self.config.endpoint == "https://api.openai.com/v1/audio/speech"
+                && self.config.model == "gpt-4o-mini-tts"
+            {
+                performance
+                    .expression
+                    .map(vpr_integration::SpeechExpression::instruction)
             } else {
                 None
             },
@@ -226,6 +271,10 @@ struct SpeechRequest<'a> {
     response_format: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     speed: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expression: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instructions: Option<&'static str>,
 }
 
 fn read_body(

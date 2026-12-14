@@ -89,7 +89,7 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
         read_bound_reference(reference, reference_sha256)
     lock = threading.Lock()
 
-    def synthesize(text: str) -> bytes:
+    def synthesize(text: str, *, expression=None) -> bytes:
         # The studio workflow is disk-oriented. Keep its temporary outputs
         # isolated, choose one take for latency, and never persist caller text.
         with lock, tempfile.TemporaryDirectory(prefix="vpr-metrotrance-") as temp:
@@ -98,9 +98,12 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
                 # Consume the exact checked bytes, not a mutable source path.
                 selected = Path(temp) / "reference.wav"
                 selected.write_bytes(read_bound_reference(reference, reference_sha256))
+            performance = {"takes_per_chunk": 1}
+            if expression is not None:
+                performance.update(expression_performance(expression))
             files = provider.synthesize_chunks(
                 [text], Path(temp), selected, reference_text,
-                performance={"takes_per_chunk": 1},
+                performance=performance,
             )
             if len(files) != 1:
                 raise RuntimeError("MetroTrance did not generate exactly one phrase")
@@ -117,6 +120,17 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
         # by synthesis. It never uploads or returns the biometric sample.
         synthesize.reference_probe = lambda: read_bound_reference(reference, reference_sha256)
     return synthesize
+
+
+def expression_performance(expression):
+    """Map reviewed modes to the existing MetroTrance provider contract."""
+    profiles = {
+        "restrained": ("neutral", 25),
+        "warm": ("warm_natural", 55),
+        "expressive": ("studio_melodic", 80),
+    }
+    profile, expressiveness = profiles[expression]
+    return {"profile": profile, "expressiveness": expressiveness}
 
 
 def read_bound_reference(path: Path, expected: str) -> bytes:
@@ -317,6 +331,13 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                     # silently render with a different voice.
                     if payload.get("voice") not in ("local", configured):
                         return self.send_error_code(400, "preset_voice_mismatch")
+                expression = payload.get("expression")
+                if expression is not None and (
+                    not isinstance(expression, str)
+                    or expression not in ("restrained", "warm", "expressive")
+                    or provider_id not in ("metrotrance-qwen", "metrotrance-chatterbox")
+                ):
+                    return self.send_error_code(400, "invalid_expression")
                 speed = payload.get("speed", 1.0)
                 if (type(speed) not in (int, float)
                         or speed not in (0.9, 1.0, 1.1)):
@@ -335,7 +356,8 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                 try:
                     if stream_pcm:
                         return self.send_piper_pcm(phrase, synthesizer)
-                    wav = synthesizer(phrase)
+                    wav = (synthesizer(phrase, expression=expression)
+                           if expression is not None else synthesizer(phrase))
                     if speed != 1.0:
                         if not validate_echo_wav(wav):
                             return self.send_error_code(502, "invalid_audio")

@@ -170,6 +170,31 @@ impl ReviewedOwnerContext {
         }
     }
 
+    pub(crate) fn speech_performance(&self) -> vpr_integration::SpeechPerformance {
+        use vpr_integration::{SpeechExpression, SpeechPerformance};
+        let expression = self
+            .profile
+            .claims()
+            .iter()
+            .find(|record| {
+                record.id().as_str() == "behavior-expression"
+                    && record.is_owner_reviewed()
+                    && record.current().claim().kind == ClaimKind::Preference
+            })
+            .and_then(|record| {
+                match record.current().claim().statement.lines().next()?.trim() {
+                    "Выразительность: сдержанная" => Some(SpeechExpression::Restrained),
+                    "Выразительность: тёплая" => Some(SpeechExpression::Warm),
+                    "Выразительность: яркая" => Some(SpeechExpression::Expressive),
+                    _ => None,
+                }
+            });
+        SpeechPerformance {
+            pace: self.speech_pace(),
+            expression,
+        }
+    }
+
     pub(crate) fn has_reviewed_speech_style(&self) -> bool {
         self.profile.claims().iter().any(|record| {
             record.id().as_str() == "behavior-speech"

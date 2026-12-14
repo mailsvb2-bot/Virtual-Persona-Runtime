@@ -170,10 +170,19 @@ impl super::OwnerLabEngine {
                 && self.tts.is_some())
     }
 
-    pub(super) fn reviewed_speech_pace(&self) -> Option<vpr_integration::SpeechPace> {
+    pub(super) fn reviewed_speech_performance(&self) -> vpr_integration::SpeechPerformance {
         self.reviewed_owner_context
             .as_ref()
-            .and_then(crate::owner_context::ReviewedOwnerContext::speech_pace)
+            .map_or_else(
+                vpr_integration::SpeechPerformance::default,
+                crate::owner_context::ReviewedOwnerContext::speech_performance,
+            )
+    }
+
+    pub(super) fn performance_tts(&self) -> Option<vpr_integration::PacedTts<'_>> {
+        self.tts.as_deref().map(|tts| {
+            vpr_integration::PacedTts::with_performance(tts, self.reviewed_speech_performance())
+        })
     }
 
     pub(super) fn deliver_stream_phrase(
@@ -182,10 +191,7 @@ impl super::OwnerLabEngine {
         handle: Option<&vpr_runtime::RealtimeAvatarHandle>,
         phrase: &str,
     ) -> Result<StreamPhraseDelivery, LabError> {
-        let paced = self
-            .tts
-            .as_deref()
-            .map(|tts| vpr_integration::PacedTts::new(tts, self.reviewed_speech_pace()));
+        let paced = self.performance_tts();
         let tts = paced.as_ref().map(|tts| tts as &dyn TtsPort);
         if let Some(handle) = handle {
             let (delivery, command, timings) = super::voice_delivery::deliver_phrase(

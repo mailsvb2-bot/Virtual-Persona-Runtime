@@ -418,10 +418,7 @@ impl OwnerLabEngine {
 
         turn.begin_output().map_err(LabError::Runtime)?;
         let avatar_started = Instant::now();
-        let paced = self
-            .tts
-            .as_deref()
-            .map(|tts| vpr_integration::PacedTts::new(tts, self.reviewed_speech_pace()));
+        let paced = self.performance_tts();
         let (delivery, client_command, audio_timings) = deliver_phrase(
             turn,
             self.provider.as_ref(),
