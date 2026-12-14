@@ -62,13 +62,10 @@ impl PreparationStatus {
             && self.state == "validating"
             && self.dispatch_unresolved
             && self.configuration_sha256.is_some()
-            && self
-                .external_operation_id
-                .as_ref()
-                .is_some_and(|id| {
-                    id == &format!("musetalk:{}", self.job_id)
-                        || id == &format!("flashhead:{}", self.job_id)
-                })
+            && self.external_operation_id.as_ref().is_some_and(|id| {
+                id == &format!("musetalk:{}", self.job_id)
+                    || id == &format!("flashhead:{}", self.job_id)
+            })
             && self.resource_id.as_ref().is_some_and(|id| {
                 id.len() == 64
                     && id

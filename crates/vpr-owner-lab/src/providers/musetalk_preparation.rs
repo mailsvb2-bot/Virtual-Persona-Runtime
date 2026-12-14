@@ -249,7 +249,12 @@ mod model_tests {
         });
         let legacy: MuseTalkPreparationProfile = serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(legacy.model, AppearancePreparationModel::MuseTalk);
-        assert!(serde_json::to_value(&legacy).unwrap().get("model").is_none());
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("model")
+                .is_none()
+        );
         let mut selected = raw;
         selected["model"] = "soulx-flashhead-lite".into();
         let flash: MuseTalkPreparationProfile = serde_json::from_value(selected).unwrap();

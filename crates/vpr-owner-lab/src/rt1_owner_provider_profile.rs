@@ -42,7 +42,10 @@ pub(crate) struct RetiredPreparationProfile {
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MuseTalkPreparationProfile {
-    #[serde(default, skip_serializing_if = "AppearancePreparationModel::is_musetalk")]
+    #[serde(
+        default,
+        skip_serializing_if = "AppearancePreparationModel::is_musetalk"
+    )]
     pub model: AppearancePreparationModel,
     pub endpoint: String,
     pub token: String,
@@ -60,6 +63,8 @@ pub enum AppearancePreparationModel {
 }
 
 impl AppearancePreparationModel {
+    // Serde skip_serializing_if requires a borrowed field.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
     fn is_musetalk(&self) -> bool {
         *self == Self::MuseTalk
     }

@@ -45,18 +45,23 @@ pub(super) fn clear_rt1_owner(owner_id: Option<&str>) -> Result<(), Box<dyn Erro
 }
 
 /// Existing operator credential UI; no HTTP credential mutation.
-pub(super) fn set_rt1_appearance(owner_id: Option<&str>) -> Result<(), Box<dyn Error + Send + Sync>> {
+pub(super) fn set_rt1_appearance(
+    owner_id: Option<&str>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let owner_id = owner_id.ok_or("canonical owner ID required")?;
-    let mut profile = load_owner_provider_profile(owner_id)?
-        .ok_or("existing owner profile required")?;
-    if prompt_line("Confirm publication paused/unpublished and canonical STOP verified (yes): ")? != "yes" {
+    let mut profile =
+        load_owner_provider_profile(owner_id)?.ok_or("existing owner profile required")?;
+    if prompt_line("Confirm publication paused/unpublished and canonical STOP verified (yes): ")?
+        != "yes"
+    {
         return Err("appearance route unchanged".into());
     }
-    let model = match prompt_line("Appearance model (musetalk-v15/soulx-flashhead-lite): ")?.as_str() {
-        "musetalk-v15" => AppearancePreparationModel::MuseTalk,
-        "soulx-flashhead-lite" => AppearancePreparationModel::FlashHead,
-        _ => return Err("unsupported appearance model".into()),
-    };
+    let model =
+        match prompt_line("Appearance model (musetalk-v15/soulx-flashhead-lite): ")?.as_str() {
+            "musetalk-v15" => AppearancePreparationModel::MuseTalk,
+            "soulx-flashhead-lite" => AppearancePreparationModel::FlashHead,
+            _ => return Err("unsupported appearance model".into()),
+        };
     profile.select_appearance_preparation(MuseTalkPreparationProfile {
         model,
         endpoint: prompt_line("Owner preparation HTTPS endpoint: ")?,
@@ -64,6 +69,8 @@ pub(super) fn set_rt1_appearance(owner_id: Option<&str>) -> Result<(), Box<dyn E
         configuration_sha256: prompt_line("Approved preparation configuration SHA-256: ")?,
     })?;
     save_owner_provider_profile(owner_id, &profile)?;
-    println!("Preparation route saved. Previous credentials retained for cleanup. New candidate approval required.");
+    println!(
+        "Preparation route saved. Previous credentials retained for cleanup. New candidate approval required."
+    );
     Ok(())
 }

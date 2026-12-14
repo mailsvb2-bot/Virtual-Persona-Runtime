@@ -348,4 +348,3 @@ fn flashhead_candidate_retains_external_cleanup_fence() {
         .unwrap();
     assert!(attempts.require_resolved(ReferenceKind::Appearance).is_ok());
 }
-
