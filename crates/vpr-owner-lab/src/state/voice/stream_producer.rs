@@ -1,8 +1,8 @@
-use std::sync::mpsc::SyncSender;
 use super::{
     ActiveTurn, Instant, LlmPort, LlmRequest, ProviderExecutionError, RealtimePhraseBuffer,
     UsageEvidence, contextual_delivery, elapsed_millis,
 };
+use std::sync::mpsc::SyncSender;
 
 pub(super) enum LlmEvent {
     Phrase(String, Option<vpr_integration::SpeechIntent>),

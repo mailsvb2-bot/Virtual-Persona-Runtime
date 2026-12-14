@@ -112,6 +112,7 @@ impl TtsPort for OpenAiSpeechTts {
         self.synthesize_inner(
             request,
             vpr_integration::SpeechPerformance::default(),
+            None,
             cancellation,
             sink,
         )
@@ -130,6 +131,7 @@ impl TtsPort for OpenAiSpeechTts {
                 pace: Some(pace),
                 expression: None,
             },
+            None,
             cancellation,
             sink,
         )
@@ -142,7 +144,18 @@ impl TtsPort for OpenAiSpeechTts {
         cancellation: &dyn CancellationProbe,
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderError> {
-        self.synthesize_inner(request, performance, cancellation, sink)
+        self.synthesize_inner(request, performance, None, cancellation, sink)
+    }
+
+    fn synthesize_with_intent(
+        &self,
+        request: &TtsRequest,
+        performance: vpr_integration::SpeechPerformance,
+        intent: Option<vpr_integration::SpeechIntent>,
+        cancellation: &dyn CancellationProbe,
+        sink: &mut dyn GeneratedAudioSink,
+    ) -> Result<UsageEvidence, ProviderError> {
+        self.synthesize_inner(request, performance, intent, cancellation, sink)
     }
 }
 
@@ -151,6 +164,7 @@ impl OpenAiSpeechTts {
         &'a self,
         request: &'a TtsRequest,
         performance: vpr_integration::SpeechPerformance,
+        intent: Option<vpr_integration::SpeechIntent>,
     ) -> SpeechRequest<'a> {
         let contour = vpr_integration::PhraseContour::from_text(&request.text);
         SpeechRequest {
@@ -193,12 +207,28 @@ impl OpenAiSpeechTts {
             } else {
                 None
             },
+            intent: if performance.expression.is_some()
+                && is_loopback_endpoint(&self.config.endpoint)
+                && matches!(
+                    self.config.provider_name.as_str(),
+                    "metrotrance-qwen" | "metrotrance-chatterbox"
+                ) {
+                intent.map(vpr_integration::SpeechIntent::wire_name)
+            } else {
+                None
+            },
             instructions: if self.config.provider_name == "openai-speech"
                 && self.config.endpoint == "https://api.openai.com/v1/audio/speech"
                 && self.config.model == "gpt-4o-mini-tts"
             {
                 performance.expression.map(|expression| {
-                    format!("{} {}", expression.instruction(), contour.instruction())
+                    let mut instructions =
+                        format!("{} {}", expression.instruction(), contour.instruction());
+                    if let Some(intent) = intent {
+                        instructions.push(' ');
+                        instructions.push_str(intent.instruction());
+                    }
+                    instructions
                 })
             } else {
                 None
@@ -210,6 +240,7 @@ impl OpenAiSpeechTts {
         &self,
         request: &TtsRequest,
         performance: vpr_integration::SpeechPerformance,
+        intent: Option<vpr_integration::SpeechIntent>,
         cancellation: &dyn CancellationProbe,
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderError> {
@@ -228,7 +259,7 @@ impl OpenAiSpeechTts {
         if request.text.trim().is_empty() {
             return Err(invalid_response());
         }
-        let body = self.speech_request(request, performance);
+        let body = self.speech_request(request, performance, intent);
         let provider_request = self
             .client
             .post(&self.config.endpoint)
@@ -295,6 +326,8 @@ struct SpeechRequest<'a> {
     expression: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     contour: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intent: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     instructions: Option<String>,
 }

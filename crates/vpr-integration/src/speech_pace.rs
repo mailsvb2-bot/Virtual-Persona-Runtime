@@ -83,11 +83,34 @@ impl SpeechIntent {
     }
 
     #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Neutral => "neutral",
+            Self::Empathetic => "empathetic",
+            Self::Joyful => "joyful",
+            Self::Serious => "serious",
+            Self::Reflective => "reflective",
+            Self::Playful => "playful",
+        }
+    }
+
+    #[must_use]
+    pub const fn instruction(self) -> &'static str {
+        match self {
+            Self::Neutral => "Use a neutral conversational delivery.",
+            Self::Empathetic => "Speak gently and attentively, without theatrical sadness.",
+            Self::Joyful => "Sound pleased and bright, without shouting.",
+            Self::Serious => "Speak clearly and soberly, without theatrical emphasis.",
+            Self::Reflective => "Use a thoughtful cadence and natural pauses.",
+            Self::Playful => "Use subtle lightness and conversational humor.",
+        }
+    }
+
+    #[must_use]
     pub const fn expression(self, baseline: SpeechExpression) -> SpeechExpression {
         match (self, baseline) {
             (Self::Serious | Self::Reflective, _) => SpeechExpression::Restrained,
             (Self::Empathetic, SpeechExpression::Expressive) => SpeechExpression::Warm,
-            (Self::Joyful | Self::Playful, SpeechExpression::Warm) => SpeechExpression::Warm,
             (_, baseline) => baseline,
         }
     }
@@ -145,6 +168,7 @@ impl PhraseContour {
 pub struct PacedTts<'a> {
     provider: &'a dyn TtsPort,
     performance: SpeechPerformance,
+    intent: Option<SpeechIntent>,
 }
 
 impl<'a> PacedTts<'a> {
@@ -167,7 +191,14 @@ impl<'a> PacedTts<'a> {
         Self {
             provider,
             performance,
+            intent: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_intent(mut self, intent: Option<SpeechIntent>) -> Self {
+        self.intent = intent;
+        self
     }
 }
 
@@ -182,8 +213,13 @@ impl TtsPort for PacedTts<'_> {
         cancellation: &dyn CancellationProbe,
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderError> {
-        self.provider
-            .synthesize_with_performance(request, self.performance, cancellation, sink)
+        self.provider.synthesize_with_intent(
+            request,
+            self.performance,
+            self.intent,
+            cancellation,
+            sink,
+        )
     }
 }
 

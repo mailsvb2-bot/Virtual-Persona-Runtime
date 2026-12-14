@@ -450,6 +450,21 @@ pub trait TtsPort: Send + Sync {
             None => self.synthesize(request, cancellation, sink),
         }
     }
+
+    /// Synthesize using the selected provider and optional contextual delivery intent.
+    ///
+    /// # Errors
+    /// Returns the same typed provider failures as synthesis.
+    fn synthesize_with_intent(
+        &self,
+        request: &TtsRequest,
+        performance: SpeechPerformance,
+        _intent: Option<SpeechIntent>,
+        cancellation: &dyn CancellationProbe,
+        sink: &mut dyn GeneratedAudioSink,
+    ) -> Result<UsageEvidence, ProviderError> {
+        self.synthesize_with_performance(request, performance, cancellation, sink)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

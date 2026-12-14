@@ -89,7 +89,7 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
         read_bound_reference(reference, reference_sha256)
     lock = threading.Lock()
 
-    def synthesize(text: str, *, expression=None, contour=None) -> bytes:
+    def synthesize(text: str, *, expression=None, contour=None, intent=None) -> bytes:
         # The studio workflow is disk-oriented. Keep its temporary outputs
         # isolated, choose one take for latency, and never persist caller text.
         with lock, tempfile.TemporaryDirectory(prefix="vpr-metrotrance-") as temp:
@@ -100,7 +100,7 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
                 selected.write_bytes(read_bound_reference(reference, reference_sha256))
             performance = {"takes_per_chunk": 1}
             if expression is not None:
-                performance.update(expression_performance(expression, contour))
+                performance.update(expression_performance(expression, contour, intent))
             files = provider.synthesize_chunks(
                 [text], Path(temp), selected, reference_text,
                 performance=performance,
@@ -122,7 +122,7 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
     return synthesize
 
 
-def expression_performance(expression, contour=None):
+def expression_performance(expression, contour=None, intent=None):
     """Map reviewed modes to the existing MetroTrance provider contract."""
     profiles = {
         "restrained": ("neutral", 25),
@@ -130,7 +130,7 @@ def expression_performance(expression, contour=None):
         "expressive": ("studio_melodic", 80),
     }
     profile, expressiveness = profiles[expression]
-    if contour is None or contour == "statement" or expression == "restrained":
+    if intent in (None, "neutral") and (contour in (None, "statement") or expression == "restrained"):
         return {"profile": profile, "expressiveness": expressiveness}
     # Existing studio_melodic cue contract is consumed by both providers.
     # Bounded variation: never change the selected reference voice or words.
@@ -139,8 +139,20 @@ def expression_performance(expression, contour=None):
         "emphasis": (0.68, 0.30, 0.70),
         "continuation": (0.50, 0.42, 0.60),
     }
-    exaggeration, cfg_weight, temperature = accents[contour]
-    if expression == "warm":
+    intentions = {
+        "empathetic": (0.46, 0.48, 0.54),
+        "joyful": (0.66, 0.32, 0.69),
+        "serious": (0.42, 0.50, 0.51),
+        "reflective": (0.44, 0.46, 0.55),
+        "playful": (0.62, 0.35, 0.66),
+    }
+    exaggeration, cfg_weight, temperature = intentions.get(
+        intent, accents.get(contour, (0.54, 0.40, 0.60)))
+    if expression == "restrained":
+        exaggeration = min(exaggeration, 0.46)
+        cfg_weight = max(cfg_weight, 0.45)
+        temperature = min(temperature, 0.56)
+    elif expression == "warm":
         exaggeration = min(exaggeration, 0.60)
         temperature = min(temperature, 0.66)
     return {
@@ -366,6 +378,12 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                     or contour not in ("statement", "question", "emphasis", "continuation")
                 ):
                     return self.send_error_code(400, "invalid_contour")
+                intent = payload.get("intent")
+                if intent is not None and (
+                    expression is None or not isinstance(intent, str)
+                    or intent not in ("neutral", "empathetic", "joyful", "serious", "reflective", "playful")
+                ):
+                    return self.send_error_code(400, "invalid_intent")
                 speed = payload.get("speed", 1.0)
                 if (type(speed) not in (int, float)
                         or speed not in (0.9, 1.0, 1.1)):
@@ -384,7 +402,9 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                 try:
                     if stream_pcm:
                         return self.send_piper_pcm(phrase, synthesizer)
-                    if contour is not None:
+                    if intent is not None:
+                        wav = synthesizer(phrase, expression=expression, contour=contour, intent=intent)
+                    elif contour is not None:
                         wav = synthesizer(phrase, expression=expression, contour=contour)
                     elif expression is not None:
                         wav = synthesizer(phrase, expression=expression)
