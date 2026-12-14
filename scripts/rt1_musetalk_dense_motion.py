@@ -77,7 +77,7 @@ class DenseDetector:
             )
         )
 
-    def observe(self, frame, timestamp_ms):
+    def detect(self, frame, timestamp_ms):
         import cv2
         image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB,
                                data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
@@ -90,6 +90,13 @@ class DenseDetector:
         if observation is None:
             return None
         landmarks = [(point.x, point.y, point.z) for point in result.face_landmarks[0]]
+        return landmarks, observation
+
+    def observe(self, frame, timestamp_ms):
+        detected = self.detect(frame, timestamp_ms)
+        if detected is None:
+            return None
+        landmarks, observation = detected
         self._spatial.add(landmarks, frame.shape[1] / frame.shape[0])
         return observation
 
