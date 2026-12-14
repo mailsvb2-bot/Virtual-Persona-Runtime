@@ -299,6 +299,8 @@ class MuseTalkRenderer:
         # Idle motion needs no new GPU work, audio, or independent media path.
         self._idle_frames = tuple(frame.copy() for frame in warmup)
         self._upper_face_regions = _UpperFaceMotion.calibrate(self._images, self._coords)
+        from rt1_musetalk_landmark_motion import calibrate
+        self._landmark_regions = calibrate(self._images)
 
     def persona_identity(self) -> tuple[str, int]:
         """Return the immutable, operator-approved Persona/asset binding."""
@@ -480,7 +482,7 @@ class _UpperFaceMotion:
             regions.append(tuple((cx, cy, w, h, upper) for cx, cy, w, h in eyes))
         return tuple(regions)
 
-    def apply(self, frames, start, intent):
+    def apply(self, frames, start, intent, *, landmark_cheeks=False):
         if not self._regions:
             return frames
         import cv2
@@ -528,7 +530,8 @@ class _UpperFaceMotion:
                 patch = cv2.remap(frame, source_x, source_y, cv2.INTER_LINEAR,
                                   borderMode=cv2.BORDER_REPLICATE)
                 moved[top:bottom, left:right] = patch
-                self._cheek_patch(moved, (cx, cy, w, h, upper), self._cheek)
+                if not landmark_cheeks:
+                    self._cheek_patch(moved, (cx, cy, w, h, upper), self._cheek)
             output.append(moved)
         return output
 
@@ -611,6 +614,10 @@ class _MuseTalkVideoTrack:
                 self._upper_face = _UpperFaceMotion(
                     getattr(renderer, "_upper_face_regions", ())
                 )
+                from rt1_musetalk_landmark_motion import LandmarkMotion
+                self._landmark_motion = LandmarkMotion(
+                    getattr(renderer, "_landmark_regions", ())
+                )
                 self._producer = threading.Thread(
                     target=self._process, name="musetalk-gpu-frame",
                     daemon=True,
@@ -665,7 +672,11 @@ class _MuseTalkVideoTrack:
                             continue
                         pcm = np.frombuffer(payload, dtype="<i2")
                         frames = renderer._infer(pcm, self._frame_index)
-                        frames = self._upper_face.apply(frames, self._frame_index, intent)
+                        frames = self._upper_face.apply(
+                            frames, self._frame_index, intent,
+                            landmark_cheeks=bool(getattr(renderer, "_landmark_regions", ()))
+                        )
+                        frames = self._landmark_motion.apply(frames, self._frame_index, intent)
                         frames = self._motion.apply(frames, pcm, intent=intent)
                         self._frame_index += len(frames)
                         for frame in frames:

@@ -194,6 +194,30 @@ class MuseTalkRtpTimingTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(track.wait_quiesced(1.0))
 
 
+class LandmarkMotionTest(unittest.TestCase):
+    def test_geometry_rejects_invalid_and_preserves_asymmetry(self):
+        from rt1_musetalk_landmark_motion import geometry
+        points = [(40, 35), (100, 37), (67, 58), (49, 80), (91, 83)]
+        self.assertEqual(geometry(points, 140, 120), tuple(points))
+        self.assertIsNone(geometry(points, 60, 120))
+
+    def test_corner_motion_protects_central_lips(self):
+        try:
+            __import__("cv2")
+        except ImportError:
+            self.skipTest("OpenCV is required for landmark motion")
+        import numpy as np
+        from rt1_musetalk_landmark_motion import LandmarkMotion, geometry
+        points = geometry([(40, 35), (100, 37), (67, 58), (49, 80), (91, 83)], 140, 120)
+        frame = np.random.default_rng(42).integers(0, 256, (120, 140, 3), dtype=np.uint8)
+        motion = LandmarkMotion((points,))
+        output = motion.apply([frame] * 25, 0, "joyful")
+        self.assertFalse(np.array_equal(output[-1], frame))
+        self.assertTrue(np.array_equal(output[-1][72:91, 55:85], frame[72:91, 55:85]))
+        self.assertTrue(np.array_equal(output[-1][95:], frame[95:]))
+        self.assertIs(LandmarkMotion(()).apply([frame], 0, "joyful")[0], frame)
+
+
 class UpperFaceMotionTest(unittest.TestCase):
     def test_missing_calibration_does_not_change_frames(self):
         import numpy as np
