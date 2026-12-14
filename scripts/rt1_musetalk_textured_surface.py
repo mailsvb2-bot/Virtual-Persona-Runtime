@@ -102,13 +102,23 @@ class TexturedSurface:
         if self.camera.shape != (3,4) or not np.isfinite(self.camera).all():
             raise ValueError("invalid approved camera")
 
-    def apply(self, frame, vertices, protected_y, stop):
-        rgb, alpha, _ = rasterize(vertices, self.faces, self.uv, self.texture,
+    def apply(self, frame, vertices, protected_y, stop, *, anatomy=None,
+              attachment_vertices=None, restorer=None):
+        faces, uv, opacity = self.faces, self.uv, self.opacity
+        if anatomy is not None:
+            if attachment_vertices is None:
+                raise ValueError("anatomical deformation required")
+            faces = np.concatenate((faces,anatomy.triangles+len(vertices)))
+            uv = np.concatenate((uv,anatomy.uv))
+            opacity = np.concatenate((opacity,anatomy.opacity))
+            vertices = np.concatenate((vertices,attachment_vertices))
+        rgb, alpha, _ = rasterize(vertices, faces, uv, self.texture,
                                   self.camera, frame.shape[:2], self.light,
-                                  self.opacity, stop=stop)
+                                  opacity, stop=stop)
         # Existing MuseTalk remains the articulation owner. Preserve all lower
         # facial pixels and soften the transition above the protected boundary.
         cutoff = np.clip((protected_y - np.arange(frame.shape[0]))/8,0,1)
         alpha *= cutoff[:,None]
         a = alpha[:,:,None]
-        return np.rint(frame*(1-a)+rgb*a).astype(np.uint8)
+        composite = np.rint(frame*(1-a)+rgb*a).astype(np.uint8)
+        return restorer.apply(composite,alpha,stop) if restorer is not None else composite

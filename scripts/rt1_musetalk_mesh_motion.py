@@ -57,6 +57,21 @@ class MeshMotion:
         if set(config["emotions"]) != set(INTENTS):
             raise ValueError("complete approved intent mapping required")
         transfer(self.vertices, self.basis, self.mapping, np.zeros((1, self.mapping.shape[1])))
+        self.anatomy = self.restorer = None
+        if config.get("anatomy") or config.get("anatomy_sha256"):
+            if self.surface is None:
+                raise ValueError("anatomy requires approved textured surface")
+            from rt1_musetalk_anatomy import Anatomy
+            self.anatomy = Anatomy(
+                approved_bytes(config["anatomy"], config["anatomy_sha256"],128*1024**2),
+                self.basis.shape[2],len(self.faces))
+        if config.get("restoration") or config.get("restoration_sha256"):
+            if self.surface is None:
+                raise ValueError("restoration requires approved textured surface")
+            from rt1_musetalk_appearance import AppearanceRestorer
+            self.restorer = AppearanceRestorer(
+                approved_bytes(config["restoration"],config["restoration_sha256"],256*1024**2),
+                config["restoration_size"],config["restoration_maximum_delta"])
 
     @classmethod
     def from_environment(cls, profile):
@@ -97,6 +112,7 @@ class MeshMotion:
         if len(weights) != len(frames):
             raise RuntimeError("SDK frame count differs from canonical PCM window")
         animated = transfer(self.vertices, self.basis, self.mapping, weights)
+        coefficients = np.clip(np.asarray(weights) @ self.mapping.T,-1,1)
         neutral = self.vertices[self.indices]
         delta = (animated[:, self.indices] - neutral) @ self.projection.T
         result = []
@@ -111,7 +127,10 @@ class MeshMotion:
             h, w = frame.shape[:2]
             if self.surface is not None:
                 protected = min(ml[1], mr[1]) - .35 * (right[0] - left[0])
-                result.append(self.surface.apply(frame, animated[i], protected, stop))
+                attachment = self.anatomy.deform(self.vertices,animated[i],coefficients[i]) if self.anatomy is not None else None
+                result.append(self.surface.apply(frame, animated[i], protected, stop,
+                                                 anatomy=self.anatomy, attachment_vertices=attachment,
+                                                 restorer=self.restorer))
                 continue
             base = neutral @ self.projection.T
             base += np.asarray(left) - base.min(axis=0)
