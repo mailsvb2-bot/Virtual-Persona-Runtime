@@ -403,7 +403,7 @@ pub trait GeneratedAudioSink: sealed::GeneratedAudioSink {
 }
 
 mod speech_pace;
-pub use speech_pace::{PacedTts, SpeechExpression, SpeechPace, SpeechPerformance};
+pub use speech_pace::{PacedTts, PhraseContour, SpeechExpression, SpeechPace, SpeechPerformance};
 
 pub trait TtsPort: Send + Sync {
     fn descriptor(&self) -> ProviderDescriptor;

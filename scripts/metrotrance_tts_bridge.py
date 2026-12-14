@@ -89,7 +89,7 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
         read_bound_reference(reference, reference_sha256)
     lock = threading.Lock()
 
-    def synthesize(text: str, *, expression=None) -> bytes:
+    def synthesize(text: str, *, expression=None, contour=None) -> bytes:
         # The studio workflow is disk-oriented. Keep its temporary outputs
         # isolated, choose one take for latency, and never persist caller text.
         with lock, tempfile.TemporaryDirectory(prefix="vpr-metrotrance-") as temp:
@@ -100,7 +100,7 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
                 selected.write_bytes(read_bound_reference(reference, reference_sha256))
             performance = {"takes_per_chunk": 1}
             if expression is not None:
-                performance.update(expression_performance(expression))
+                performance.update(expression_performance(expression, contour))
             files = provider.synthesize_chunks(
                 [text], Path(temp), selected, reference_text,
                 performance=performance,
@@ -122,7 +122,7 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
     return synthesize
 
 
-def expression_performance(expression):
+def expression_performance(expression, contour=None):
     """Map reviewed modes to the existing MetroTrance provider contract."""
     profiles = {
         "restrained": ("neutral", 25),
@@ -130,7 +130,29 @@ def expression_performance(expression):
         "expressive": ("studio_melodic", 80),
     }
     profile, expressiveness = profiles[expression]
-    return {"profile": profile, "expressiveness": expressiveness}
+    if contour is None or contour == "statement" or expression == "restrained":
+        return {"profile": profile, "expressiveness": expressiveness}
+    # Existing studio_melodic cue contract is consumed by both providers.
+    # Bounded variation: never change the selected reference voice or words.
+    accents = {
+        "question": (0.56, 0.36, 0.64),
+        "emphasis": (0.68, 0.30, 0.70),
+        "continuation": (0.50, 0.42, 0.60),
+    }
+    exaggeration, cfg_weight, temperature = accents[contour]
+    if expression == "warm":
+        exaggeration = min(exaggeration, 0.60)
+        temperature = min(temperature, 0.66)
+    return {
+        "profile": "studio_melodic",
+        "expressiveness": expressiveness,
+        "cues": [{
+            "expressiveness": expressiveness,
+            "exaggeration": exaggeration,
+            "cfg_weight": cfg_weight,
+            "temperature": temperature,
+        }],
+    }
 
 
 def read_bound_reference(path: Path, expected: str) -> bytes:
@@ -338,6 +360,12 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                     or provider_id not in ("metrotrance-qwen", "metrotrance-chatterbox")
                 ):
                     return self.send_error_code(400, "invalid_expression")
+                contour = payload.get("contour")
+                if contour is not None and (
+                    expression is None or not isinstance(contour, str)
+                    or contour not in ("statement", "question", "emphasis", "continuation")
+                ):
+                    return self.send_error_code(400, "invalid_contour")
                 speed = payload.get("speed", 1.0)
                 if (type(speed) not in (int, float)
                         or speed not in (0.9, 1.0, 1.1)):
@@ -356,8 +384,12 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                 try:
                     if stream_pcm:
                         return self.send_piper_pcm(phrase, synthesizer)
-                    wav = (synthesizer(phrase, expression=expression)
-                           if expression is not None else synthesizer(phrase))
+                    if contour is not None:
+                        wav = synthesizer(phrase, expression=expression, contour=contour)
+                    elif expression is not None:
+                        wav = synthesizer(phrase, expression=expression)
+                    else:
+                        wav = synthesizer(phrase)
                     if speed != 1.0:
                         if not validate_echo_wav(wav):
                             return self.send_error_code(502, "invalid_audio")

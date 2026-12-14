@@ -152,6 +152,7 @@ impl OpenAiSpeechTts {
         request: &'a TtsRequest,
         performance: vpr_integration::SpeechPerformance,
     ) -> SpeechRequest<'a> {
+        let contour = vpr_integration::PhraseContour::from_text(&request.text);
         SpeechRequest {
             model: &self.config.model,
             input: &request.text,
@@ -182,13 +183,23 @@ impl OpenAiSpeechTts {
             } else {
                 None
             },
+            contour: if performance.expression.is_some()
+                && is_loopback_endpoint(&self.config.endpoint)
+                && matches!(
+                    self.config.provider_name.as_str(),
+                    "metrotrance-qwen" | "metrotrance-chatterbox"
+                ) {
+                Some(contour.wire_name())
+            } else {
+                None
+            },
             instructions: if self.config.provider_name == "openai-speech"
                 && self.config.endpoint == "https://api.openai.com/v1/audio/speech"
                 && self.config.model == "gpt-4o-mini-tts"
             {
-                performance
-                    .expression
-                    .map(vpr_integration::SpeechExpression::instruction)
+                performance.expression.map(|expression| {
+                    format!("{} {}", expression.instruction(), contour.instruction())
+                })
             } else {
                 None
             },
@@ -283,7 +294,9 @@ struct SpeechRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     expression: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    instructions: Option<&'static str>,
+    contour: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instructions: Option<String>,
 }
 
 fn read_body(
