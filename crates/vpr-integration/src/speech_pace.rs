@@ -48,9 +48,10 @@ impl TtsPort for PacedTts<'_> {
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderError> {
         match self.pace {
-            Some(pace) => self.provider.synthesize_with_pace(request, pace, cancellation, sink),
+            Some(pace) => self
+                .provider
+                .synthesize_with_pace(request, pace, cancellation, sink),
             None => self.provider.synthesize(request, cancellation, sink),
         }
     }
 }
-
