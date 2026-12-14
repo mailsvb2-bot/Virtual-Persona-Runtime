@@ -394,7 +394,7 @@ class _AcousticHeadMotion:
         self._level = 0.0
         self._offset = 0.0
 
-    def apply(self, frames, pcm):
+    def apply(self, frames, pcm, *, intent=None):
         import numpy as np
 
         output = []
@@ -406,7 +406,9 @@ class _AcousticHeadMotion:
             self._level = 0.65 * previous + 0.35 * rms
             # A positive envelope onset produces a small, damped nod.
             onset = min(1.0, max(0.0, (self._level - previous) * 12.0))
-            target = onset * min(3.0, frame.shape[0] * 0.006)
+            gain = {"empathetic": 0.65, "joyful": 1.0, "serious": 0.45,
+                    "reflective": 0.55, "playful": 0.95}.get(intent, 1.0)
+            target = onset * gain * min(3.0, frame.shape[0] * 0.006)
             self._offset = 0.70 * self._offset + 0.30 * target
             shift = min(3, max(0, round(self._offset)))
             if shift:
@@ -444,6 +446,7 @@ class _MuseTalkVideoTrack:
                 super().__init__()
                 self._renderer = renderer
                 self._pcm = bytearray()
+                self._pcm_intent = None
                 self._chunks = queue.Queue(maxsize=MAX_AUDIO_CHUNKS)
                 self._frames = queue.Queue(maxsize=MAX_VIDEO_FRAMES)
                 self._lock = threading.Lock()
@@ -470,7 +473,7 @@ class _MuseTalkVideoTrack:
                         raise RuntimeError("MuseTalk audio sender already bound")
                     self._audio_track = audio
 
-            def push_pcm(self, pcm: bytes, *, final: bool = False):
+            def push_pcm(self, pcm: bytes, *, final: bool = False, intent=None):
                 if not pcm or len(pcm) % 640 or type(final) is not bool:
                     raise ValueError("PCM must contain whole 20ms frames and a valid final marker")
                 with self._lock:
@@ -479,6 +482,11 @@ class _MuseTalkVideoTrack:
                     if self._failed is not None:
                         raise RuntimeError("MuseTalk renderer failed") from self._failed
                     # No unbounded buffering and no silent discarded speech.
+                    if intent not in (None, "neutral", "empathetic", "joyful",
+                                      "serious", "reflective", "playful"):
+                        raise ValueError("invalid delivery intent")
+                    if self._pcm and self._pcm_intent != intent:
+                        raise ValueError("delivery intent changed before utterance boundary")
                     whole = bytes(self._pcm) + pcm
                     if final and len(whole) % PCM_WINDOW_BYTES:
                         # An explicit utterance boundary is the ONLY safe
@@ -489,21 +497,22 @@ class _MuseTalkVideoTrack:
                     if self._chunks.qsize() + chunks > MAX_AUDIO_CHUNKS:
                         raise RuntimeError("MuseTalk PCM backlog exceeded")
                     self._pcm = bytearray(whole[chunks * PCM_WINDOW_BYTES:])
+                    self._pcm_intent = intent if self._pcm else None
                     for start in range(0, chunks * PCM_WINDOW_BYTES, PCM_WINDOW_BYTES):
-                        self._chunks.put_nowait(whole[start:start + PCM_WINDOW_BYTES])
+                        self._chunks.put_nowait((whole[start:start + PCM_WINDOW_BYTES], intent))
 
             def _process(self):
                 import numpy as np
                 try:
                     while not self._stop.is_set():
                         try:
-                            payload = self._chunks.get(timeout=0.1)
+                            payload, intent = self._chunks.get(timeout=0.1)
                         except queue.Empty:
                             self._motion.reset()
                             continue
                         pcm = np.frombuffer(payload, dtype="<i2")
                         frames = renderer._infer(pcm, self._frame_index)
-                        frames = self._motion.apply(frames, pcm)
+                        frames = self._motion.apply(frames, pcm, intent=intent)
                         self._frame_index += len(frames)
                         for frame in frames:
                             if self._stop.is_set():

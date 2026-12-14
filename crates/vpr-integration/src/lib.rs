@@ -409,6 +409,9 @@ pub use speech_pace::{
 
 pub trait TtsPort: Send + Sync {
     fn descriptor(&self) -> ProviderDescriptor;
+    fn delivery_intent(&self) -> Option<SpeechIntent> {
+        None
+    }
     /// Synthesizes speech while observing the runtime cancellation authority.
     ///
     /// # Errors

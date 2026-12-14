@@ -419,7 +419,7 @@ class AiortcSenderBackend:
 
     def push_pcm(
         self, operation_id: str, session_id: str, generation: int,
-        pcm: bytes, *, final: bool = False,
+        pcm: bytes, *, final: bool = False, intent=None,
     ):
         """Queue bounded authorized TTS PCM on the existing RTP sender.
 
@@ -436,7 +436,9 @@ class AiortcSenderBackend:
                 # matching face frames are queued. Never play audio early.
                 # Explicit end-of-utterance flush prevents truncating the
                 # final sub-400ms authorized speech fragment.
-                if final:
+                if intent is not None:
+                    entry.video.push_pcm(pcm, final=final, intent=intent)
+                elif final:
                     entry.video.push_pcm(pcm, final=True)
                 else:
                     entry.video.push_pcm(pcm)

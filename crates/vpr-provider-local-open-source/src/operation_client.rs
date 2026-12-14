@@ -394,7 +394,7 @@ impl RemoteOperationClient {
     /// Denies stale operations, invalid audio, rejected acknowledgements and
     /// cancellations. No automatic retry of ambiguous provider writes.
     pub fn push_pcm(&self, operation_id: &str, pcm: &[u8]) -> Result<(), ProviderError> {
-        self.push_pcm_fragment(operation_id, pcm, false)
+        self.push_pcm_fragment(operation_id, pcm, false, None)
     }
 
     /// The final authorized fragment ends the current TTS utterance.
@@ -405,30 +405,35 @@ impl RemoteOperationClient {
     /// Denies invalid or stale operation identities, malformed PCM, worker
     /// rejection, ambiguous transport delivery or a revoked sender.
     pub fn push_pcm_final(&self, operation_id: &str, pcm: &[u8]) -> Result<(), ProviderError> {
-        self.push_pcm_fragment(operation_id, pcm, true)
+        self.push_pcm_fragment(operation_id, pcm, true, None)
     }
 
-    fn push_pcm_fragment(
+    pub(crate) fn push_pcm_fragment(
         &self,
         operation_id: &str,
         pcm: &[u8],
         final_fragment: bool,
+        intent: Option<vpr_integration::SpeechIntent>,
     ) -> Result<(), ProviderError> {
         if pcm.len() < 640 || pcm.len() > 32_000 || pcm.len() % 640 != 0 {
             return Err(denied());
         }
         let mut url = self.url(operation_id)?;
         url.path_segments_mut().map_err(|()| denied())?.push("pcm");
+        let mut payload = serde_json::json!({
+            "pcm_base64": base64::engine::general_purpose::STANDARD.encode(pcm),
+            "sample_rate_hz": 16000,
+            "channels": 1,
+            "final": final_fragment,
+        });
+        if let Some(intent) = intent {
+            payload["intent"] = serde_json::json!(intent.wire_name());
+        }
         let response = self
             .client
             .post(url)
             .bearer_auth(&self.token)
-            .json(&serde_json::json!({
-                "pcm_base64": base64::engine::general_purpose::STANDARD.encode(pcm),
-                "sample_rate_hz": 16000,
-                "channels": 1,
-                "final": final_fragment,
-            }))
+            .json(&payload)
             .send()
             .map_err(|_| denied())?;
         if response.status() != reqwest::StatusCode::OK {

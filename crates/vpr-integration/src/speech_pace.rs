@@ -203,6 +203,10 @@ impl<'a> PacedTts<'a> {
 }
 
 impl TtsPort for PacedTts<'_> {
+    fn delivery_intent(&self) -> Option<SpeechIntent> {
+        self.intent
+    }
+
     fn descriptor(&self) -> ProviderDescriptor {
         self.provider.descriptor()
     }
