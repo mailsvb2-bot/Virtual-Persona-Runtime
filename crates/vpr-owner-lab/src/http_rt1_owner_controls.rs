@@ -86,6 +86,36 @@ pub(super) fn owner_claim_add(request: &mut tiny_http::Request) -> Rt1HttpResult
     Ok(json_response(201, &serde_json::json!({"ok": true})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerClaimVisibility {
+    owner_token: String,
+    expected_persona_version: u64,
+    claim_id: String,
+    owner_confirmed: bool,
+}
+
+pub(super) fn owner_claim_visibility(
+    request: &mut tiny_http::Request,
+    delete: bool,
+) -> Rt1HttpResult {
+    let body: OwnerClaimVisibility = parse_json(request)?;
+    if !body.owner_confirmed {
+        return Err(error_response(403, "CONSENT_REQUIRED"));
+    }
+    let id = vpr_domain::ClaimId::new(body.claim_id)
+        .map_err(|_| error_response(400, "INVALID_INPUT"))?;
+    Rt1OwnerController::new()
+        .change_additional_owner_claim_visibility(
+            &body.owner_token,
+            body.expected_persona_version,
+            &id,
+            delete,
+        )
+        .map_err(|_| error_response(409, "RT1_OWNER_CLAIM_VISIBILITY_DENIED"))?;
+    Ok(json_response(200, &serde_json::json!({"ok": true})))
+}
+
 pub(super) fn owner_budget(request: &mut tiny_http::Request) -> Rt1HttpResult {
     let body: OwnerBudget = parse_json(request)?;
     Rt1OwnerController::new()

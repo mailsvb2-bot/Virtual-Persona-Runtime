@@ -89,15 +89,16 @@ impl ReviewedOwnerContext {
                                 .ok_or(OwnerContextError::ProfileNotReviewed)?,
                             source: source_kind_from_api_label(&revision.source)
                                 .ok_or(OwnerContextError::ProfileNotReviewed)?,
-                            verification: verification_from_api_label(&revision.verification)
+                            verification: verification_from_api_label(if revision.verification == "owner_hidden" { "owner_verified" } else { &revision.verification })
                                 .ok_or(OwnerContextError::ProfileNotReviewed)?,
                             derivation: derivation_from_api_label(&revision.derivation)
                                 .ok_or(OwnerContextError::ProfileNotReviewed)?,
                         },
+                        revision.verification == "owner_hidden",
                     ))
                 })
                 .collect::<Result<Vec<_>, OwnerContextError>>()?;
-            let record = OwnerClaimRecord::restore_retained_history(claim_id, revisions)
+            let record = OwnerClaimRecord::restore_visibility_history(claim_id, revisions)
                 .map_err(|_| OwnerContextError::ProfileNotReviewed)?;
             if record.has_complete_history() != claim.history_complete {
                 return Err(OwnerContextError::ProfileNotReviewed);
@@ -174,11 +175,30 @@ impl ReviewedOwnerContext {
             })
     }
 
+    pub(crate) fn change_claim_visibility(
+        &mut self,
+        id: &ClaimId,
+        delete: bool,
+        persist: impl FnOnce(&DurableReviewedOwnerContextSnapshot) -> Result<(), String>,
+    ) -> Result<(), OwnerContextError> {
+        self.profile
+            .change_claim_visibility_transactional(id, delete, |profile| {
+                persist(&durable_snapshot_from_profile(profile))
+            })
+            .map_err(|error| match error {
+                TransactionalCorrectionError::Correction(_) => {
+                    OwnerContextError::CorrectionRejected
+                }
+                TransactionalCorrectionError::Commit(_) => OwnerContextError::PersistenceFailed,
+            })
+    }
+
     pub(crate) fn speech_pace(&self) -> Option<vpr_integration::SpeechPace> {
         use vpr_integration::SpeechPace;
         let record = self.profile.claims().iter().find(|record| {
             record.id().as_str() == "behavior-speech"
                 && record.is_owner_reviewed()
+                && !record.current().is_hidden()
                 && record.current().claim().kind == ClaimKind::Preference
         })?;
         match record.current().claim().statement.lines().next()?.trim() {
@@ -198,6 +218,7 @@ impl ReviewedOwnerContext {
             .find(|record| {
                 record.id().as_str() == "behavior-expression"
                     && record.is_owner_reviewed()
+                && !record.current().is_hidden()
                     && record.current().claim().kind == ClaimKind::Preference
             })
             .and_then(
@@ -222,6 +243,7 @@ impl ReviewedOwnerContext {
         self.profile.claims().iter().any(|record| {
             record.id().as_str() == "behavior-speech"
                 && record.is_owner_reviewed()
+                && !record.current().is_hidden()
                 && record.current().claim().kind == ClaimKind::Preference
         })
     }
@@ -231,6 +253,9 @@ impl ReviewedOwnerContext {
         instructions.push_str(CONTEXT_HEADER);
         instructions.push_str("\nBEGIN VERIFIED OWNER MATERIAL");
         for record in self.profile.claims() {
+            if record.current().is_hidden() {
+                continue;
+            }
             let claim = record.current().claim();
             instructions.push_str("\n- [");
             instructions.push_str(claim_kind_label(claim.kind));
@@ -265,7 +290,11 @@ fn snapshot_from_profile(profile: &PersonaProfile) -> ReviewedOwnerContextSnapsh
                 ReviewedOwnerClaimSnapshot {
                     claim_id: record.id().as_str().to_owned(),
                     statement: current.claim().statement.clone(),
-                    kind: claim_kind_api_label(current.claim().kind).to_owned(),
+                    kind: if current.is_hidden() {
+                        format!("hidden:{}", claim_kind_api_label(current.claim().kind))
+                    } else {
+                        claim_kind_api_label(current.claim().kind).to_owned()
+                    },
                     revision: current.revision().get(),
                 }
             })
@@ -312,7 +341,11 @@ pub(crate) fn durable_snapshot_from_profile(
                             statement: claim.statement.clone(),
                             kind: claim_kind_api_label(claim.kind).to_owned(),
                             source: source_kind_api_label(claim.source).to_owned(),
-                            verification: verification_api_label(claim.verification).to_owned(),
+                            verification: if revision.is_hidden() {
+                                "owner_hidden".into()
+                            } else {
+                                verification_api_label(claim.verification).to_owned()
+                            },
                             derivation: derivation_api_label(claim.derivation).to_owned(),
                         }
                     })

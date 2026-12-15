@@ -350,6 +350,36 @@ impl Rt1WorkspaceService {
             .map_err(|_| "owner claim addition denied".into())
     }
 
+    pub(crate) fn change_additional_owner_claim_visibility(
+        &self,
+        owner_token: &str,
+        expected_version: u64,
+        id: &vpr_domain::ClaimId,
+        delete: bool,
+        visitors: &VisitorSessionManager,
+    ) -> Result<(), String> {
+        let snapshot = {
+            let _tx = persona_transaction::begin_workspace(self.transaction)?;
+            let record = super::required_persona()?;
+            let owned = record
+                .additional_owner_personas
+                .values()
+                .find(|entry| entry.workspace.authenticate_owner(owner_token))
+                .ok_or("additional owner authorization denied")?;
+            if owned.snapshot.persona_version != expected_version {
+                return Err("STALE_PERSONA_VERSION".into());
+            }
+            owned.snapshot.clone()
+        };
+        let mut context = ReviewedOwnerContext::from_durable_snapshot(&snapshot)
+            .map_err(|_| "reviewed Persona invalid")?;
+        context
+            .change_claim_visibility(id, delete, |next| {
+                self.correct_verified_additional_owner(owner_token, next.clone(), visitors)
+            })
+            .map_err(|_| "owner claim visibility change denied".into())
+    }
+
     /// A correction may mutate ONLY the authenticated owner's own Persona.
     /// Commit first, invalidate exact-owner permits under the transaction,
     /// then perform potentially blocking remote STOP after releasing the lock.
