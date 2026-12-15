@@ -334,6 +334,21 @@ impl Rt1OwnerController {
         )
     }
 
+    /// Add explicitly reviewed material through the existing owner transaction.
+    /// # Errors
+    /// Denies stale versions, invalid credentials or invalid material.
+    pub fn add_additional_owner_claim(
+        &self,
+        token: &str,
+        version: u64,
+        statement: String,
+        kind: vpr_domain::ClaimKind,
+    ) -> Result<(), String> {
+        self.workspace.add_additional_owner_claim(
+            token, version, statement, kind, &self.visitors,
+        )
+    }
+
     /// Persist the authenticated owner's spending ceiling.
     ///
     /// # Errors

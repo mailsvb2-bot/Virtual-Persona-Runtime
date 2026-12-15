@@ -305,6 +305,49 @@ impl Rt1WorkspaceService {
             .map_err(|_| "owner claim correction denied".into())
     }
 
+    pub(crate) fn add_additional_owner_claim(
+        &self,
+        owner_token: &str,
+        expected_version: u64,
+        statement: String,
+        kind: vpr_domain::ClaimKind,
+        visitors: &VisitorSessionManager,
+    ) -> Result<(), String> {
+        let snapshot = {
+            let _tx = persona_transaction::begin_workspace(self.transaction)?;
+            let record = super::required_persona()?;
+            let owned = record
+                .additional_owner_personas
+                .values()
+                .find(|entry| entry.workspace.authenticate_owner(owner_token))
+                .ok_or("additional owner authorization denied")?;
+            if owned.snapshot.persona_version != expected_version {
+                return Err("STALE_PERSONA_VERSION".into());
+            }
+            owned.snapshot.clone()
+        };
+        // Bounded context; the client cannot overwrite reserved behavior IDs.
+        if snapshot.claims.len() >= 128 {
+            return Err("RT1_OWNER_CLAIM_CAPACITY".into());
+        }
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes).map_err(|_| "claim entropy unavailable")?;
+        let suffix: String = bytes.iter().fold(String::with_capacity(32), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        });
+        let id = vpr_domain::ClaimId::new(format!("owner-material-{suffix}"))
+            .map_err(|_| "claim identity unavailable")?;
+        let mut context = ReviewedOwnerContext::from_durable_snapshot(&snapshot)
+            .map_err(|_| "reviewed Persona invalid")?;
+        context
+            .add_claim_with_persistence(id, statement, kind, |next| {
+                self.correct_verified_additional_owner(owner_token, next.clone(), visitors)
+            })
+            .map_err(|_| "owner claim addition denied".into())
+    }
+
     /// A correction may mutate ONLY the authenticated owner's own Persona.
     /// Commit first, invalidate exact-owner permits under the transaction,
     /// then perform potentially blocking remote STOP after releasing the lock.

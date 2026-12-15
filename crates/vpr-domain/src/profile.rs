@@ -418,6 +418,46 @@ impl PersonaProfile {
         Ok(())
     }
 
+    /// Append explicitly confirmed owner material to an already reviewed Persona.
+    /// The original capture and approval remain separate retained revisions.
+    ///
+    /// # Errors
+    /// Rejects invalid material, duplicate IDs, exhausted versions or failed persistence.
+    pub fn add_reviewed_claim_transactional<E>(
+        &mut self,
+        id: ClaimId,
+        statement: String,
+        kind: ClaimKind,
+        commit: impl FnOnce(&Self) -> Result<(), E>,
+    ) -> Result<(), TransactionalCorrectionError<E>> {
+        let prepare = || {
+            self.require_state(PersonaCaptureState::Reviewed)?;
+            if self.claim(&id).is_some() {
+                return Err(ProfileError::DuplicateClaimId);
+            }
+            let version = self.identity.version().next()?;
+            let mut record = OwnerClaimRecord::capture(id, OwnerClaim {
+                statement,
+                kind,
+                source: SourceKind::Owner,
+                verification: VerificationState::Unverified,
+                derivation: DerivationKind::Direct,
+            })?;
+            record.approve()?;
+            Ok((version, record))
+        };
+        let (version, record) = prepare().map_err(TransactionalCorrectionError::Correction)?;
+        let previous = self.identity.version();
+        self.claims.push(record);
+        self.identity.apply_version(version);
+        if let Err(error) = commit(self) {
+            self.claims.pop();
+            self.identity.apply_version(previous);
+            return Err(TransactionalCorrectionError::Commit(error));
+        }
+        Ok(())
+    }
+
     /// Approves the initial reviewed identity/attribution boundary and advances Persona version.
     ///
     /// # Errors

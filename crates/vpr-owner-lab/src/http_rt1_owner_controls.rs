@@ -58,6 +58,34 @@ pub(super) fn owner_claim_correct(request: &mut tiny_http::Request) -> Rt1HttpRe
     Ok(json_response(200, &serde_json::json!({"ok": true})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerClaimAddition {
+    owner_token: String,
+    expected_persona_version: u64,
+    statement: String,
+    kind: String,
+    owner_confirmed: bool,
+}
+
+pub(super) fn owner_claim_add(request: &mut tiny_http::Request) -> Rt1HttpResult {
+    let body: OwnerClaimAddition = parse_json(request)?;
+    if !body.owner_confirmed {
+        return Err(error_response(403, "CONSENT_REQUIRED"));
+    }
+    let kind = crate::http_owner_capture::parse_claim_kind(&body.kind)
+        .ok_or_else(|| error_response(400, "INVALID_INPUT"))?;
+    Rt1OwnerController::new()
+        .add_additional_owner_claim(
+            &body.owner_token,
+            body.expected_persona_version,
+            body.statement,
+            kind,
+        )
+        .map_err(|_| error_response(409, "RT1_OWNER_CLAIM_ADDITION_DENIED"))?;
+    Ok(json_response(201, &serde_json::json!({"ok": true})))
+}
+
 pub(super) fn owner_budget(request: &mut tiny_http::Request) -> Rt1HttpResult {
     let body: OwnerBudget = parse_json(request)?;
     Rt1OwnerController::new()

@@ -215,6 +215,7 @@ pub(super) fn route_post(
         "/api/rt1/owner/status" => owner_status(request),
         "/api/rt1/owner/claims" => owner_controls::owner_claims(request),
         "/api/rt1/owner/claims/correct" => owner_controls::owner_claim_correct(request),
+        "/api/rt1/owner/claims/add" => owner_controls::owner_claim_add(request),
         "/api/rt1/owner/budget" => owner_controls::owner_budget(request),
         "/api/rt1/owner/reference-status" => owner_controls::reference_status(request),
         "/api/rt1/owner/reference-retain" => owner_controls::reference_retain(request),

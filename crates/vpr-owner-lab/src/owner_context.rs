@@ -155,6 +155,23 @@ impl ReviewedOwnerContext {
             })
     }
 
+    pub(crate) fn add_claim_with_persistence(
+        &mut self,
+        id: ClaimId,
+        statement: String,
+        kind: ClaimKind,
+        persist: impl FnOnce(&DurableReviewedOwnerContextSnapshot) -> Result<(), String>,
+    ) -> Result<(), OwnerContextError> {
+        self.profile
+            .add_reviewed_claim_transactional(id, statement, kind, |profile| {
+                persist(&durable_snapshot_from_profile(profile))
+            })
+            .map_err(|error| match error {
+                TransactionalCorrectionError::Correction(_) => OwnerContextError::CorrectionRejected,
+                TransactionalCorrectionError::Commit(_) => OwnerContextError::PersistenceFailed,
+            })
+    }
+
     pub(crate) fn speech_pace(&self) -> Option<vpr_integration::SpeechPace> {
         use vpr_integration::SpeechPace;
         let record = self.profile.claims().iter().find(|record| {
