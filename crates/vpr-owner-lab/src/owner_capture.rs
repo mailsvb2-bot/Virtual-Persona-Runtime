@@ -21,12 +21,23 @@ impl Rt0OwnerCapture {
     /// # Errors
     /// Returns a typed setup error if the fixed RT0 interview plan or profile cannot be built.
     pub fn new(persona_id: PersonaId) -> Result<Self, OwnerCaptureError> {
+        Self::with_behavior_profile(persona_id, false)
+    }
+
+    /// Build the same canonical interview with optional deeper behavior claims.
+    ///
+    /// # Errors
+    /// Returns a setup error if the profile or interview plan is invalid.
+    pub fn with_behavior_profile(
+        persona_id: PersonaId,
+        detailed: bool,
+    ) -> Result<Self, OwnerCaptureError> {
         let version = PersonaVersion::new(1).ok_or(OwnerCaptureError::VersionUnavailable)?;
         let profile = PersonaProfile::new(
             PersonaIdentity::new(persona_id, version, PersonaMode::DigitalTwin),
             ConstitutionBoundary::strict_digital_twin(),
         );
-        let interview = GuidedOwnerInterview::new(profile, rt0_interview_plan()?)?;
+        let interview = GuidedOwnerInterview::new(profile, owner_interview_plan(detailed)?)?;
         Ok(Self { interview })
     }
 
@@ -192,8 +203,8 @@ impl From<CaptureError> for OwnerCaptureError {
     }
 }
 
-fn rt0_interview_plan() -> Result<InterviewPlan, OwnerCaptureError> {
-    InterviewPlan::new(vec![
+fn owner_interview_plan(detailed: bool) -> Result<InterviewPlan, OwnerCaptureError> {
+    let mut questions = vec![
         InterviewQuestion::new(
             static_claim_id("identity-self-description")?,
             "Как вы обычно представляете себя в двух-трёх предложениях?",
@@ -209,8 +220,44 @@ fn rt0_interview_plan() -> Result<InterviewPlan, OwnerCaptureError> {
             "Какой принцип или взгляд особенно важно корректно передавать от вашего имени?",
             ClaimKind::Opinion,
         )?,
-    ])
-    .map_err(OwnerCaptureError::from)
+    ];
+    if detailed {
+        for (id, prompt, kind) in [
+            (
+                "behavior-reasoning",
+                "Как вы рассуждаете и принимаете решения? Приведите пример.",
+                ClaimKind::Preference,
+            ),
+            (
+                "behavior-disagreement",
+                "Как вы отвечаете при несогласии, критике или неопределённости?",
+                ClaimKind::Preference,
+            ),
+            (
+                "behavior-expression",
+                "Начните с отдельной строки: Выразительность: сдержанная / Выразительность: тёплая / Выразительность: яркая (выберите один вариант). Далее опишите радость, сочувствие, серьёзность и юмор.",
+                ClaimKind::Preference,
+            ),
+            (
+                "behavior-speech",
+                "Начните с отдельной строки: Темп: медленный / Темп: обычный / Темп: быстрый (выберите один вариант). Далее опишите паузы, интонации и характерные выражения.",
+                ClaimKind::Preference,
+            ),
+            (
+                "behavior-listening",
+                "Как вы обычно слушаете, уточняете и реагируете на собеседника?",
+                ClaimKind::Preference,
+            ),
+            (
+                "behavior-values",
+                "Какими ценностями вы руководствуетесь в сложных ситуациях?",
+                ClaimKind::ValueJudgment,
+            ),
+        ] {
+            questions.push(InterviewQuestion::new(static_claim_id(id)?, prompt, kind)?);
+        }
+    }
+    InterviewPlan::new(questions).map_err(OwnerCaptureError::from)
 }
 
 fn static_claim_id(value: &'static str) -> Result<ClaimId, OwnerCaptureError> {
@@ -251,6 +298,40 @@ mod tests {
 
     fn capture() -> Rt0OwnerCapture {
         Rt0OwnerCapture::new(PersonaId::new("owner-capture-persona").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn detailed_behavior_uses_the_same_reviewed_profile() {
+        let mut capture =
+            Rt0OwnerCapture::with_behavior_profile(PersonaId::new("behavior-test").unwrap(), true)
+                .unwrap();
+        assert_eq!(capture.snapshot().question_count, 9);
+        while let Some(question) = capture.snapshot().current_question {
+            let answer = if question.claim_id == "behavior-speech" {
+                "Темп: медленный\nДелаю смысловые паузы".to_owned()
+            } else {
+                question.prompt
+            };
+            capture.submit_answer(answer).unwrap();
+        }
+        capture.finish_capture().unwrap();
+        assert!(capture.complete_initial_review().is_err());
+        for claim in capture.snapshot().claims {
+            capture
+                .approve_claim(&ClaimId::new(claim.claim_id).unwrap())
+                .unwrap();
+        }
+        capture.complete_initial_review().unwrap();
+        let profile = capture.into_profile();
+        let context = crate::owner_context::ReviewedOwnerContext::new(profile).unwrap();
+        assert!(context.has_reviewed_speech_style());
+        assert_eq!(
+            context.speech_pace(),
+            Some(vpr_integration::SpeechPace::Deliberate)
+        );
+        let instructions = context.conversation_instructions();
+        assert!(instructions.contains("behavior-speech"));
+        assert!(instructions.contains("behavior-reasoning"));
     }
 
     #[test]

@@ -52,8 +52,17 @@ impl Rt1OwnerEnrollments {
         &self,
         persona_id: String,
     ) -> Result<(String, OwnerCaptureSnapshot), String> {
+        self.begin_with_behavior_profile(persona_id, false)
+    }
+
+    pub(crate) fn begin_with_behavior_profile(
+        &self,
+        persona_id: String,
+        detailed: bool,
+    ) -> Result<(String, OwnerCaptureSnapshot), String> {
         let identity = PersonaId::new(persona_id).map_err(|_| "INVALID_PERSONA_ID")?;
-        let capture = Rt0OwnerCapture::new(identity).map_err(|_| "RT1_CAPTURE_UNAVAILABLE")?;
+        let capture = Rt0OwnerCapture::with_behavior_profile(identity, detailed)
+            .map_err(|_| "RT1_CAPTURE_UNAVAILABLE")?;
         let mut bytes = [0_u8; 32];
         getrandom::fill(&mut bytes).map_err(|_| "RT1_ENROLLMENT_ENTROPY_UNAVAILABLE")?;
         let mut token = String::with_capacity(64);

@@ -199,6 +199,19 @@ impl Rt1OwnerController {
         self.enrollments.begin(persona_id)
     }
 
+    /// Start the existing enrollment with optional detailed behavioral capture.
+    ///
+    /// # Errors
+    /// Rejects invalid Persona names, capacity and entropy failures.
+    pub fn begin_owner_registration_with_behavior(
+        &self,
+        persona_id: String,
+        detailed: bool,
+    ) -> Result<(String, crate::OwnerCaptureSnapshot), String> {
+        self.enrollments
+            .begin_with_behavior_profile(persona_id, detailed)
+    }
+
     /// # Errors
     /// Denies invalid or expired enrollment credentials.
     pub fn owner_registration_status(

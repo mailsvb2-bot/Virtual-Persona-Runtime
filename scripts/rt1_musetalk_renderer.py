@@ -22,18 +22,11 @@ import threading
 import time
 
 LOG = logging.getLogger("rt1.musetalk")
-SAMPLE_RATE = 16000
-VIDEO_FPS = 25
-VIDEO_RTP_CLOCK_HZ = 90000
-VIDEO_FRAME_PTS = VIDEO_RTP_CLOCK_HZ // VIDEO_FPS
-VIDEO_TIME_BASE = Fraction(1, VIDEO_RTP_CLOCK_HZ)
-SAMPLES_PER_FRAME = SAMPLE_RATE // VIDEO_FPS  # 40 ms / generated video frame
-PCM_BYTES_PER_SAMPLE = 2  # PCM16LE mono
-CHUNK_FRAMES = 10         # 400 ms of authorized PCM for Whisper context
-PCM_WINDOW_SAMPLES = CHUNK_FRAMES * SAMPLES_PER_FRAME
-PCM_WINDOW_BYTES = PCM_WINDOW_SAMPLES * PCM_BYTES_PER_SAMPLE
-MAX_AUDIO_CHUNKS = 4
-MAX_VIDEO_FRAMES = 25
+from rt1_model_video_track import (
+    SAMPLE_RATE, VIDEO_FPS, VIDEO_RTP_CLOCK_HZ, VIDEO_FRAME_PTS, VIDEO_TIME_BASE,
+    SAMPLES_PER_FRAME, PCM_BYTES_PER_SAMPLE, CHUNK_FRAMES, PCM_WINDOW_SAMPLES,
+    PCM_WINDOW_BYTES, MAX_AUDIO_CHUNKS, MAX_VIDEO_FRAMES, validate_frame_batch,
+)
 
 # These are precisely the upstream model files loaded by the RT1 runtime.
 # Match the independent offline preflight to prevent drift.
@@ -46,31 +39,6 @@ REQUIRED_MODEL_FILES = (
     "models/sd-vae/config.json",
     "models/sd-vae/diffusion_pytorch_model.bin",
 )
-
-
-def validate_frame_batch(frames, expected_shape=None):
-    """Validate the sender's actual 8-bit BGR video contract, without pixels in evidence.
-
-    This is a structural CUDA output check, NOT proof of lip-sync or face quality.
-    A later window may not silently change frame geometry or pixel encoding.
-    """
-    if len(frames) != CHUNK_FRAMES:
-        raise RuntimeError("real model did not produce ten BGR frames")
-    shape = expected_shape
-    for frame in frames:
-        frame_shape = getattr(frame, "shape", None)
-        if (getattr(frame, "ndim", None) != 3
-                or not isinstance(frame_shape, tuple)
-                or len(frame_shape) != 3
-                or frame_shape[2] != 3
-                or not all(isinstance(n, int) and n > 0 for n in frame_shape)
-                or str(getattr(frame, "dtype", "")) != "uint8"):
-            raise RuntimeError("MuseTalk CUDA output must be nonempty uint8 BGR")
-        if shape is None:
-            shape = frame_shape
-        elif frame_shape != shape:
-            raise RuntimeError("MuseTalk CUDA output frame dimensions changed")
-    return shape
 
 
 def approved_model_digest(root: str | Path) -> str:
@@ -135,6 +103,11 @@ def prepared_avatar_digest(avatar_dir: str | Path) -> str:
     full_imgs, masks = validated_avatar_frame_paths(avatar)
     paths.extend(full_imgs)
     paths.extend(masks)
+    optional = [avatar / name for name in ("appearance_surface.npz", "appearance_provenance.json")]
+    if any(path.exists() or path.is_symlink() for path in optional):
+        if not all(path.is_file() and not path.is_symlink() for path in optional):
+            raise RuntimeError("incomplete or symlinked candidate appearance")
+        paths.extend(optional)
     digest = hashlib.sha256(b"VPR-MuseTalk-prepared-avatar-v1\\0")
     for path in sorted(paths, key=lambda candidate: candidate.relative_to(avatar).as_posix()):
         if path.is_symlink() or not path.is_file():
@@ -294,8 +267,15 @@ class MuseTalkRenderer:
         warmup = self._infer(
             np.zeros(PCM_WINDOW_SAMPLES, dtype="<i2"), 0
         )
-        if len(warmup) != CHUNK_FRAMES:
-            raise RuntimeError("MuseTalk GPU model warmup produced no video")
+        validate_frame_batch(warmup, self._prepare_sample.shape)
+        # Reuse actual silence-conditioned frames from the approved avatar.
+        # Idle motion needs no new GPU work, audio, or independent media path.
+        self._idle_frames = tuple(frame.copy() for frame in warmup)
+        self._upper_face_regions = _UpperFaceMotion.calibrate(self._images, self._coords)
+        from rt1_musetalk_landmark_motion import calibrate
+        self._landmark_regions = calibrate(self._images)
+        # Experimental visual overlays are deliberately not in the live route.
+        # Original MuseTalk inference remains the only qualified candidate path.
 
     def persona_identity(self) -> tuple[str, int]:
         """Return the immutable, operator-approved Persona/asset binding."""
@@ -381,180 +361,220 @@ class MuseTalkRenderer:
             return output
 
 
-class _TrackTransportBackpressure(RuntimeError):
-    """Session-local RTP/queue failure, not a shared CUDA model failure."""
+class _UpperFaceMotion:
+    """Bounded, source-calibrated 2D eyelid and brow animation.
 
-
-class _MuseTalkVideoTrack:
-    """Created as an aiortc.VideoStreamTrack subclass at runtime.
-
-    Heavy model inference runs in exactly one bounded producer per track;
-    the aiortc event loop never executes CUDA kernels.
+    This is image-space motion, not a 3D muscle rig. Only measured eye
+    regions are used; missing or ambiguous detection leaves the frame intact.
+    The lower face remains exclusively owned by MuseTalk.
     """
 
-    def __new__(cls, renderer: MuseTalkRenderer, operation_id: str, generation: int):
-        from aiortc import VideoStreamTrack
-        from av import VideoFrame
+    TARGETS = {
+        "neutral": (0.0, 0.0),
+        "empathetic": (0.12, -0.07),
+        "joyful": (0.08, 0.08),
+        "serious": (0.15, -0.10),
+        "reflective": (0.09, 0.04),
+        "playful": (0.04, 0.12),
+    }
+
+    # Separate gaze and cheek coefficients; they do not modify lip geometry.
+    GAZE_CHEEK = {
+        "neutral": (0.0, 0.0, 0.0),
+        "empathetic": (0.0, 0.025, 0.025),
+        "joyful": (0.0, -0.015, 0.10),
+        "serious": (0.0, 0.0, 0.0),
+        "reflective": (0.035, -0.025, 0.0),
+        "playful": (0.025, -0.01, 0.075),
+    }
+
+    def __init__(self, regions, profile=None):
+        self._regions = regions
+        self._channels = profile.get("dense_channels", {}) if profile else {}
+        self._closure = 0.0
+        self._brow = 0.0
+        self._gaze_x = 0.0
+        self._gaze_y = 0.0
+        self._cheek = 0.0
+        self._tick = 0
+        self._individual = [[0.0] * 4 for _ in range(2)]
+
+    def _channel(self, name, target, previous, alpha):
+        entry = self._channels.get(name, {"gain": 1.0, "response": alpha})
+        return previous + entry["response"] * (target * entry["gain"] - previous)
+
+    @staticmethod
+    def _cheek_patch(frame, eye, lift):
+        """Conservative infraorbital patch, bounded above the lip-sync region."""
+        import cv2
         import numpy as np
 
-        class Track(VideoStreamTrack):
-            def __init__(self):
-                super().__init__()
-                self._renderer = renderer
-                self._pcm = bytearray()
-                self._chunks = queue.Queue(maxsize=MAX_AUDIO_CHUNKS)
-                self._frames = queue.Queue(maxsize=MAX_VIDEO_FRAMES)
-                self._lock = threading.Lock()
-                self._stop = threading.Event()
-                self._failed = None
-                self._frame_index = 0
-                self._audio_track = None
-                self._current = renderer._prepare_sample.copy()
-                self._producer = threading.Thread(
-                    target=self._process, name="musetalk-gpu-frame",
-                    daemon=True,
-                )
-                self._producer.start()
+        cx, cy, w, h, upper = eye
+        height, width = frame.shape[:2]
+        left, right = max(0, cx - w // 2), min(width, cx + w // 2 + 1)
+        top = max(0, cy + h // 2 + 1)
+        bottom = min(height, upper, cy + h + 1)
+        if right - left < 4 or bottom - top < 4 or abs(lift) < 0.001:
+            return
+        yy, xx = np.mgrid[top:bottom, left:right].astype(np.float32)
+        dx = (xx - cx) / max(1.0, w * 0.5)
+        dy = (yy - (top + bottom - 1) * 0.5) / max(1.0, (bottom - top - 1) * 0.5)
+        weight = np.maximum(0.0, 1.0 - dx * dx) ** 2
+        weight *= np.maximum(0.0, 1.0 - dy * dy) ** 2
+        source_y = np.clip(yy + lift * h * weight, top, bottom - 1)
+        frame[top:bottom, left:right] = cv2.remap(
+            frame, xx, source_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+        )
 
-            def bind_audio_track(self, audio):
-                # Before the sender publishes any PCM, bind the single
-                # existing RTP audio track. Only model-rendered video frames
-                # can release their matching audio chunk into that sender.
-                with self._lock:
-                    if self._audio_track is not None:
-                        raise RuntimeError("MuseTalk audio sender already bound")
-                    self._audio_track = audio
+    @staticmethod
+    def calibrate(images, bounds):
+        import cv2
 
-            def push_pcm(self, pcm: bytes, *, final: bool = False):
-                if not pcm or len(pcm) % 640 or type(final) is not bool:
-                    raise ValueError("PCM must contain whole 20ms frames and a valid final marker")
-                with self._lock:
-                    if self._stop.is_set() or self.readyState != "live":
-                        raise RuntimeError("Persona video sender stopped")
-                    if self._failed is not None:
-                        raise RuntimeError("MuseTalk renderer failed") from self._failed
-                    # No unbounded buffering and no silent discarded speech.
-                    whole = bytes(self._pcm) + pcm
-                    if final and len(whole) % PCM_WINDOW_BYTES:
-                        # An explicit utterance boundary is the ONLY safe
-                        # time to pad. A timer would inject silence between
-                        # the canonical provider's paced streaming chunks.
-                        whole += bytes(PCM_WINDOW_BYTES - len(whole) % PCM_WINDOW_BYTES)
-                    chunks = len(whole) // PCM_WINDOW_BYTES
-                    if self._chunks.qsize() + chunks > MAX_AUDIO_CHUNKS:
-                        raise RuntimeError("MuseTalk PCM backlog exceeded")
-                    self._pcm = bytearray(whole[chunks * PCM_WINDOW_BYTES:])
-                    for start in range(0, chunks * PCM_WINDOW_BYTES, PCM_WINDOW_BYTES):
-                        self._chunks.put_nowait(whole[start:start + PCM_WINDOW_BYTES])
+        detector = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_eye_tree_eyeglasses.xml"
+        )
+        if detector.empty():
+            return ()
+        regions = []
+        # Cache by source frame index; no detection or new model inference
+        # on the live RTP path.
+        for image, box in zip(images, bounds):
+            height, width = image.shape[:2]
+            x1, y1, x2, y2 = map(int, box)
+            x1, x2 = max(0, x1), min(width, x2)
+            y1, y2 = max(0, y1), min(height, y2)
+            upper = y1 + int((y2 - y1) * 0.55)
+            if x2 - x1 < 32 or upper - y1 < 24:
+                regions.append(())
+                continue
+            gray = cv2.cvtColor(image[y1:upper, x1:x2], cv2.COLOR_BGR2GRAY)
+            detected = detector.detectMultiScale(
+                gray, scaleFactor=1.1, minNeighbors=5, minSize=(12, 12)
+            )
+            eyes = sorted(
+                [(int(x + x1 + w / 2), int(y + y1 + h / 2), int(w), int(h))
+                 for x, y, w, h in detected],
+                key=lambda eye: eye[0],
+            )
+            # Reject uncertain detections, occlusions and overlapping eyes.
+            if (len(eyes) != 2 or abs(eyes[0][1] - eyes[1][1]) > max(eyes[0][3], eyes[1][3]) * 0.4
+                    or eyes[1][0] - eyes[0][0] < max(eyes[0][2], eyes[1][2])):
+                eyes = []
+            regions.append(tuple((cx, cy, w, h, upper) for cx, cy, w, h in eyes))
+        return tuple(regions)
 
-            def _process(self):
-                import numpy as np
-                try:
-                    while not self._stop.is_set():
-                        try:
-                            payload = self._chunks.get(timeout=0.1)
-                        except queue.Empty:
-                            continue
-                        pcm = np.frombuffer(payload, dtype="<i2")
-                        frames = renderer._infer(pcm, self._frame_index)
-                        self._frame_index += len(frames)
-                        for frame in frames:
-                            if self._stop.is_set():
-                                return
-                            try:
-                                self._frames.put(frame, timeout=0.2)
-                            except queue.Full:
-                                raise _TrackTransportBackpressure("MuseTalk frame backlog exceeded")
-                        if self._stop.is_set():
-                            return
-                        # Hold audio until its real inferred lip-sync frames
-                        # have been queued; audio/video now become available
-                        # to the EXISTING aiortc senders together.
-                        audio = self._audio_track
-                        if audio is None:
-                            # A missing binding is a bad session allocation,
-                            # not evidence of a failed shared CUDA model.
-                            raise _TrackTransportBackpressure(
-                                "MuseTalk session audio sender not bound"
-                            )
-                        try:
-                            audio.push_pcm(payload)
-                        except Exception as error:
-                            # The sender is an independently owned transport.
-                            # Regardless of its local exception class, it must
-                            # not poison the shared GPU model for other visitors.
-                            raise _TrackTransportBackpressure(
-                                "MuseTalk session audio sender rejected PCM"
-                            ) from error
-                except Exception as error:
-                    self._failed = error
-                    if isinstance(error, _TrackTransportBackpressure):
-                        LOG.warning(
-                            "MuseTalk session transport failed; canonical "
-                            "STOP reconciliation required", exc_info=True
-                        )
-                    else:
-                        renderer._healthy = False
-                        LOG.exception("MuseTalk model inference failed; renderer not ready")
+    def apply(self, frames, start, intent, *, landmark_cheeks=False):
+        if not self._regions:
+            return frames
+        import cv2
+        import numpy as np
 
-            def render_failed(self) -> bool:
-                """Expose asynchronous GPU/transport failures to the ONE ledger owner."""
-                return self._failed is not None
-
-            async def next_timestamp(self):
-                """Pace *model-generated* frames at 25 fps, not aiortc's 30.
-
-                RTP's 90 kHz video clock advances 3,600 ticks per frame.
-                Match MuseTalk's 40 ms PCM/frame and never accelerate video
-                to aiortc's 30 fps diagnostic VideoStreamTrack default.
-                """
-                from aiortc.mediastreams import MediaStreamError
-                if self.readyState != "live" or self._stop.is_set():
-                    raise MediaStreamError
-                if not hasattr(self, "_timestamp"):
-                    self._start = time.monotonic()
-                    self._timestamp = 0
+        target_closure, target_brow = self.TARGETS.get(intent, (0.0, 0.0))
+        target_x, target_y, target_cheek = self.GAZE_CHEEK.get(intent, (0.0, 0.0, 0.0))
+        output = []
+        for index, frame in enumerate(frames):
+            self._closure += 0.18 * (target_closure - self._closure)
+            self._brow += 0.18 * (target_brow - self._brow)
+            self._gaze_x += 0.12 * (target_x - self._gaze_x)
+            self._gaze_y += 0.12 * (target_y - self._gaze_y)
+            self._cheek += 0.15 * (target_cheek - self._cheek)
+            self._tick += 1
+            # A brief blink, tied to the video frame clock.
+            blink_phase = self._tick % 103
+            blink = (0.18, 0.42, 0.18)[blink_phase] if blink_phase < 3 else 0.0
+            eyes = self._regions[(start + index) % len(self._regions)] if self._regions else ()
+            if not eyes:
+                output.append(frame)
+                continue
+            moved = frame.copy()
+            height, width = frame.shape[:2]
+            for side, (cx, cy, w, h, upper) in enumerate(eyes):
+                left, right = max(0, cx - w // 2), min(width, cx + w // 2 + 1)
+                top, bottom = max(0, cy - h), min(height, upper, cy + h // 2 + 1)
+                if right - left < 4 or bottom - top < 4:
+                    continue
+                yy, xx = np.mgrid[top:bottom, left:right].astype(np.float32)
+                dx = (xx - cx) / max(1.0, w * 0.5)
+                dy = (yy - cy) / max(1.0, h * 0.5)
+                taper = np.maximum(0.0, 1.0 - dx * dx) ** 2
+                eye_weight = taper * np.maximum(0.0, 1.0 - dy * dy) ** 2
+                brow_weight = taper * np.maximum(0.0, 1.0 - ((dy + 1.1) / 0.7) ** 2) ** 2
+                suffix = ("Right", "Left")[side]
+                if self._channels:
+                    state = self._individual[side]
+                    horizontal = "eyeLookIn" if (target_x >= 0) == (side == 0) else "eyeLookOut"
+                    vertical = "eyeLookDown" if target_y >= 0 else "eyeLookUp"
+                    names = ("eyeBlink", "browOuterUp", horizontal, vertical)
+                    targets = (target_closure, target_brow, target_x, target_y)
+                    for n, (name, target) in enumerate(zip(names, targets)):
+                        state[n] = self._channel(name + suffix, target, state[n], 0.15)
+                    eye_closure, brow, gaze_x, gaze_y = state
                 else:
-                    self._timestamp += VIDEO_FRAME_PTS
-                    deadline = self._start + self._timestamp / VIDEO_RTP_CLOCK_HZ
-                    await asyncio.sleep(max(0.0, deadline - time.monotonic()))
-                return self._timestamp, VIDEO_TIME_BASE
+                    eye_closure, brow, gaze_x, gaze_y = (
+                        self._closure, self._brow, self._gaze_x, self._gaze_y
+                    )
+                closure = min(0.48, eye_closure + blink)
+                source_y = yy + eye_weight * (yy - cy) * closure
+                source_y += brow_weight * brow * h * 0.45
+                # Conjugate ocular motion, attenuated while the lid closes.
+                gaze_weight = eye_weight * (1.0 - closure)
+                source_x = np.clip(xx - gaze_weight * gaze_x * w, left, right - 1)
+                source_y -= gaze_weight * gaze_y * h
+                # Restrict displacement to the calibrated upper-face patch.
+                source_y = np.clip(source_y, top, bottom - 1)
+                patch = cv2.remap(frame, source_x, source_y, cv2.INTER_LINEAR,
+                                  borderMode=cv2.BORDER_REPLICATE)
+                moved[top:bottom, left:right] = patch
+                if not landmark_cheeks:
+                    self._cheek_patch(moved, (cx, cy, w, h, upper), self._cheek)
+            output.append(moved)
+        return output
 
-            async def recv(self):
-                from aiortc.mediastreams import MediaStreamError
-                if self.readyState != "live" or self._stop.is_set():
-                    raise MediaStreamError
-                if self._failed is not None or not renderer.ready():
-                    raise MediaStreamError
-                pts, time_base = await self.next_timestamp()
-                # STOP can arrive while pacing the next 25 fps frame.
-                # Never release an already-revoked image after that await.
-                if (self.readyState != "live" or self._stop.is_set()
-                        or not renderer.ready()):
-                    raise MediaStreamError
-                try:
-                    self._current = self._frames.get_nowait()
-                except queue.Empty:
-                    # A real prepared avatar frame, never a synthetic face.
-                    pass
-                frame = VideoFrame.from_ndarray(
-                    np.ascontiguousarray(self._current), format="bgr24"
-                )
-                frame.pts, frame.time_base = pts, time_base
-                return frame
 
-            def stop(self):
-                self._stop.set()
-                with self._lock:
-                    self._pcm.clear()
-                super().stop()
+class _AcousticHeadMotion:
+    """Session-local, bounded head motion driven by the exact 40ms speech frames.
 
-            def wait_quiesced(self, timeout: float) -> bool:
-                """Only the canonical sender STOP may await this GPU fence."""
-                self._producer.join(timeout=max(0.0, timeout))
-                return not self._producer.is_alive()
+    This is an acoustic accent, not an emotion classifier or a replacement for
+    MuseTalk. It translates the whole composed frame without warping the mouth.
+    """
 
-        return Track()
+    def __init__(self):
+        self._level = 0.0
+        self._offset = 0.0
+
+    def apply(self, frames, pcm, *, intent=None):
+        import numpy as np
+
+        output = []
+        for index, frame in enumerate(frames):
+            samples = pcm[index * SAMPLES_PER_FRAME:(index + 1) * SAMPLES_PER_FRAME]
+            signal = np.asarray(samples, dtype=np.float32) / 32768.0
+            rms = float(np.sqrt(np.mean(signal * signal)))
+            previous = self._level
+            self._level = 0.65 * previous + 0.35 * rms
+            # A positive envelope onset produces a small, damped nod.
+            onset = min(1.0, max(0.0, (self._level - previous) * 12.0))
+            gain = {"empathetic": 0.65, "joyful": 1.0, "serious": 0.45,
+                    "reflective": 0.55, "playful": 0.95}.get(intent, 1.0)
+            target = onset * gain * min(3.0, frame.shape[0] * 0.006)
+            self._offset = 0.70 * self._offset + 0.30 * target
+            shift = min(3, max(0, round(self._offset)))
+            if shift:
+                moved = frame.copy()
+                moved[shift:] = frame[:-shift]
+                moved[:shift] = frame[:1]
+                output.append(moved)
+            else:
+                output.append(frame)
+        return output
+
+    def reset(self):
+        self._level = 0.0
+        self._offset = 0.0
+
+
+# Compatibility alias for existing callers and regression tests.
+from rt1_model_video_track import ModelVideoTrack as _MuseTalkVideoTrack
 
 
 def candidate_from_environment(persona_id, persona_version):
@@ -613,12 +633,13 @@ def candidate_from_environment(persona_id, persona_version):
 
 
 def renderer_from_environment():
-    """Explicit opt-in only. Failure is fatal; no diagnostic fallback."""
-    choice = os.environ.get("RT1_VIDEO_RENDERER", "").strip()
-    if not choice:
-        return None
-    if choice != "musetalk-v15":
-        raise ValueError("unsupported RT1_VIDEO_RENDERER configuration")
+    """Compatibility entry point; selection belongs to the single connector."""
+    from rt1_video_model_connector import renderer_from_environment as select_renderer
+    return select_renderer()
+
+
+def create_musetalk_renderer():
+    """Construct only the approved MuseTalk model; selection is external."""
     root = os.environ["RT1_MUSETALK_ROOT"]
     persona_id = os.environ["RT1_MUSETALK_PERSONA_ID"]
     persona_version = int(os.environ["RT1_MUSETALK_PERSONA_VERSION"])

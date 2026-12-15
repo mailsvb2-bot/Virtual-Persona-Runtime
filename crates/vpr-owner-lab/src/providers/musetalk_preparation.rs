@@ -1,7 +1,7 @@
 //! Owner-scoped `MuseTalk` operation transport. The canonical preparation job
 //! remains the only scheduling, accounting and authorization authority.
 use super::tts_factory::ScopedPreparationProvider;
-use crate::rt1_owner_provider_profile::MuseTalkPreparationProfile;
+use crate::rt1_owner_provider_profile::{AppearancePreparationModel, MuseTalkPreparationProfile};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use vpr_integration::{
@@ -11,6 +11,7 @@ use vpr_integration::{
 };
 
 struct Adapter {
+    model: AppearancePreparationModel,
     client: reqwest::blocking::Client,
     endpoint: reqwest::Url,
     token: String,
@@ -41,7 +42,7 @@ pub(crate) fn configuration(
 ) -> Result<[u8; 32], String> {
     profile.validate()?;
     let mut sha = Sha256::new();
-    sha.update(b"vpr-musetalk-preparation-v1");
+    sha.update(profile.model.configuration_domain());
     for field in [
         owner,
         profile.endpoint.as_str(),
@@ -63,12 +64,13 @@ pub(super) fn scoped(
     let configuration = configuration(owner, profile, digest)?;
     Ok(ScopedPreparationProvider {
         descriptor: ProviderDescriptor {
-            provider: "musetalk-v15".into(),
-            model: "musetalk-avatar-preparation".into(),
+            provider: profile.model.provider().into(),
+            model: profile.model.preparation_model().into(),
             representation: Some(digest.into()),
         },
         configuration,
         port: Box::new(Adapter {
+            model: profile.model,
             client: build_provider_http_client(std::time::Duration::from_secs(10))
                 .map_err(|_| "MuseTalk preparation transport unavailable")?,
             endpoint: reqwest::Url::parse(&profile.endpoint)
@@ -109,7 +111,7 @@ impl Adapter {
         }
         Ok(PreparationOperation {
             binding: b.clone(),
-            external_id: format!("musetalk:{}", b.job_id.as_str()),
+            external_id: format!("{}:{}", self.model.operation_prefix(), b.job_id.as_str()),
         })
     }
 
@@ -231,5 +233,37 @@ impl PreparationPort for Adapter {
         }
         self.read(response, binding)?;
         Ok(Some(op))
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_profile_and_flashhead_have_distinct_operation_domains() {
+        let raw = serde_json::json!({
+            "endpoint": "https://worker.example.test/",
+            "token": "private-token",
+            "configuration_sha256": "a".repeat(64)
+        });
+        let legacy: MuseTalkPreparationProfile = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(legacy.model, AppearancePreparationModel::MuseTalk);
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("model")
+                .is_none()
+        );
+        let mut selected = raw;
+        selected["model"] = "soulx-flashhead-lite".into();
+        let flash: MuseTalkPreparationProfile = serde_json::from_value(selected).unwrap();
+        let digest = "b".repeat(64);
+        let old = scoped("owner", &legacy, &digest).unwrap();
+        let new = scoped("owner", &flash, &digest).unwrap();
+        assert_ne!(old.configuration, new.configuration);
+        assert_eq!(new.descriptor.provider, "soulx-flashhead-lite");
+        assert_eq!(new.descriptor.model, "flashhead-avatar-preparation");
+        assert_eq!(flash.model.operation_prefix(), "flashhead");
     }
 }

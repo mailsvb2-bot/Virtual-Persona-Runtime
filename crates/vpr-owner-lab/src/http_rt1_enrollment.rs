@@ -10,6 +10,8 @@ use super::{Rt1HttpResult, error_response, json_response, parse_json};
 #[serde(deny_unknown_fields)]
 struct Begin {
     persona_id: String,
+    #[serde(default)]
+    detailed_behavior: bool,
 }
 
 #[derive(Deserialize)]
@@ -41,7 +43,7 @@ pub(super) fn route(path: &str, request: &mut Request) -> Option<Rt1HttpResult> 
                 Err(response) => return Some(Err(response)),
             };
             controller
-                .begin_owner_registration(body.persona_id)
+                .begin_owner_registration_with_behavior(body.persona_id, body.detailed_behavior)
                 .map(|(enrollment_token, capture)| {
                     json_response(
                         201,

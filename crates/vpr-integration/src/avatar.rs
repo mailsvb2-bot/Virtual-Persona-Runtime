@@ -274,6 +274,22 @@ pub trait RealtimeAvatarPort: Send + Sync {
         })
     }
 
+    /// Publish the same authorized PCM with an optional delivery cue.
+    ///
+    /// # Errors
+    /// Returns the same typed provider failure as PCM publication.
+    fn speak_pcm_with_intent(
+        &self,
+        session: &RealtimeAvatarSession,
+        pcm: &[u8],
+        sample_rate_hz: u32,
+        channels: u16,
+        _intent: Option<crate::SpeechIntent>,
+        cancellation: &dyn CancellationProbe,
+    ) -> Result<(), ProviderError> {
+        self.speak_pcm(session, pcm, sample_rate_hz, channels, cancellation)
+    }
+
     /// Opens one authorized native PCM16 stream (no WAV buffering/roundtrip).
     /// Unsupported avatar transports deny rather than silently using text.
     ///

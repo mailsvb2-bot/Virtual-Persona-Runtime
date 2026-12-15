@@ -7,9 +7,17 @@ const NEXT_PHRASE_SOFT_LIMIT_CHARS: usize = 96;
 pub(super) struct RealtimePhraseBuffer {
     pending: String,
     emitted_any: bool,
+    natural_boundaries: bool,
 }
 
 impl RealtimePhraseBuffer {
+    pub(super) fn with_natural_boundaries(natural_boundaries: bool) -> Self {
+        Self {
+            natural_boundaries,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn push(&mut self, chunk: &str) -> Vec<String> {
         self.pending.push_str(chunk);
         let mut output = Vec::new();
@@ -44,8 +52,19 @@ impl RealtimePhraseBuffer {
                     {
                         continue;
                     }
+                    if is_abbreviation(&self.pending[..index]) {
+                        continue;
+                    }
                 }
-                return Some(index + ch.len_utf8());
+                // Keep adjacent expressive punctuation in one audible phrase.
+                let end = index + ch.len_utf8();
+                let tail = &self.pending[end..];
+                let suffix = tail
+                    .chars()
+                    .take_while(|ch| matches!(ch, '.' | '!' | '?' | '…'))
+                    .map(char::len_utf8)
+                    .sum::<usize>();
+                return Some(end + suffix);
             }
         }
 
@@ -62,7 +81,9 @@ impl RealtimePhraseBuffer {
             }
         }
 
-        let limit = if self.emitted_any {
+        let limit = if self.natural_boundaries && !self.emitted_any {
+            NEXT_CLAUSE_MIN_CHARS
+        } else if self.emitted_any {
             NEXT_PHRASE_SOFT_LIMIT_CHARS
         } else {
             FIRST_PHRASE_SOFT_LIMIT_CHARS
@@ -84,6 +105,18 @@ impl RealtimePhraseBuffer {
         }
         whitespace_boundary
     }
+}
+
+fn is_abbreviation(prefix: &str) -> bool {
+    let word = prefix
+        .rsplit(|ch: char| !ch.is_alphabetic())
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    matches!(
+        word.as_str(),
+        "г" | "ул" | "д" | "кв" | "рис" | "стр" | "им" | "руб" | "коп"
+    )
 }
 
 #[cfg(test)]
@@ -157,6 +190,29 @@ mod tests {
             ["Получено 3.14 балла."]
         );
         assert_eq!(buffer.finish().as_deref(), Some("Результат сохранён"));
+    }
+
+    #[test]
+    fn natural_boundary_mode_waits_for_more_context_without_unbounded_buffering() {
+        let mut buffer = RealtimePhraseBuffer::with_natural_boundaries(true);
+        assert!(buffer.push("Довольно интересный вопрос ").is_empty());
+        assert_eq!(
+            buffer.push("который стоит обсудить, "),
+            ["Довольно интересный вопрос который стоит обсудить,"]
+        );
+    }
+
+    #[test]
+    fn expressive_punctuation_stays_with_its_phrase() {
+        let mut buffer = RealtimePhraseBuffer::default();
+        assert_eq!(buffer.push("Правда?! Отлично…"), ["Правда?!", "Отлично…"]);
+    }
+
+    #[test]
+    fn russian_abbreviation_does_not_end_the_phrase() {
+        let mut buffer = RealtimePhraseBuffer::default();
+        assert_eq!(buffer.push("Это г. Москва. Продолжим"), ["Это г. Москва."]);
+        assert_eq!(buffer.finish().as_deref(), Some("Продолжим"));
     }
 
     #[test]

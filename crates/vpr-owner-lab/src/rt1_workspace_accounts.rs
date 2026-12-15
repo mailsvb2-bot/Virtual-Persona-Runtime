@@ -65,7 +65,18 @@ fn workspace_status(
         .session_budget
         .as_ref()
         .and_then(|budget| budget.pending_counts().ok());
+    let (appearance_preparation_provider, appearance_preparation_configuration_status) =
+        match crate::rt1_owner_provider_profile::profile_for_owner(&workspace.owner_id) {
+            Ok(Some(profile)) => match profile.musetalk_preparation {
+                Some(preparation) => (Some(preparation.model.provider()), "configured"),
+                None => (None, "not_configured"),
+            },
+            Ok(None) => (None, "not_configured"),
+            Err(_) => (None, "invalid"),
+        };
     WorkspaceStatus {
+        appearance_preparation_provider,
+        appearance_preparation_configuration_status,
         owner_id: workspace.owner_id.clone(),
         persona_id: persona_id.to_owned(),
         persona_version,

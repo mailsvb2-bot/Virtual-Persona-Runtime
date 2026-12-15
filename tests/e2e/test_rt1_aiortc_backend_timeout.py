@@ -128,6 +128,44 @@ class SenderTimeoutTests(unittest.TestCase):
         finally:
             backend.shutdown()
 
+    def test_failed_create_waits_for_model_cleanup(self):
+        from aiortc import VideoStreamTrack
+        class Track(VideoStreamTrack):
+            def __init__(self):
+                super().__init__()
+                self.cleanup = threading.Event()
+
+            def bind_audio_track(self, audio):
+                raise RuntimeError("bind failed")
+
+            def push_pcm(self, pcm):
+                raise AssertionError("failed CREATE cannot publish")
+
+            def wait_quiesced(self, timeout):
+                if self.readyState != "ended":
+                    raise AssertionError("cleanup before STOP")
+                self.cleanup.set()
+                return True
+
+        track = Track()
+
+        class Renderer:
+            def ready(self):
+                return True
+
+            def create_video_track(self, operation_id, generation):
+                return track
+
+        backend = AiortcSenderBackend(timeout=2, video_renderer=Renderer())
+        try:
+            with self.assertRaisesRegex(RuntimeError, "bind failed"):
+                backend.allocate("failed-model-create", 1)
+            self.assertTrue(track.cleanup.is_set())
+            self.assertFalse(backend._sessions)
+            self.assertFalse(backend._completed_stops)
+        finally:
+            backend.shutdown()
+
     def test_successful_loop_call(self):
         backend = AiortcSenderBackend(timeout=2.0)
         try:

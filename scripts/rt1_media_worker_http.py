@@ -249,10 +249,11 @@ def handler_for(
                 try:
                     payload = self._read_json_body(45000)
                     if (not isinstance(payload, dict) or
-                            set(payload) not in (
-                                {"pcm_base64", "sample_rate_hz", "channels"},
-                                {"pcm_base64", "sample_rate_hz", "channels", "final"},
-                            ) or
+                            not {"pcm_base64", "sample_rate_hz", "channels"} <= set(payload) or
+                            not set(payload) <= {"pcm_base64", "sample_rate_hz", "channels", "final", "intent"} or
+                            ("intent" in payload and payload["intent"] not in (
+                                "neutral", "empathetic", "joyful", "serious", "reflective", "playful"
+                            )) or
                             type(payload.get("final", False)) is not bool or
                             type(payload["sample_rate_hz"]) is not int or
                             payload["sample_rate_hz"] != 16000 or
@@ -291,7 +292,12 @@ def handler_for(
                         else:
                             try:
                                 push_attempted = True
-                                if payload.get("final", False):
+                                if "intent" in payload:
+                                    lifecycle._backend.push_pcm(
+                                        operation_id, row[2], row[0], pcm,
+                                        final=payload.get("final", False), intent=payload["intent"]
+                                    )
+                                elif payload.get("final", False):
                                     lifecycle._backend.push_pcm(
                                         operation_id, row[2], row[0], pcm, final=True
                                     )

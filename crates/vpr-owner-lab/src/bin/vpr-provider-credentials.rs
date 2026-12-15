@@ -71,9 +71,10 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
         }
         "set-rt1-owner" => provider_credentials_owners::set_rt1_owner(env::args().nth(2).as_deref()),
+        "set-rt1-appearance" => provider_credentials_owners::set_rt1_appearance(env::args().nth(2).as_deref()),
         "clear-rt1-owner" => provider_credentials_owners::clear_rt1_owner(env::args().nth(2).as_deref()),
         _ => Err(
-            "usage: vpr-provider-credentials <set|set-did|set-tts|set-stt|set-llm|set-local-avatar|use-did-avatar|import-env|status|probe-did|probe-avatar|probe-stt|clear|set-rt1-owner OWNER_ID|clear-rt1-owner OWNER_ID|import-rt1-receipt OPERATION_ID>"
+            "usage: vpr-provider-credentials <set|set-did|set-tts|set-stt|set-llm|set-local-avatar|use-did-avatar|import-env|status|probe-did|probe-avatar|probe-stt|clear|set-rt1-owner OWNER_ID|set-rt1-appearance OWNER_ID|clear-rt1-owner OWNER_ID|import-rt1-receipt OPERATION_ID>"
                 .into(),
         ),
     }

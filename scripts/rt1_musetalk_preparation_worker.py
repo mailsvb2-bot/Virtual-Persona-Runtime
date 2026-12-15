@@ -43,7 +43,7 @@ def atomic_json(path, value):
 
 class Worker:
     def __init__(self, directory, owner, configuration, root, revision,
-                 models, environment, gpu_id=0, timeout=600):
+                 models, environment, gpu_id=0, timeout=600, *, engine='musetalk-v15', wav2vec=None):
         self.directory = Path(directory).resolve(strict=True)
         if self.directory.stat().st_mode & 0o077:
             raise ValueError("private operation directory required")
@@ -54,11 +54,24 @@ class Worker:
         self.root = Path(root).resolve(strict=True)
         self.revision, self.models, self.environment = revision, models, environment
         self.gpu_id, self.timeout = gpu_id, timeout
+        self.engine, self.wav2vec = engine, wav2vec
+        if engine not in ("musetalk-v15","soulx-flashhead-lite"):
+            raise ValueError("unsupported preparation model")
+        if engine == "soulx-flashhead-lite":
+            from rt1_flashhead_renderer import REVISION
+            if revision != REVISION or not all(hex_value(x,64) for x in (models,environment,wav2vec)):
+                raise ValueError("invalid FlashHead preparation pins")
         self.lock = threading.RLock()
         self.processes = {}
         self.admitted_here = set()
         self.lease = (self.directory / ".worker.lock").open("a")
         fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def candidate_digest(self, folder):
+        if self.engine == "soulx-flashhead-lite":
+            from rt1_flashhead_preparation import candidate_digest
+            return candidate_digest(folder)
+        return prepared_avatar_digest(folder)
 
     def path(self, binding):
         return self.directory / binding["job_id"]
@@ -80,7 +93,7 @@ class Worker:
                 record = self.recover_completed(binding, record)
             if record and record["state"] == "created":
                 folder = self.path(binding)
-                if prepared_avatar_digest(folder / "candidate") != record["avatar_sha256"]:
+                if self.candidate_digest(folder / "candidate") != record["avatar_sha256"]:
                     raise ValueError("prepared resource changed")
             return record
 
@@ -108,7 +121,10 @@ class Worker:
             ("environment_sha256", self.environment),
         )):
             raise ValueError("completion configuration mismatch")
-        digest = prepared_avatar_digest(folder / "candidate")
+        if self.engine == "soulx-flashhead-lite":
+            if any(report.get(k)!=v for k,v in binding.items()) or report.get("wav2vec_sha256")!=self.wav2vec:
+                raise ValueError("FlashHead completion binding mismatch")
+        digest = self.candidate_digest(folder / "candidate")
         if report.get("avatar_sha256") != digest:
             raise ValueError("completion digest mismatch")
         (folder / "reference").unlink(missing_ok=True)
@@ -148,6 +164,17 @@ class Worker:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if self.engine == "soulx-flashhead-lite":
+                from rt1_flashhead_preparation import prepare
+                try:
+                    report = prepare(folder,binding,self.models,self.environment,self.wav2vec)
+                    atomic_json(folder/"completed.json",report)
+                except (ValueError,OSError,RuntimeError,TypeError):
+                    self.cleanup(binding)
+                    record.update(state="failed",avatar_sha256=None)
+                    atomic_json(folder/"receipt.json",record)
+                    return record
+                return self.recover_completed(binding,record)
             command = [
                 sys.executable, str(Path(__file__).with_name("rt1_musetalk_prepare.py")),
                 "--root", str(self.root), "--reference", str(reference),
@@ -182,7 +209,8 @@ class Worker:
     def cleanup(self, binding):
         folder = self.path(binding)
         output = self.root / "results" / "v15" / "avatars" / ("vpr-" + binding["job_id"])
-        for path in (folder / "candidate", output):
+        paths = (folder / "candidate", output) if self.engine == "musetalk-v15" else (folder / "candidate",)
+        for path in paths:
             if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
                 raise ValueError("unexpected symlink")
             if path.exists():
@@ -212,7 +240,7 @@ class Worker:
                 if code == 0:
                     candidate = folder / "candidate"
                     report = json.loads((candidate / "candidate.json").read_text())
-                    digest = prepared_avatar_digest(candidate)
+                    digest = self.candidate_digest(candidate)
                     if (report["avatar_sha256"] != digest
                             or any(report[key] != binding[key] for key in
                                    ("persona_id", "persona_version", "reference_sha256"))):
@@ -337,11 +365,15 @@ def main():
     # permissions alone are not encryption or evidence of hardware approval.
     if env.get("VPR_PREPARATION_ENCRYPTED_VOLUME") != "true":
         raise RuntimeError("encrypted preparation volume required")
+    engine = env.get("RT1_PREPARATION_MODEL", "musetalk-v15")
+    prefix = "RT1_FLASHHEAD" if engine == "soulx-flashhead-lite" else "RT1_MUSETALK"
+    from rt1_flashhead_renderer import REVISION
     worker = Worker(
         env["VPR_PREPARATION_DIRECTORY"], env["VPR_PREPARATION_OWNER"],
-        env["VPR_PREPARATION_CONFIGURATION_SHA256"], env["RT1_MUSETALK_ROOT"],
-        env["RT1_MUSETALK_SOURCE_REVISION"], env["RT1_MUSETALK_MODELS_SHA256"],
-        env["RT1_MUSETALK_ENVIRONMENT_SHA256"],
+        env["VPR_PREPARATION_CONFIGURATION_SHA256"], env[prefix+"_ROOT"],
+        REVISION if engine == "soulx-flashhead-lite" else env[prefix+"_SOURCE_REVISION"],
+        env[prefix+"_MODELS_SHA256"], env[prefix+"_ENVIRONMENT_SHA256"],
+        engine=engine, wav2vec=env.get("RT1_FLASHHEAD_WAV2VEC_SHA256"),
     )
     token = env["VPR_PREPARATION_TOKEN"]
     if not token.strip():

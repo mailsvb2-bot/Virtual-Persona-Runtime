@@ -1,4 +1,6 @@
+mod contextual_delivery;
 mod spoken_text;
+mod stream_producer;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -76,69 +78,8 @@ struct VoiceGeneration {
     client_command: Option<LabClientCommand>,
 }
 
-use std::sync::mpsc::{SyncSender, sync_channel};
-
-enum LlmEvent {
-    Phrase(String),
-    Finished {
-        reply: String,
-        usage: UsageEvidence,
-        llm_millis: u64,
-        first_meaningful_millis: Option<u64>,
-    },
-    Failed(ProviderExecutionError),
-}
-
-fn produce(
-    turn: &ActiveTurn,
-    llm: &dyn LlmPort,
-    request: &LlmRequest,
-    sender: &SyncSender<LlmEvent>,
-) {
-    let started = Instant::now();
-    let mut stream = match turn.open_llm_stream(llm, request) {
-        Ok(stream) => stream,
-        Err(error) => {
-            let _ = sender.send(LlmEvent::Failed(error));
-            return;
-        }
-    };
-    let mut reply = String::new();
-    let mut first_meaningful = None;
-    let mut phrases = RealtimePhraseBuffer::default();
-    loop {
-        let next = match stream.next_chunk() {
-            Ok(chunk) => chunk,
-            Err(error) => {
-                let _ = sender.send(LlmEvent::Failed(error));
-                return;
-            }
-        };
-        let Some(chunk) = next else {
-            break;
-        };
-        if first_meaningful.is_none() && !chunk.trim().is_empty() {
-            first_meaningful = Some(elapsed_millis(started));
-        }
-        reply.push_str(&chunk);
-        for phrase in phrases.push(&chunk) {
-            if sender.send(LlmEvent::Phrase(phrase)).is_err() {
-                return;
-            }
-        }
-    }
-    if let Some(phrase) = phrases.finish() {
-        if sender.send(LlmEvent::Phrase(phrase)).is_err() {
-            return;
-        }
-    }
-    let _ = sender.send(LlmEvent::Finished {
-        reply,
-        usage: stream.usage(),
-        llm_millis: elapsed_millis(started),
-        first_meaningful_millis: first_meaningful,
-    });
-}
+use std::sync::mpsc::sync_channel;
+use stream_producer::{LlmEvent, produce};
 
 impl OwnerLabEngine {
     #[must_use]
@@ -417,10 +358,11 @@ impl OwnerLabEngine {
 
         turn.begin_output().map_err(LabError::Runtime)?;
         let avatar_started = Instant::now();
+        let paced = self.performance_tts(None);
         let (delivery, client_command, audio_timings) = deliver_phrase(
             turn,
             self.provider.as_ref(),
-            self.tts.as_deref(),
+            paced.as_ref().map(|tts| tts as &dyn TtsPort),
             handle,
             &reply,
         )?;
@@ -454,7 +396,15 @@ impl OwnerLabEngine {
         // starting multiple concurrent avatar speaks.
         std::thread::scope(|scope| {
             let (sender, receiver) = sync_channel::<LlmEvent>(2);
-            scope.spawn(move || produce(turn, llm, request, &sender));
+            let natural_boundaries = self
+                .reviewed_owner_context
+                .as_ref()
+                .is_some_and(crate::owner_context::ReviewedOwnerContext::has_reviewed_speech_style);
+            let contextual =
+                contextual_delivery::enabled(self.reviewed_speech_performance().expression);
+            scope.spawn(move || {
+                produce(turn, llm, request, &sender, natural_boundaries, contextual);
+            });
             let mut output_sequences = Vec::new();
             let mut avatar_millis = 0_u64;
             let mut first_audio_timings = None;
@@ -464,14 +414,14 @@ impl OwnerLabEngine {
                     .recv()
                     .map_err(|_| terminalize_failed_turn(turn, LabError::InvalidInput))?;
                 match event {
-                    LlmEvent::Phrase(phrase) => {
+                    LlmEvent::Phrase(phrase, intent) => {
                         if !output_started {
                             turn.begin_output().map_err(LabError::Runtime)?;
                             output_started = true;
                         }
                         let avatar_started = Instant::now();
                         let (delivery, client_command, audio_timings, browser_audio) =
-                            self.deliver_stream_phrase(turn, handle, &phrase)?;
+                            self.deliver_stream_phrase(turn, handle, &phrase, intent)?;
                         if first_audio_timings.is_none() {
                             first_audio_timings = audio_timings;
                         }

@@ -94,7 +94,7 @@ impl Rt1WorkspaceService {
             PreparationObservation::Cancelled | PreparationObservation::Failed
         ) || (matches!(
             provider.descriptor.provider.as_str(),
-            "musetalk-v15" | "elevenlabs"
+            "musetalk-v15" | "soulx-flashhead-lite" | "elevenlabs"
         ) && status.state != "cancelled"
             && matches!(observation, PreparationObservation::Created { .. })))
     }

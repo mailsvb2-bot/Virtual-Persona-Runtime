@@ -105,6 +105,7 @@
       el("reference-consent").checked = false;
       el("reference-status").textContent = "";
       el("preparation-status").textContent = "";
+      el("appearance-model-status").textContent = "";
       el("preparation-queue").disabled = true;
       el("preparation-start").disabled = true;
       el("preparation-cancel").disabled = true;
@@ -117,6 +118,12 @@
     el("reference-status").textContent = descriptions.join(" · ") +
       (available ? (items.length ? "" : "Материалов пока нет.") : " · Защищённое хранение недоступно.") +
       " Подготовка модели не подтверждена.";
+    const selectedModel = { "musetalk-v15": "MuseTalk 1.5", "soulx-flashhead-lite": "SoulX-FlashHead Lite" }[snapshot.appearance_preparation_provider];
+    const modelState = snapshot.appearance_preparation_configuration_status;
+    el("appearance-model-status").textContent = modelState === "configured" && selectedModel
+      ? "Модель подготовки внешности: " + selectedModel + ". Настроена оператором; готовность GPU не подтверждена."
+      : modelState === "invalid" ? "Конфигурация подготовки внешности недоступна или некорректна."
+      : "Отдельная модель подготовки внешности не настроена. Доступность резервного сценария определяется сервером.";
     const attempts = Array.isArray(snapshot.preparation) ? snapshot.preparation : [];
     const kind = el("reference-kind").value;
     const relevant = attempts.filter((item) => item.reference?.kind === kind);
@@ -384,7 +391,7 @@
   el("registration-begin").addEventListener("click", () => busy(async () => {
     const id = el("registration-persona-id").value.trim();
     if (!id) throw new Error("Укажите название вашей Persona.");
-    const result = await api("/api/rt1/owner/register/begin", { persona_id: id });
+    const result = await api("/api/rt1/owner/register/begin", { persona_id: id, detailed_behavior: el("registration-detailed-behavior").checked });
     el("registration-token").value = result.enrollment_token;
     el("registration-answer").value = "";
     renderRegistration(result.capture);

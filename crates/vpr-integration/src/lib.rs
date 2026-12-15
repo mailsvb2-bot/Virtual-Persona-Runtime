@@ -402,8 +402,16 @@ pub trait GeneratedAudioSink: sealed::GeneratedAudioSink {
     ) -> Result<(), ProviderError>;
 }
 
+mod speech_pace;
+pub use speech_pace::{
+    PacedTts, PhraseContour, SpeechExpression, SpeechIntent, SpeechPace, SpeechPerformance,
+};
+
 pub trait TtsPort: Send + Sync {
     fn descriptor(&self) -> ProviderDescriptor;
+    fn delivery_intent(&self) -> Option<SpeechIntent> {
+        None
+    }
     /// Synthesizes speech while observing the runtime cancellation authority.
     ///
     /// # Errors
@@ -414,6 +422,52 @@ pub trait TtsPort: Send + Sync {
         cancellation: &dyn CancellationProbe,
         sink: &mut dyn GeneratedAudioSink,
     ) -> Result<UsageEvidence, ProviderError>;
+
+    /// Opt-in provider support; unsupported engines retain their normal speech.
+    ///
+    /// # Errors
+    /// Returns the same typed provider failures as synthesis.
+    fn synthesize_with_pace(
+        &self,
+        request: &TtsRequest,
+        _pace: SpeechPace,
+        cancellation: &dyn CancellationProbe,
+        sink: &mut dyn GeneratedAudioSink,
+    ) -> Result<UsageEvidence, ProviderError> {
+        self.synthesize(request, cancellation, sink)
+    }
+
+    /// Apply supported reviewed performance parameters through the same provider.
+    ///
+    /// # Errors
+    /// Returns the same typed provider failures as synthesis.
+    fn synthesize_with_performance(
+        &self,
+        request: &TtsRequest,
+        performance: SpeechPerformance,
+        cancellation: &dyn CancellationProbe,
+        sink: &mut dyn GeneratedAudioSink,
+    ) -> Result<UsageEvidence, ProviderError> {
+        match performance.pace {
+            Some(pace) => self.synthesize_with_pace(request, pace, cancellation, sink),
+            None => self.synthesize(request, cancellation, sink),
+        }
+    }
+
+    /// Synthesize using the selected provider and optional contextual delivery intent.
+    ///
+    /// # Errors
+    /// Returns the same typed provider failures as synthesis.
+    fn synthesize_with_intent(
+        &self,
+        request: &TtsRequest,
+        performance: SpeechPerformance,
+        _intent: Option<SpeechIntent>,
+        cancellation: &dyn CancellationProbe,
+        sink: &mut dyn GeneratedAudioSink,
+    ) -> Result<UsageEvidence, ProviderError> {
+        self.synthesize_with_performance(request, performance, cancellation, sink)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

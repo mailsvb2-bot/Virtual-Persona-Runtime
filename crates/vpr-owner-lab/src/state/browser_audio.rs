@@ -170,17 +170,40 @@ impl super::OwnerLabEngine {
                 && self.tts.is_some())
     }
 
+    pub(super) fn reviewed_speech_performance(&self) -> vpr_integration::SpeechPerformance {
+        self.reviewed_owner_context.as_ref().map_or_else(
+            vpr_integration::SpeechPerformance::default,
+            crate::owner_context::ReviewedOwnerContext::speech_performance,
+        )
+    }
+
+    pub(super) fn performance_tts(
+        &self,
+        intent: Option<vpr_integration::SpeechIntent>,
+    ) -> Option<vpr_integration::PacedTts<'_>> {
+        let mut performance = self.reviewed_speech_performance();
+        if let (Some(intent), Some(expression)) = (intent, performance.expression) {
+            performance.expression = Some(intent.expression(expression));
+        }
+        self.tts.as_deref().map(|tts| {
+            vpr_integration::PacedTts::with_performance(tts, performance).with_intent(intent)
+        })
+    }
+
     pub(super) fn deliver_stream_phrase(
         &self,
         turn: &ActiveTurn,
         handle: Option<&vpr_runtime::RealtimeAvatarHandle>,
         phrase: &str,
+        intent: Option<vpr_integration::SpeechIntent>,
     ) -> Result<StreamPhraseDelivery, LabError> {
+        let paced = self.performance_tts(intent);
+        let tts = paced.as_ref().map(|tts| tts as &dyn TtsPort);
         if let Some(handle) = handle {
             let (delivery, command, timings) = super::voice_delivery::deliver_phrase(
                 turn,
                 self.provider.as_ref(),
-                self.tts.as_deref(),
+                tts,
                 handle,
                 phrase,
             )?;
@@ -189,7 +212,7 @@ impl super::OwnerLabEngine {
         if !self.voice_output_available() {
             return Err(terminalize_failed_turn(turn, LabError::EgressDisabled));
         }
-        let tts = self.tts.as_deref().ok_or(LabError::InvalidState)?;
+        let tts = tts.ok_or(LabError::InvalidState)?;
         let (delivery, audio) = synthesize_browser_audio(turn, tts, phrase)?;
         Ok((delivery, None, None, Some(audio)))
     }

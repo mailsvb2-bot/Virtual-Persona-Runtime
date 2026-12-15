@@ -89,7 +89,7 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
         read_bound_reference(reference, reference_sha256)
     lock = threading.Lock()
 
-    def synthesize(text: str) -> bytes:
+    def synthesize(text: str, *, expression=None, contour=None, intent=None) -> bytes:
         # The studio workflow is disk-oriented. Keep its temporary outputs
         # isolated, choose one take for latency, and never persist caller text.
         with lock, tempfile.TemporaryDirectory(prefix="vpr-metrotrance-") as temp:
@@ -98,9 +98,12 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
                 # Consume the exact checked bytes, not a mutable source path.
                 selected = Path(temp) / "reference.wav"
                 selected.write_bytes(read_bound_reference(reference, reference_sha256))
+            performance = {"takes_per_chunk": 1}
+            if expression is not None:
+                performance.update(expression_performance(expression, contour, intent))
             files = provider.synthesize_chunks(
                 [text], Path(temp), selected, reference_text,
-                performance={"takes_per_chunk": 1},
+                performance=performance,
             )
             if len(files) != 1:
                 raise RuntimeError("MetroTrance did not generate exactly one phrase")
@@ -117,6 +120,51 @@ def make_synthesizer(checkout: Path, engine: str, *, reference_sha256=None):
         # by synthesis. It never uploads or returns the biometric sample.
         synthesize.reference_probe = lambda: read_bound_reference(reference, reference_sha256)
     return synthesize
+
+
+def expression_performance(expression, contour=None, intent=None):
+    """Map reviewed modes to the existing MetroTrance provider contract."""
+    profiles = {
+        "restrained": ("neutral", 25),
+        "warm": ("warm_natural", 55),
+        "expressive": ("studio_melodic", 80),
+    }
+    profile, expressiveness = profiles[expression]
+    if intent in (None, "neutral") and (contour in (None, "statement") or expression == "restrained"):
+        return {"profile": profile, "expressiveness": expressiveness}
+    # Existing studio_melodic cue contract is consumed by both providers.
+    # Bounded variation: never change the selected reference voice or words.
+    accents = {
+        "question": (0.56, 0.36, 0.64),
+        "emphasis": (0.68, 0.30, 0.70),
+        "continuation": (0.50, 0.42, 0.60),
+    }
+    intentions = {
+        "empathetic": (0.46, 0.48, 0.54),
+        "joyful": (0.66, 0.32, 0.69),
+        "serious": (0.42, 0.50, 0.51),
+        "reflective": (0.44, 0.46, 0.55),
+        "playful": (0.62, 0.35, 0.66),
+    }
+    exaggeration, cfg_weight, temperature = intentions.get(
+        intent, accents.get(contour, (0.54, 0.40, 0.60)))
+    if expression == "restrained":
+        exaggeration = min(exaggeration, 0.46)
+        cfg_weight = max(cfg_weight, 0.45)
+        temperature = min(temperature, 0.56)
+    elif expression == "warm":
+        exaggeration = min(exaggeration, 0.60)
+        temperature = min(temperature, 0.66)
+    return {
+        "profile": "studio_melodic",
+        "expressiveness": expressiveness,
+        "cues": [{
+            "expressiveness": expressiveness,
+            "exaggeration": exaggeration,
+            "cfg_weight": cfg_weight,
+            "temperature": temperature,
+        }],
+    }
 
 
 def read_bound_reference(path: Path, expected: str) -> bytes:
@@ -149,6 +197,35 @@ def validate_echo_wav(data: bytes) -> bool:
     except (wave.Error, EOFError, ValueError):
         return False
 
+
+
+def apply_speech_speed(wav: bytes, speed: float) -> bytes:
+    """Bounded, pitch-preserving tempo adjustment before canonical PCM delivery."""
+    if speed == 1.0:
+        return wav
+    import subprocess
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "wav", "-i", "pipe:0",
+         "-af", f"atempo={speed:.1f}", "-c:a", "pcm_s16le", "-f", "wav",
+         "pipe:1"],
+        input=wav, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=30, check=True,
+    )
+    # ffmpeg's non-seekable WAV header has unknown sizes. Rebuild the
+    # finite PCM WAV container before the existing strict Rust decoder.
+    import wave
+    with wave.open(io.BytesIO(result.stdout), "rb") as source:
+        pcm = source.readframes(source.getnframes())
+        output = io.BytesIO()
+        with wave.open(output, "wb") as target:
+            target.setnchannels(source.getnchannels())
+            target.setsampwidth(source.getsampwidth())
+            target.setframerate(source.getframerate())
+            target.writeframes(pcm)
+    data = output.getvalue()
+    if len(data) > MAX_WAV_BYTES or not validate_echo_wav(data):
+        raise RuntimeError("tempo transform returned invalid WAV")
+    return data
 
 
 def piper_pcm_parts(phrase, synthesizer):
@@ -288,6 +365,33 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                     # silently render with a different voice.
                     if payload.get("voice") not in ("local", configured):
                         return self.send_error_code(400, "preset_voice_mismatch")
+                expression = payload.get("expression")
+                if expression is not None and (
+                    not isinstance(expression, str)
+                    or expression not in ("restrained", "warm", "expressive")
+                    or provider_id not in ("metrotrance-qwen", "metrotrance-chatterbox")
+                ):
+                    return self.send_error_code(400, "invalid_expression")
+                contour = payload.get("contour")
+                if contour is not None and (
+                    expression is None or not isinstance(contour, str)
+                    or contour not in ("statement", "question", "emphasis", "continuation")
+                ):
+                    return self.send_error_code(400, "invalid_contour")
+                intent = payload.get("intent")
+                if intent is not None and (
+                    expression is None or not isinstance(intent, str)
+                    or intent not in ("neutral", "empathetic", "joyful", "serious", "reflective", "playful")
+                ):
+                    return self.send_error_code(400, "invalid_intent")
+                speed = payload.get("speed", 1.0)
+                if (type(speed) not in (int, float)
+                        or speed not in (0.9, 1.0, 1.1)):
+                    return self.send_error_code(400, "invalid_speed")
+                if speed != 1.0 and provider_id not in (
+                    "metrotrance-qwen", "metrotrance-chatterbox", "metrotrance-qwen-preset"
+                ):
+                    return self.send_error_code(400, "unsupported_speed")
                 stream_pcm = provider_id == "piper" and payload.get("response_format") == "pcm"
                 if not stream_pcm and payload.get("response_format", "wav") != "wav":
                     return self.send_error_code(400, "wav_required")
@@ -298,7 +402,18 @@ def make_handler(token: str, synthesizer, provider_id: str = "metrotrance-qwen",
                 try:
                     if stream_pcm:
                         return self.send_piper_pcm(phrase, synthesizer)
-                    wav = synthesizer(phrase)
+                    if intent is not None:
+                        wav = synthesizer(phrase, expression=expression, contour=contour, intent=intent)
+                    elif contour is not None:
+                        wav = synthesizer(phrase, expression=expression, contour=contour)
+                    elif expression is not None:
+                        wav = synthesizer(phrase, expression=expression)
+                    else:
+                        wav = synthesizer(phrase)
+                    if speed != 1.0:
+                        if not validate_echo_wav(wav):
+                            return self.send_error_code(502, "invalid_audio")
+                        wav = apply_speech_speed(wav, speed)
                 finally:
                     inference_slot.release()
                 if not validate_echo_wav(wav):

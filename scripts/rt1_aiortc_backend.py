@@ -374,9 +374,15 @@ class AiortcSenderBackend:
             return session_id
         except BaseException:
             audio.stop()
-            if video is not None:
-                video.stop()
-            await peer.close()
+            try:
+                if video is not None:
+                    video.stop()
+                    wait_quiesced = getattr(video, "wait_quiesced", None)
+                    if wait_quiesced is not None:
+                        if not await asyncio.to_thread(wait_quiesced, self._timeout):
+                            raise RuntimeError("failed CREATE GPU cleanup unconfirmed")
+            finally:
+                await peer.close()
             raise
 
     def offer(self, operation_id: str, session_id: str, generation: int) -> dict:
@@ -419,7 +425,7 @@ class AiortcSenderBackend:
 
     def push_pcm(
         self, operation_id: str, session_id: str, generation: int,
-        pcm: bytes, *, final: bool = False,
+        pcm: bytes, *, final: bool = False, intent=None,
     ):
         """Queue bounded authorized TTS PCM on the existing RTP sender.
 
@@ -436,7 +442,9 @@ class AiortcSenderBackend:
                 # matching face frames are queued. Never play audio early.
                 # Explicit end-of-utterance flush prevents truncating the
                 # final sub-400ms authorized speech fragment.
-                if final:
+                if intent is not None:
+                    entry.video.push_pcm(pcm, final=final, intent=intent)
+                elif final:
                     entry.video.push_pcm(pcm, final=True)
                 else:
                     entry.video.push_pcm(pcm)

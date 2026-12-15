@@ -142,6 +142,34 @@ class MuseTalkRtpTimingTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(track.wait_quiesced(1.0))
 
 
+    async def test_idle_uses_silence_frames_and_speech_takes_priority(self):
+        import numpy as np
+
+        class PreparedAvatar:
+            _prepare_sample = np.zeros((48, 64, 3), dtype=np.uint8)
+            _idle_frames = tuple(np.full((48, 64, 3), n, dtype=np.uint8)
+                                 for n in (10, 20, 30))
+
+            def ready(self):
+                return True
+
+        track = model._MuseTalkVideoTrack(PreparedAvatar(), "idle", 1)
+        try:
+            values = []
+            for _ in range(5):
+                frame = await track.recv()
+                values.append(int(frame.to_ndarray(format="bgr24")[0, 0, 0]))
+            self.assertEqual(values, [10, 20, 30, 20, 10])
+            track._frames.put_nowait(np.full((48, 64, 3), 90, dtype=np.uint8))
+            speech = await track.recv()
+            self.assertEqual(int(speech.to_ndarray(format="bgr24")[0, 0, 0]), 90)
+            idle = await track.recv()
+            self.assertEqual(int(idle.to_ndarray(format="bgr24")[0, 0, 0]), 10)
+            self.assertEqual(idle.pts - speech.pts, model.VIDEO_FRAME_PTS)
+        finally:
+            track.stop()
+            self.assertTrue(track.wait_quiesced(1.0))
+
     async def test_stop_during_frame_pacing_never_releases_late_video(self):
         import numpy as np
         from aiortc.mediastreams import MediaStreamError
@@ -164,6 +192,162 @@ class MuseTalkRtpTimingTest(unittest.IsolatedAsyncioTestCase):
         finally:
             track.stop()
             self.assertTrue(track.wait_quiesced(1.0))
+
+
+class SpatialGeometryTest(unittest.TestCase):
+    def test_similarity_recovers_proper_spatial_transform(self):
+        import numpy as np
+        from rt1_musetalk_spatial_geometry import similarity
+        points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1.]])
+        rotation = np.array([[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]])
+        target = 1.5 * points @ rotation + [2, 3, 4]
+        scale, fitted_rotation, translation = similarity(points, target)
+        np.testing.assert_allclose(scale * points @ fitted_rotation + translation, target)
+        self.assertAlmostEqual(np.linalg.det(fitted_rotation), 1.0)
+
+    def test_spatial_profile_aggregates_and_validates_geometry(self):
+        import numpy as np
+        from rt1_musetalk_spatial_geometry import SpatialCalibration, validate_shape
+        points = np.random.default_rng(42).uniform(0.1, 0.7, (478, 3))
+        calibration = SpatialCalibration()
+        for _ in range(30):
+            self.assertTrue(calibration.add(points, 1.0))
+        result = validate_shape(calibration.finish())
+        self.assertEqual(result.shape, (478, 3))
+        self.assertAlmostEqual(np.linalg.norm(result[33] - result[263]), 1.0, places=5)
+
+    def test_linear_mesh_fit_uses_real_correspondence_and_basis(self):
+        import numpy as np
+        from rt1_musetalk_spatial_geometry import retarget_mesh
+        vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1.],
+                             [1, 1, 1.]])
+        basis = np.zeros((5, 3, 1))
+        basis[4, 2, 0] = 0.2
+        target = vertices + basis[:, :, 0]
+        fitted, coefficients = retarget_mesh(vertices, np.arange(5), target, basis)
+        self.assertGreater(coefficients[0], 0)
+        self.assertLess(np.linalg.norm(fitted - target), np.linalg.norm(vertices - target))
+
+
+class DenseMotionTest(unittest.TestCase):
+    def test_channels_preserve_independent_observed_amplitude(self):
+        import numpy as np
+        from rt1_musetalk_dense_motion import CHANNELS, summarize
+        rows = np.zeros((100, len(CHANNELS)))
+        rows[:, 0] = 0.4 + 0.3 * np.sin(np.linspace(0, 12, 100))
+        rows[:, 1] = 0.2 + 0.1 * np.sin(np.linspace(0, 12, 100))
+        profile = summarize(rows)
+        self.assertGreater(profile["eyeBlinkRight"]["gain"], profile["eyeBlinkLeft"]["gain"])
+        with self.assertRaises(ValueError):
+            summarize(rows[:10])
+
+
+class MotionProfileTest(unittest.TestCase):
+    def test_normalization_removes_translation_scale_and_roll(self):
+        import numpy as np
+        from rt1_musetalk_motion_profile import normalize
+        points = np.array([(40, 35), (100, 37), (67, 58), (49, 80), (91, 83)])
+        angle = 0.1
+        rotation = np.array([[np.cos(angle), -np.sin(angle)],
+                             [np.sin(angle), np.cos(angle)]])
+        np.testing.assert_allclose(normalize(points),
+                                   normalize(points @ rotation.T * 1.4 + 30),
+                                   atol=1e-8)
+
+    def test_estimation_retains_observed_bilateral_motion(self):
+        import numpy as np
+        from rt1_musetalk_motion_profile import estimate
+        phases = np.linspace(0, 12, 100)
+        profile = estimate(np.column_stack((0.05 * np.sin(phases),
+                                            0.015 * np.sin(phases))))
+        self.assertGreater(profile["gain"][0], profile["gain"][1])
+        self.assertEqual(profile["observations"], 100)
+        with self.assertRaises(ValueError):
+            estimate(np.zeros((40, 2)))
+
+
+class LandmarkMotionTest(unittest.TestCase):
+    def test_geometry_rejects_invalid_and_preserves_asymmetry(self):
+        from rt1_musetalk_landmark_motion import geometry
+        points = [(40, 35), (100, 37), (67, 58), (49, 80), (91, 83)]
+        self.assertEqual(geometry(points, 140, 120), tuple(points))
+        self.assertIsNone(geometry(points, 60, 120))
+
+    def test_corner_motion_protects_central_lips(self):
+        try:
+            __import__("cv2")
+        except ImportError:
+            self.skipTest("OpenCV is required for landmark motion")
+        import numpy as np
+        from rt1_musetalk_landmark_motion import LandmarkMotion, geometry
+        points = geometry([(40, 35), (100, 37), (67, 58), (49, 80), (91, 83)], 140, 120)
+        frame = np.random.default_rng(42).integers(0, 256, (120, 140, 3), dtype=np.uint8)
+        motion = LandmarkMotion((points,))
+        output = motion.apply([frame] * 25, 0, "joyful")
+        self.assertFalse(np.array_equal(output[-1], frame))
+        self.assertTrue(np.array_equal(output[-1][72:91, 55:85], frame[72:91, 55:85]))
+        self.assertTrue(np.array_equal(output[-1][95:], frame[95:]))
+        self.assertIs(LandmarkMotion(()).apply([frame], 0, "joyful")[0], frame)
+
+
+class UpperFaceMotionTest(unittest.TestCase):
+    def test_missing_calibration_does_not_change_frames(self):
+        import numpy as np
+        frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        motion = model._UpperFaceMotion(())
+        frames = [frame]
+        self.assertIs(motion.apply(frames, 0, "joyful"), frames)
+
+    def test_gaze_and_cheek_preserve_lower_face(self):
+        try:
+            __import__("cv2")
+        except ImportError:
+            self.skipTest("OpenCV is required for image-space motion")
+        import numpy as np
+        rng = np.random.default_rng(42)
+        frame = rng.integers(0, 256, (120, 160, 3), dtype=np.uint8)
+        eyes = ((50, 40, 24, 20, 66), (110, 40, 24, 20, 66))
+        motion = model._UpperFaceMotion((eyes,))
+        output = motion.apply([frame] * 25, 0, "playful")
+        self.assertTrue(any(not np.array_equal(item, frame) for item in output))
+        self.assertTrue(all(np.array_equal(item[66:], frame[66:]) for item in output))
+        self.assertGreater(motion._gaze_x, 0)
+        self.assertGreater(motion._cheek, 0)
+        previous = motion._cheek
+        motion.apply([frame] * 25, 0, "neutral")
+        self.assertLess(motion._cheek, previous)
+
+    def test_semantic_targets_are_independent_and_bounded(self):
+        targets = model._UpperFaceMotion.TARGETS
+        self.assertNotEqual(targets["joyful"], targets["serious"])
+        self.assertNotEqual(targets["empathetic"], targets["playful"])
+        for closure, brow in targets.values():
+            self.assertTrue(0 <= closure <= 0.2)
+            self.assertTrue(-0.15 <= brow <= 0.15)
+
+
+class AcousticHeadMotionTest(unittest.TestCase):
+    def test_silence_preserves_frames_and_speech_motion_is_bounded(self):
+        import numpy as np
+
+        motion = model._AcousticHeadMotion()
+        frame = np.repeat(np.arange(480, dtype=np.uint16)[:, None, None] % 256,
+                          64, axis=1).astype(np.uint8)
+        frame = np.repeat(frame, 3, axis=2)
+        frames = [frame.copy() for _ in range(model.CHUNK_FRAMES)]
+        silence = np.zeros(model.PCM_WINDOW_SAMPLES, dtype=np.int16)
+        silent = motion.apply(frames, silence)
+        self.assertTrue(all(np.array_equal(item, frame) for item in silent))
+        speech = np.full(model.PCM_WINDOW_SAMPLES, 28000, dtype=np.int16)
+        moving = motion.apply(frames, speech)
+        self.assertTrue(any(not np.array_equal(item, frame) for item in moving))
+        for item in moving:
+            self.assertEqual(item.shape, frame.shape)
+            self.assertTrue(any(np.array_equal(item[shift:], frame[:480-shift])
+                                for shift in range(4)))
+        motion.reset()
+        self.assertTrue(all(np.array_equal(item, frame)
+                            for item in motion.apply(frames, silence)))
 
 
 class MuseTalkPcmWindowTest(unittest.TestCase):

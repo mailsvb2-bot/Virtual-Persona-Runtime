@@ -310,11 +310,12 @@ impl ActiveTurn {
             .begin_output_segment()
             .map_err(RealtimeAvatarOutputError::Runtime)?;
         let delivery = OutputDeliveryHandle::new(self.snapshot.turn_id().clone(), segment_id);
-        port.speak_pcm(
+        port.speak_pcm_with_intent(
             &handle.provider_session,
             audio.pcm(),
             audio.sample_rate_hz().unwrap_or(0),
             audio.channels().unwrap_or(0),
+            tts.delivery_intent(),
             &permit.cancellation,
         )
         .map_err(ProviderExecutionError::from)

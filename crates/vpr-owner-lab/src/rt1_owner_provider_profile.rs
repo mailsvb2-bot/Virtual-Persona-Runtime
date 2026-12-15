@@ -39,12 +39,63 @@ pub(crate) struct RetiredPreparationProfile {
 }
 
 /// Operator-configured endpoint of an owner-isolated preparation worker.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MuseTalkPreparationProfile {
+    #[serde(
+        default,
+        skip_serializing_if = "AppearancePreparationModel::is_musetalk"
+    )]
+    pub model: AppearancePreparationModel,
     pub endpoint: String,
     pub token: String,
     pub configuration_sha256: String,
+}
+
+/// Model selection is operator-owned and retained with retired credentials.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum AppearancePreparationModel {
+    #[default]
+    #[serde(rename = "musetalk-v15")]
+    MuseTalk,
+    #[serde(rename = "soulx-flashhead-lite")]
+    FlashHead,
+}
+
+impl AppearancePreparationModel {
+    // Serde skip_serializing_if requires a borrowed field.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_musetalk(&self) -> bool {
+        *self == Self::MuseTalk
+    }
+
+    pub(crate) fn provider(self) -> &'static str {
+        match self {
+            Self::MuseTalk => "musetalk-v15",
+            Self::FlashHead => "soulx-flashhead-lite",
+        }
+    }
+
+    pub(crate) fn preparation_model(self) -> &'static str {
+        match self {
+            Self::MuseTalk => "musetalk-avatar-preparation",
+            Self::FlashHead => "flashhead-avatar-preparation",
+        }
+    }
+
+    pub(crate) fn operation_prefix(self) -> &'static str {
+        match self {
+            Self::MuseTalk => "musetalk",
+            Self::FlashHead => "flashhead",
+        }
+    }
+
+    pub(crate) fn configuration_domain(self) -> &'static [u8] {
+        match self {
+            Self::MuseTalk => b"vpr-musetalk-preparation-v1",
+            Self::FlashHead => b"vpr-flashhead-preparation-v1",
+        }
+    }
 }
 
 impl MuseTalkPreparationProfile {
@@ -74,6 +125,41 @@ impl MuseTalkPreparationProfile {
 }
 
 impl OwnerProviderProfile {
+    /// Replace the preparation route without losing credentials required for
+    /// authoritative cleanup. The previous live candidate is no longer bound.
+    /// Operator must first pause/unpublish and confirm canonical STOP.
+    ///
+    /// # Errors
+    /// Rejects invalid configuration or exhausted retired-credential capacity.
+    pub fn select_appearance_preparation(
+        &mut self,
+        preparation: MuseTalkPreparationProfile,
+    ) -> Result<(), String> {
+        preparation.validate()?;
+        if self.musetalk_preparation.as_ref() == Some(&preparation) {
+            return Ok(());
+        }
+        if let Some(previous) = &self.musetalk_preparation {
+            if !self
+                .retired_preparation
+                .iter()
+                .any(|entry| entry.musetalk.as_ref() == Some(previous))
+            {
+                if self.retired_preparation.len() >= 8 {
+                    return Err("RT1_RETIRED_PREPARATION_LIMIT".into());
+                }
+                self.retired_preparation.push(RetiredPreparationProfile {
+                    tts: None,
+                    musetalk: Some(previous.clone()),
+                });
+            }
+        }
+        self.musetalk_preparation = Some(preparation);
+        self.worker_avatar_sha256 = None;
+        self.worker_reference_sha256 = None;
+        Ok(())
+    }
+
     /// Construct one owner-specific configuration with a reviewed canonical
     /// owner ID. This object is operator-provisioned, never browser-generated.
     ///
@@ -203,7 +289,12 @@ pub fn delete_owner_provider_profile(owner_id: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn load_windows_owner_profile(owner_id: &str) -> Result<Option<OwnerProviderProfile>, String> {
+/// Load the existing operator-owned Windows profile.
+///
+/// # Errors
+/// Denies invalid owner IDs and invalid or inaccessible credentials.
+pub fn load_owner_provider_profile(owner_id: &str) -> Result<Option<OwnerProviderProfile>, String> {
+    validate_owner_id(owner_id)?;
     let raw = windows_store(owner_id)
         .load()
         .map_err(|_| "RT1_OWNER_PROVIDER_SECURE_STORE_READ_FAILED")?;
@@ -228,7 +319,7 @@ pub(crate) fn profile_for_owner(owner_id: &str) -> Result<Option<OwnerProviderPr
     let Some(path) = env::var_os(PROFILE_DIR) else {
         #[cfg(windows)]
         {
-            return load_windows_owner_profile(owner_id);
+            return load_owner_provider_profile(owner_id);
         }
         #[cfg(not(windows))]
         {
@@ -413,14 +504,14 @@ mod windows_owner_tests {
         save_owner_provider_profile(&b, &second).unwrap();
 
         assert_eq!(
-            load_windows_owner_profile(&a)
+            load_owner_provider_profile(&a)
                 .unwrap()
                 .unwrap()
                 .worker_token,
             "worker-owner-a"
         );
         assert_eq!(
-            load_windows_owner_profile(&b)
+            load_owner_provider_profile(&b)
                 .unwrap()
                 .unwrap()
                 .worker_token,
@@ -428,15 +519,15 @@ mod windows_owner_tests {
         );
         assert!(save_owner_provider_profile(&a, &second).is_err());
         delete_owner_provider_profile(&a).unwrap();
-        assert!(load_windows_owner_profile(&a).unwrap().is_none());
+        assert!(load_owner_provider_profile(&a).unwrap().is_none());
         assert_eq!(
-            load_windows_owner_profile(&b)
+            load_owner_provider_profile(&b)
                 .unwrap()
                 .unwrap()
                 .worker_token,
             "worker-owner-b"
         );
         delete_owner_provider_profile(&b).unwrap();
-        assert!(load_windows_owner_profile(&b).unwrap().is_none());
+        assert!(load_owner_provider_profile(&b).unwrap().is_none());
     }
 }
