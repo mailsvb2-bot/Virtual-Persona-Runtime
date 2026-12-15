@@ -374,9 +374,15 @@ class AiortcSenderBackend:
             return session_id
         except BaseException:
             audio.stop()
-            if video is not None:
-                video.stop()
-            await peer.close()
+            try:
+                if video is not None:
+                    video.stop()
+                    wait_quiesced = getattr(video, "wait_quiesced", None)
+                    if wait_quiesced is not None:
+                        if not await asyncio.to_thread(wait_quiesced, self._timeout):
+                            raise RuntimeError("failed CREATE GPU cleanup unconfirmed")
+            finally:
+                await peer.close()
             raise
 
     def offer(self, operation_id: str, session_id: str, generation: int) -> dict:
