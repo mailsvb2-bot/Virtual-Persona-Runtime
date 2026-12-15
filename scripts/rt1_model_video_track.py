@@ -94,7 +94,13 @@ class ModelVideoTrack:
                     target=self._process, name="rt1-model-frame",
                     daemon=True,
                 )
-                self._producer.start()
+                try:
+                    self._producer.start()
+                except BaseException:
+                    # No producer owns cleanup until start succeeds.
+                    if self._model_session is not None:
+                        self._model_session.close()
+                    raise
 
             def bind_audio_track(self, audio):
                 # Before the sender publishes any PCM, bind the single
@@ -112,7 +118,9 @@ class ModelVideoTrack:
                     if self._stop.is_set() or self.readyState != "live":
                         raise RuntimeError("Persona video sender stopped")
                     if self._failed is not None:
-                        raise RuntimeError("MuseTalk renderer failed") from self._failed
+                        raise RuntimeError("Video model renderer failed") from self._failed
+                    if not renderer.ready():
+                        raise RuntimeError("Video model renderer unavailable")
                     # No unbounded buffering and no silent discarded speech.
                     if intent not in (None, "neutral", "empathetic", "joyful",
                                       "serious", "reflective", "playful"):
@@ -141,7 +149,7 @@ class ModelVideoTrack:
 
                 def release(batches):
                     for frames in batches:
-                        if self._stop.is_set():
+                        if self._stop.is_set() or not renderer.ready():
                             return
                         validate_frame_batch(frames, self._current.shape, frame_count=self._window_frames)
                         try:
@@ -158,7 +166,7 @@ class ModelVideoTrack:
                                 self._frames.put(frame, timeout=0.2)
                             except queue.Full:
                                 raise _TrackTransportBackpressure("video frame backlog exceeded")
-                        if self._stop.is_set():
+                        if self._stop.is_set() or not renderer.ready():
                             return
                         try:
                             self._audio_track.push_pcm(payload)
@@ -171,6 +179,8 @@ class ModelVideoTrack:
                             payload, intent, final = self._chunks.get(timeout=0.1)
                         except queue.Empty:
                             continue
+                        if self._stop.is_set() or not renderer.ready():
+                            return
                         if pending.full():
                             raise RuntimeError("model lookahead exceeded canonical bound")
                         pending.put_nowait(payload)
@@ -179,6 +189,8 @@ class ModelVideoTrack:
                             release((renderer._infer(pcm, self._frame_index),))
                         else:
                             release(session.push(pcm, intent, final, self._stop))
+                        if not renderer.ready():
+                            return
                         if final and not pending.empty() and not self._stop.is_set():
                             raise RuntimeError("model did not drain final PCM window")
                 except Exception as error:
@@ -232,7 +244,7 @@ class ModelVideoTrack:
                 # STOP can arrive while pacing the next 25 fps frame.
                 # Never release an already-revoked image after that await.
                 if (self.readyState != "live" or self._stop.is_set()
-                        or not renderer.ready()):
+                        or self._failed is not None or not renderer.ready()):
                     raise MediaStreamError
                 try:
                     self._current = self._frames.get_nowait()

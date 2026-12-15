@@ -52,3 +52,44 @@ class ModelTrackTest(unittest.TestCase):
             track.stop()
             self.assertTrue(track.wait_quiesced(2))
         self.assertTrue(session.closed)
+
+
+    def test_thread_start_failure_releases_model_session(self):
+        import numpy as np
+        from unittest.mock import Mock, patch
+        renderer = Mock()
+        renderer.window_frames = 10
+        renderer._prepare_sample = np.zeros((16,16,3), np.uint8)
+        session = renderer.open_frame_session.return_value
+        with patch("rt1_model_video_track.threading.Thread.start",
+                   side_effect=RuntimeError("thread unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "thread unavailable"):
+                ModelVideoTrack(renderer, "test", 1)
+        session.close.assert_called_once_with()
+
+    def test_revocation_during_inference_does_not_release_audio(self):
+        import numpy as np
+        from unittest.mock import Mock
+        renderer = Mock()
+        renderer.window_frames = 10
+        renderer._prepare_sample = np.zeros((16,16,3), np.uint8)
+        renderer.ready.return_value = True
+        session = renderer.open_frame_session.return_value
+        def infer(*args):
+            renderer.ready.return_value = False
+            return [[np.zeros((16,16,3), np.uint8) for _ in range(10)]]
+        session.push.side_effect = infer
+        audio = Mock()
+        track = ModelVideoTrack(renderer, "test", 1)
+        try:
+            track.bind_audio_track(audio)
+            track.push_pcm(bytes(PCM_WINDOW_BYTES), final=True)
+            self.assertTrue(track.wait_quiesced(2))
+            audio.push_pcm.assert_not_called()
+            self.assertTrue(track._frames.empty())
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                track.push_pcm(bytes(PCM_WINDOW_BYTES))
+        finally:
+            track.stop()
+            self.assertTrue(track.wait_quiesced(2))
+        session.close.assert_called_once_with()
