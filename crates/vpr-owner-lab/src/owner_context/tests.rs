@@ -161,9 +161,7 @@ fn instructions_contain_only_current_reviewed_revision_and_kind() {
         .unwrap();
 
     let instructions = context.conversation_instructions();
-    assert!(
-        instructions.contains("[verified_owner_opinion] Предпочитаю короткие циклы проверки")
-    );
+    assert!(instructions.contains("[verified_owner_opinion] Предпочитаю короткие циклы проверки"));
     assert!(instructions.contains("answer directly in the first person"));
     assert!(instructions.contains("Do not mention 'verified material'"));
     assert!(!instructions.contains("Люблю быстрые итерации"));

@@ -344,9 +344,8 @@ impl Rt1OwnerController {
         statement: String,
         kind: vpr_domain::ClaimKind,
     ) -> Result<(), String> {
-        self.workspace.add_additional_owner_claim(
-            token, version, statement, kind, &self.visitors,
-        )
+        self.workspace
+            .add_additional_owner_claim(token, version, statement, kind, &self.visitors)
     }
 
     /// Persist the authenticated owner's spending ceiling.

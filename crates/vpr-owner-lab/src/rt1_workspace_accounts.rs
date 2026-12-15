@@ -332,11 +332,13 @@ impl Rt1WorkspaceService {
         }
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| "claim entropy unavailable")?;
-        let suffix: String = bytes.iter().fold(String::with_capacity(32), |mut out, byte| {
-            use std::fmt::Write as _;
-            let _ = write!(out, "{byte:02x}");
-            out
-        });
+        let suffix: String = bytes
+            .iter()
+            .fold(String::with_capacity(32), |mut out, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{byte:02x}");
+                out
+            });
         let id = vpr_domain::ClaimId::new(format!("owner-material-{suffix}"))
             .map_err(|_| "claim identity unavailable")?;
         let mut context = ReviewedOwnerContext::from_durable_snapshot(&snapshot)

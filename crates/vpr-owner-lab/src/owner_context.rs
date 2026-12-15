@@ -167,7 +167,9 @@ impl ReviewedOwnerContext {
                 persist(&durable_snapshot_from_profile(profile))
             })
             .map_err(|error| match error {
-                TransactionalCorrectionError::Correction(_) => OwnerContextError::CorrectionRejected,
+                TransactionalCorrectionError::Correction(_) => {
+                    OwnerContextError::CorrectionRejected
+                }
                 TransactionalCorrectionError::Commit(_) => OwnerContextError::PersistenceFailed,
             })
     }

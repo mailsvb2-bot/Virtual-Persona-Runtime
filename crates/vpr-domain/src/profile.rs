@@ -436,13 +436,16 @@ impl PersonaProfile {
                 return Err(ProfileError::DuplicateClaimId);
             }
             let version = self.identity.version().next()?;
-            let mut record = OwnerClaimRecord::capture(id, OwnerClaim {
-                statement,
-                kind,
-                source: SourceKind::Owner,
-                verification: VerificationState::Unverified,
-                derivation: DerivationKind::Direct,
-            })?;
+            let mut record = OwnerClaimRecord::capture(
+                id,
+                OwnerClaim {
+                    statement,
+                    kind,
+                    source: SourceKind::Owner,
+                    verification: VerificationState::Unverified,
+                    derivation: DerivationKind::Direct,
+                },
+            )?;
             record.approve()?;
             Ok((version, record))
         };
