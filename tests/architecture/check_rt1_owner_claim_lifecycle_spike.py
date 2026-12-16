@@ -11,6 +11,9 @@ PROFILE = ROOT / "crates" / "vpr-domain" / "src" / "profile.rs"
 contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
 spec = RT1_SPEC.read_text(encoding="utf-8")
 profile = PROFILE.read_text(encoding="utf-8")
+history = (PROFILE.parent / "profile" / "history.rs").read_text(encoding="utf-8")
+if "mod history;" not in profile or "pub use history::" not in profile:
+    raise SystemExit("canonical claim history module disconnected")
 
 if contract.get("schema") != "rt1-owner-claim-lifecycle-spike-0.1":
     raise SystemExit("RT1 owner-claim lifecycle spike schema drifted")
@@ -37,13 +40,15 @@ if reality != expected_reality:
     raise SystemExit("RT0 claim-lifecycle reality drifted")
 
 for marker in (
-    "pub fn approve(&mut self)",
-    "pub fn correct(",
     "pub fn approve_claim(&mut self",
     "pub fn correct_claim(",
 ):
     if marker not in profile:
         raise SystemExit(f"expected RT0 claim capability is missing: {marker}")
+
+for marker in ("pub fn approve(&mut self)", "pub fn correct("):
+    if marker not in history:
+        raise SystemExit(f"expected canonical claim history capability is missing: {marker}")
 
 for forbidden_marker in (
     "pub fn hide_claim(",
@@ -51,7 +56,7 @@ for forbidden_marker in (
     "pub fn hide(&mut self)",
     "pub fn delete(&mut self)",
 ):
-    if forbidden_marker in profile:
+    if forbidden_marker in profile or forbidden_marker in history:
         raise SystemExit(
             "production claim mutation appeared while RT1 remains blocked on RT0 exit: "
             + forbidden_marker
