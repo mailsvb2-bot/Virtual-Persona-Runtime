@@ -19,6 +19,9 @@ contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
 spec = RT1_SPEC.read_text(encoding="utf-8")
 owner_lab = OWNER_LAB_STATE.read_text(encoding="utf-8")
 profile = PROFILE.read_text(encoding="utf-8")
+profile_history = (PROFILE.parent / "profile" / "history.rs").read_text(encoding="utf-8")
+if "mod history;" not in profile or "pub use history::" not in profile:
+    raise SystemExit("canonical profile history module is disconnected")
 preparation = PREPARATION.read_text(encoding="utf-8")
 persona_store = PERSONA_STORE.read_text(encoding="utf-8")
 windows_secure_store = WINDOWS_SECURE_STORE.read_text(encoding="utf-8")
@@ -190,15 +193,20 @@ if "pub(crate) fn correct_owner_claim(" in owner_lab:
     raise SystemExit("OwnerLabEngine must not expose a non-durable Persona correction bypass")
 
 for required_profile_marker in (
-    "previous_revisions: Vec<OwnerClaimRevision>",
     "pub struct PersonaProfile",
     "self.identity.apply_version(next_version)",
-    "restore_retained_history",
-    "retained_revisions",
     "restore_reviewed",
 ):
     if required_profile_marker not in profile:
         raise SystemExit(f"canonical profile revision boundary changed: {required_profile_marker}")
+
+for required_history_marker in (
+    "previous_revisions: Vec<OwnerClaimRevision>",
+    "restore_retained_history",
+    "retained_revisions",
+):
+    if required_history_marker not in profile_history:
+        raise SystemExit(f"canonical profile history boundary changed: {required_history_marker}")
 
 for required_preparation_marker in (
     "persona_id: PersonaId",

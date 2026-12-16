@@ -173,3 +173,52 @@ fn private_accounting_identity_resolves_only_the_authenticated_owner() {
     assert_eq!(second.owner_id, second_id);
     assert_eq!(snapshot.persona_version, 4);
 }
+
+#[test]
+fn reviewed_material_addition_is_versioned_and_owner_isolated() {
+    let (mut record, a, b, c) = three_owners();
+    let (_, snapshot, _) = private_authority_in_record(&record, &b).unwrap();
+    let mut context = ReviewedOwnerContext::from_durable_snapshot(snapshot).unwrap();
+    let id = vpr_domain::ClaimId::new("owner-material-test").unwrap();
+    let before = context.durable_snapshot();
+    assert!(
+        context
+            .add_claim_with_persistence(
+                id.clone(),
+                "New verified preference".into(),
+                vpr_domain::ClaimKind::Preference,
+                |_| Err("disk failure".into()),
+            )
+            .is_err()
+    );
+    assert_eq!(context.durable_snapshot(), before);
+    context
+        .add_claim_with_persistence(
+            id.clone(),
+            "New verified preference".into(),
+            vpr_domain::ClaimKind::Preference,
+            |next| correction_in_record(&mut record, &b, next.clone()).map(|_| ()),
+        )
+        .unwrap();
+    let (_, snapshot, _) = private_authority_in_record(&record, &b).unwrap();
+    assert_eq!(snapshot.persona_version, 4);
+    assert_eq!(snapshot.claims[1].revisions.len(), 2);
+    assert!(
+        ReviewedOwnerContext::from_durable_snapshot(snapshot)
+            .unwrap()
+            .conversation_instructions()
+            .contains("New verified preference")
+    );
+    assert_eq!(status_for(&record, &a).unwrap().persona_version, 3);
+    assert_eq!(status_for(&record, &c).unwrap().persona_version, 3);
+    assert!(
+        context
+            .add_claim_with_persistence(
+                id,
+                "Duplicate".into(),
+                vpr_domain::ClaimKind::Preference,
+                |_| Ok(()),
+            )
+            .is_err()
+    );
+}

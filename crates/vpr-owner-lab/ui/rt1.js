@@ -585,10 +585,39 @@
         snapshot.persona_version !== ownerSnapshot?.persona_version) return;
     const list = el("owner-claims");
     list.replaceChildren();
+    const addition = document.createElement("textarea");
+    addition.setAttribute("aria-label", "Новое утверждение владельца");
+    addition.maxLength = 4096;
+    const kind = document.createElement("select");
+    kind.setAttribute("aria-label", "Тип нового утверждения");
+    for (const [value, label] of [["factual", "Факт"], ["opinion", "Мнение"],
+      ["preference", "Предпочтение"], ["prediction", "Прогноз"],
+      ["value_judgment", "Оценка"]]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      kind.append(option);
+    }
+    const add = document.createElement("button");
+    add.type = "button";
+    add.textContent = "Добавить подтверждённое утверждение";
+    add.addEventListener("click", () => busy(async () => {
+      if (epoch !== ownerStatusEpoch || ownerSnapshotToken !== token) return;
+      if (!addition.value.trim()) throw new Error("Введите утверждение.");
+      if (!window.confirm("Подтверждаете собственное утверждение? Новая версия отзовёт старую публикацию.")) return;
+      await mutateOwnerControls("/api/rt1/owner/claims/add", {
+        statement: addition.value, kind: kind.value, owner_confirmed: true
+      });
+      list.replaceChildren();
+    }));
+    list.append(addition, kind, add);
     for (const claim of snapshot.claims) {
       const row = document.createElement("div");
       const label = document.createElement("p");
-      label.textContent = claim.kind + " · редакция " + claim.revision;
+      const hidden = claim.kind.startsWith("hidden:");
+      const claimKind = hidden ? claim.kind.slice(7) : claim.kind;
+      label.textContent = claimKind + " · редакция " + claim.revision +
+        (hidden ? " · скрыто" : "");
       const input = document.createElement("textarea");
       input.value = claim.statement;
       input.setAttribute("aria-label", "Утверждение " + claim.claim_id);
@@ -599,11 +628,29 @@
         if (epoch !== ownerStatusEpoch || ownerSnapshotToken !== token) return;
         if (!window.confirm("Сохранить новую версию Persona и отозвать старую публикацию?")) return;
         await mutateOwnerControls("/api/rt1/owner/claims/correct", {
-          claim_id: claim.claim_id, statement: input.value, kind: claim.kind
+          claim_id: claim.claim_id, statement: input.value, kind: claimKind
         });
         list.replaceChildren();
       }));
       row.append(label, input, save);
+      for (const [action, title, prompt] of [
+        ["hide", "Скрыть", "Исключить утверждение из ответов Persona?"],
+        ["delete", "Удалить", "Удалить утверждение и все его редакции?"]
+      ]) {
+        if (hidden && action === "hide") continue;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = title;
+        button.addEventListener("click", () => busy(async () => {
+          if (epoch !== ownerStatusEpoch || ownerSnapshotToken !== token) return;
+          if (!window.confirm(prompt + " Старая публикация будет отозвана.")) return;
+          await mutateOwnerControls("/api/rt1/owner/claims/" + action, {
+            claim_id: claim.claim_id, owner_confirmed: true
+          });
+          list.replaceChildren();
+        }));
+        row.append(button);
+      }
       list.append(row);
     }
   }));

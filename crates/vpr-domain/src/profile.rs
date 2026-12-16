@@ -6,222 +6,8 @@ use crate::{
     PersonaIdentity, PersonaVersionExhausted, SourceKind, VerificationState,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ClaimRevision(u64);
-
-impl ClaimRevision {
-    #[must_use]
-    pub const fn initial() -> Self {
-        Self(1)
-    }
-
-    #[must_use]
-    pub fn new(value: u64) -> Option<Self> {
-        (value > 0).then_some(Self(value))
-    }
-
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-
-    /// Returns the next canonical claim revision.
-    ///
-    /// # Errors
-    /// Returns `ClaimRevisionExhausted` if the revision cannot advance.
-    pub fn next(self) -> Result<Self, ClaimRevisionExhausted> {
-        self.0
-            .checked_add(1)
-            .map(Self)
-            .ok_or(ClaimRevisionExhausted)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClaimRevisionExhausted;
-
-impl Display for ClaimRevisionExhausted {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("claim revision exhausted")
-    }
-}
-
-impl Error for ClaimRevisionExhausted {}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnerClaimRevision {
-    revision: ClaimRevision,
-    claim: OwnerClaim,
-}
-
-impl OwnerClaimRevision {
-    #[must_use]
-    pub const fn revision(&self) -> ClaimRevision {
-        self.revision
-    }
-
-    #[must_use]
-    pub const fn claim(&self) -> &OwnerClaim {
-        &self.claim
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnerClaimRecord {
-    id: ClaimId,
-    previous_revisions: Vec<OwnerClaimRevision>,
-    current: OwnerClaimRevision,
-}
-
-impl OwnerClaimRecord {
-    /// Captures one direct, still-unreviewed owner claim.
-    ///
-    /// # Errors
-    /// Returns `ProfileError` when provenance is not direct owner input or the statement is blank.
-    pub fn capture(id: ClaimId, claim: OwnerClaim) -> Result<Self, ProfileError> {
-        validate_captured_claim(&claim)?;
-        Ok(Self {
-            id,
-            previous_revisions: Vec::new(),
-            current: OwnerClaimRevision {
-                revision: ClaimRevision::initial(),
-                claim,
-            },
-        })
-    }
-
-    #[must_use]
-    pub const fn id(&self) -> &ClaimId {
-        &self.id
-    }
-
-    #[must_use]
-    pub const fn current(&self) -> &OwnerClaimRevision {
-        &self.current
-    }
-
-    #[must_use]
-    pub fn previous_revisions(&self) -> &[OwnerClaimRevision] {
-        &self.previous_revisions
-    }
-
-    #[must_use]
-    pub fn is_owner_reviewed(&self) -> bool {
-        let claim = self.current.claim();
-        claim.source == SourceKind::Owner
-            && claim.verification == VerificationState::OwnerVerified
-            && claim.derivation == DerivationKind::Direct
-    }
-
-    pub fn retained_revisions(&self) -> impl Iterator<Item = &OwnerClaimRevision> {
-        self.previous_revisions
-            .iter()
-            .chain(std::iter::once(&self.current))
-    }
-
-    #[must_use]
-    pub fn has_complete_history(&self) -> bool {
-        self.retained_revisions()
-            .next()
-            .is_some_and(|revision| revision.revision() == ClaimRevision::initial())
-    }
-
-    /// Restores retained claim history without fabricating revisions that are not present.
-    ///
-    /// A complete history starts at revision 1 with direct unverified owner material. A partial
-    /// legacy history may start later, but every retained revision must be contiguous direct owner
-    /// material and the current revision must be owner-verified.
-    ///
-    /// # Errors
-    /// Returns `ProfileError` when history is empty, non-contiguous, malformed, or not reviewed.
-    pub fn restore_retained_history(
-        id: ClaimId,
-        revisions: Vec<(u64, OwnerClaim)>,
-    ) -> Result<Self, ProfileError> {
-        let mut restored = Vec::with_capacity(revisions.len());
-        let mut previous_revision: Option<ClaimRevision> = None;
-        let starts_at_initial = revisions
-            .first()
-            .is_some_and(|(revision, _)| *revision == ClaimRevision::initial().get());
-
-        for (index, (revision_number, claim)) in revisions.into_iter().enumerate() {
-            let revision =
-                ClaimRevision::new(revision_number).ok_or(ProfileError::InvalidClaimHistory)?;
-            if let Some(previous) = previous_revision
-                && previous.next()? != revision
-            {
-                return Err(ProfileError::InvalidClaimHistory);
-            }
-            validate_restored_claim(&claim, index, starts_at_initial)?;
-            previous_revision = Some(revision);
-            restored.push(OwnerClaimRevision { revision, claim });
-        }
-
-        let current = restored.pop().ok_or(ProfileError::InvalidClaimHistory)?;
-        if current.claim.verification != VerificationState::OwnerVerified {
-            return Err(ProfileError::InvalidClaimHistory);
-        }
-        Ok(Self {
-            id,
-            previous_revisions: restored,
-            current,
-        })
-    }
-    /// Records explicit owner approval as a new claim revision.
-    ///
-    /// # Errors
-    /// Returns `ProfileError` when the claim is not direct owner material or revisions are exhausted.
-    pub fn approve(&mut self) -> Result<(), ProfileError> {
-        if self.current.claim.source != SourceKind::Owner
-            || self.current.claim.derivation != DerivationKind::Direct
-        {
-            return Err(ProfileError::InvalidClaimProvenance);
-        }
-        if self.current.claim.verification == VerificationState::OwnerVerified {
-            return Ok(());
-        }
-        let mut approved = self.current.claim.clone();
-        approved.verification = VerificationState::OwnerVerified;
-        self.replace_current(approved)
-    }
-
-    /// Records an explicit owner correction as a new owner-verified revision.
-    ///
-    /// # Errors
-    /// Returns `ProfileError` when the corrected statement is blank or revisions are exhausted.
-    pub fn correct(
-        &mut self,
-        statement: impl Into<String>,
-        kind: ClaimKind,
-    ) -> Result<(), ProfileError> {
-        let statement = statement.into();
-        if statement.trim().is_empty() {
-            return Err(ProfileError::BlankClaimStatement);
-        }
-        if statement.chars().count() > MAX_OWNER_CLAIM_CHARS {
-            return Err(ProfileError::ClaimStatementTooLong);
-        }
-        let corrected = OwnerClaim {
-            statement,
-            kind,
-            source: SourceKind::Owner,
-            verification: VerificationState::OwnerVerified,
-            derivation: DerivationKind::Direct,
-        };
-        self.replace_current(corrected)
-    }
-
-    fn replace_current(&mut self, claim: OwnerClaim) -> Result<(), ProfileError> {
-        let next_revision = self.current.revision.next()?;
-        let replacement = OwnerClaimRevision {
-            revision: next_revision,
-            claim,
-        };
-        let previous = std::mem::replace(&mut self.current, replacement);
-        self.previous_revisions.push(previous);
-        Ok(())
-    }
-}
+mod history;
+pub use history::{ClaimRevision, ClaimRevisionExhausted, OwnerClaimRecord, OwnerClaimRevision};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonaCaptureState {
@@ -414,6 +200,102 @@ impl PersonaProfile {
             record.previous_revisions.truncate(previous_history_len);
             self.identity.apply_version(previous_version);
             return Err(TransactionalCorrectionError::Commit(error));
+        }
+        Ok(())
+    }
+
+    /// Append explicitly confirmed owner material to an already reviewed Persona.
+    /// The original capture and approval remain separate retained revisions.
+    ///
+    /// # Errors
+    /// Rejects invalid material, duplicate IDs, exhausted versions or failed persistence.
+    pub fn add_reviewed_claim_transactional<E>(
+        &mut self,
+        id: ClaimId,
+        statement: String,
+        kind: ClaimKind,
+        commit: impl FnOnce(&Self) -> Result<(), E>,
+    ) -> Result<(), TransactionalCorrectionError<E>> {
+        let prepare = || {
+            self.require_state(PersonaCaptureState::Reviewed)?;
+            if self.claim(&id).is_some() {
+                return Err(ProfileError::DuplicateClaimId);
+            }
+            let version = self.identity.version().next()?;
+            let mut record = OwnerClaimRecord::capture(
+                id,
+                OwnerClaim {
+                    statement,
+                    kind,
+                    source: SourceKind::Owner,
+                    verification: VerificationState::Unverified,
+                    derivation: DerivationKind::Direct,
+                },
+            )?;
+            record.approve()?;
+            Ok((version, record))
+        };
+        let (version, record) = prepare().map_err(TransactionalCorrectionError::Correction)?;
+        let previous = self.identity.version();
+        self.claims.push(record);
+        self.identity.apply_version(version);
+        if let Err(error) = commit(self) {
+            self.claims.pop();
+            self.identity.apply_version(previous);
+            return Err(TransactionalCorrectionError::Commit(error));
+        }
+        Ok(())
+    }
+
+    /// Hide or erase a reviewed claim in the same versioned transaction.
+    ///
+    /// # Errors
+    /// Rejects missing claims, invalid state, deletion of the last retained
+    /// claim, exhausted revisions, or failed persistence.
+    pub fn change_claim_visibility_transactional<E>(
+        &mut self,
+        id: &ClaimId,
+        delete: bool,
+        commit: impl FnOnce(&Self) -> Result<(), E>,
+    ) -> Result<(), TransactionalCorrectionError<E>> {
+        let deny = TransactionalCorrectionError::Correction;
+        self.require_state(PersonaCaptureState::Reviewed)
+            .map_err(deny)?;
+        let index = self
+            .claims
+            .iter()
+            .position(|record| record.id() == id)
+            .ok_or(deny(ProfileError::ClaimNotFound))?;
+        let previous = self.identity.version();
+        let version = previous.next().map_err(|error| deny(error.into()))?;
+        if delete {
+            if self.claims.len() == 1 {
+                return Err(deny(ProfileError::EmptyCapture));
+            }
+            let removed = self.claims.remove(index);
+            self.identity.apply_version(version);
+            if let Err(error) = commit(self) {
+                self.claims.insert(index, removed);
+                self.identity.apply_version(previous);
+                return Err(TransactionalCorrectionError::Commit(error));
+            }
+        } else {
+            let record = &mut self.claims[index];
+            if record.current().is_hidden() {
+                return Err(deny(ProfileError::InvalidCaptureState));
+            }
+            let claim = record.current().claim().clone();
+            let old = record.current.clone();
+            record.replace_current(claim).map_err(deny)?;
+            record.current.hidden = true;
+            self.identity.apply_version(version);
+            if let Err(error) = commit(self) {
+                let record = &mut self.claims[index];
+                record.current = old;
+                record.previous_revisions.pop();
+                self.identity.apply_version(previous);
+                return Err(TransactionalCorrectionError::Commit(error));
+            }
         }
         Ok(())
     }
