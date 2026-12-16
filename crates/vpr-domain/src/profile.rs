@@ -259,8 +259,12 @@ impl PersonaProfile {
         commit: impl FnOnce(&Self) -> Result<(), E>,
     ) -> Result<(), TransactionalCorrectionError<E>> {
         let deny = TransactionalCorrectionError::Correction;
-        self.require_state(PersonaCaptureState::Reviewed).map_err(deny)?;
-        let index = self.claims.iter().position(|record| record.id() == id)
+        self.require_state(PersonaCaptureState::Reviewed)
+            .map_err(deny)?;
+        let index = self
+            .claims
+            .iter()
+            .position(|record| record.id() == id)
             .ok_or(deny(ProfileError::ClaimNotFound))?;
         let previous = self.identity.version();
         let version = previous.next().map_err(|error| deny(error.into()))?;
