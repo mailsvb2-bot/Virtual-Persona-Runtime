@@ -89,8 +89,14 @@ impl ReviewedOwnerContext {
                                 .ok_or(OwnerContextError::ProfileNotReviewed)?,
                             source: source_kind_from_api_label(&revision.source)
                                 .ok_or(OwnerContextError::ProfileNotReviewed)?,
-                            verification: verification_from_api_label(if revision.verification == "owner_hidden" { "owner_verified" } else { &revision.verification })
-                                .ok_or(OwnerContextError::ProfileNotReviewed)?,
+                            verification: verification_from_api_label(
+                                if revision.verification == "owner_hidden" {
+                                    "owner_verified"
+                                } else {
+                                    &revision.verification
+                                },
+                            )
+                            .ok_or(OwnerContextError::ProfileNotReviewed)?,
                             derivation: derivation_from_api_label(&revision.derivation)
                                 .ok_or(OwnerContextError::ProfileNotReviewed)?,
                         },
@@ -218,7 +224,7 @@ impl ReviewedOwnerContext {
             .find(|record| {
                 record.id().as_str() == "behavior-expression"
                     && record.is_owner_reviewed()
-                && !record.current().is_hidden()
+                    && !record.current().is_hidden()
                     && record.current().claim().kind == ClaimKind::Preference
             })
             .and_then(
