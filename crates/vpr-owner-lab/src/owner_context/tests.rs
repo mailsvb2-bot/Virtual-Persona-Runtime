@@ -184,3 +184,52 @@ fn instructions_contain_only_current_reviewed_revision_and_kind() {
             .contains("Люблю быстрые итерации")
     );
 }
+
+#[test]
+fn visibility_mutations_restore_exact_state_on_failure_and_survive_reload() {
+    let mut context = ReviewedOwnerContext::new(reviewed_profile()).unwrap();
+    let id = ClaimId::new("owner-material-visibility").unwrap();
+    let material = "Private visibility regression marker";
+    context
+        .add_claim_with_persistence(id.clone(), material.into(), ClaimKind::Factual, |_| {
+            Ok(())
+        })
+        .unwrap();
+    let before = context.durable_snapshot();
+    for delete in [false, true] {
+        assert_eq!(
+            context.change_claim_visibility(&id, delete, |_| Err("disk failure".into())),
+            Err(OwnerContextError::PersistenceFailed)
+        );
+        assert_eq!(context.durable_snapshot(), before);
+    }
+    context
+        .change_claim_visibility(&id, false, |_| Ok(()))
+        .unwrap();
+    let hidden = context.durable_snapshot();
+    assert_eq!(hidden.persona_version, before.persona_version + 1);
+    let mut restored = ReviewedOwnerContext::from_durable_snapshot(&hidden).unwrap();
+    assert_eq!(restored.durable_snapshot(), hidden);
+    assert!(!restored.conversation_instructions().contains(material));
+    assert!(
+        restored
+            .snapshot()
+            .claims
+            .iter()
+            .any(|claim| claim.claim_id == id.as_str() && claim.kind == "hidden:factual")
+    );
+    restored
+        .change_claim_visibility(&id, true, |_| Ok(()))
+        .unwrap();
+    let deleted = restored.durable_snapshot();
+    assert_eq!(deleted.persona_version, hidden.persona_version + 1);
+    assert!(
+        !deleted
+            .claims
+            .iter()
+            .any(|claim| claim.claim_id == id.as_str())
+    );
+    let reloaded = ReviewedOwnerContext::from_durable_snapshot(&deleted).unwrap();
+    assert_eq!(reloaded.durable_snapshot(), deleted);
+    assert!(!reloaded.conversation_instructions().contains(material));
+}
