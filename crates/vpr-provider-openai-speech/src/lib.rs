@@ -53,7 +53,7 @@ impl OpenAiSpeechConfig {
         self
     }
 
-    /// Enable raw PCM streaming only for the trusted loopback Piper bridge.
+    /// Enable raw PCM streaming for the trusted Piper bridge or official Speech API.
     #[must_use]
     pub const fn with_stream_pcm(mut self, enabled: bool) -> Self {
         self.stream_pcm = enabled;
@@ -83,7 +83,8 @@ impl OpenAiSpeechTts {
     pub fn new(config: OpenAiSpeechConfig) -> Result<Self, ProviderError> {
         validate_endpoint(&config.endpoint)?;
         if config.stream_pcm
-            && (config.provider_name != "piper" || !is_loopback_endpoint(&config.endpoint))
+            && !((config.provider_name == "piper" && is_loopback_endpoint(&config.endpoint))
+                || official_speech_endpoint(&config))
         {
             return Err(invalid_response());
         }
@@ -289,9 +290,11 @@ impl OpenAiSpeechTts {
                 cancellation,
                 sink,
                 request.text.chars().count(),
+                official_speech_endpoint(&self.config),
             )?;
-            // Constructor restricts streaming to the local Piper bridge.
-            usage.provider_charge_microunits = Some(0);
+            if self.config.provider_name == "piper" {
+                usage.provider_charge_microunits = Some(0);
+            }
             return Ok(usage);
         }
         let wav = read_body(&self.client, response, cancellation)?;
@@ -357,22 +360,28 @@ fn stream_pcm_body(
     cancellation: &dyn CancellationProbe,
     sink: &mut dyn GeneratedAudioSink,
     text_chars: usize,
+    official_speech: bool,
 ) -> Result<UsageEvidence, ProviderError> {
-    let sample_rate_hz = response
-        .headers()
-        .get("x-vpr-sample-rate")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|rate| (8_000..=48_000).contains(rate))
-        .ok_or_else(|| {
-            eprintln!("VPR Piper stage=pcm_headers failed reason=sample_rate");
-            invalid_response()
-        })?;
-    if response
+    let sample_rate_hz = if official_speech {
+        24_000
+    } else {
+        response
+            .headers()
+            .get("x-vpr-sample-rate")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|rate| (8_000..=48_000).contains(rate))
+            .ok_or_else(|| {
+                eprintln!("VPR Piper stage=pcm_headers failed reason=sample_rate");
+                invalid_response()
+            })?
+    };
+    let content_type = response
         .headers()
         .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        != Some("application/octet-stream")
+        .and_then(|v| v.to_str().ok());
+    if content_type != Some("application/octet-stream")
+        && !(official_speech && content_type == Some("audio/pcm"))
     {
         eprintln!("VPR Piper stage=pcm_headers failed reason=content_type");
         return Err(invalid_response());
@@ -426,6 +435,11 @@ fn stream_pcm_body(
         output_unit: Some(UsageUnit::AudioMillisecond),
         ..UsageEvidence::default()
     })
+}
+
+fn official_speech_endpoint(config: &OpenAiSpeechConfig) -> bool {
+    config.provider_name == "openai-speech"
+        && config.endpoint == "https://api.openai.com/v1/audio/speech"
 }
 
 fn is_loopback_endpoint(endpoint: &str) -> bool {
