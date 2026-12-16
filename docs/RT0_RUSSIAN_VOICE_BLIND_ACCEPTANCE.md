@@ -10,7 +10,7 @@
 
 > Здравствуйте! Рада вас слышать. Давайте спокойно разберёмся, что произошло, и найдём решение.
 
-Источник общего текста: `scripts/rt0_multilingual_voice_audition.py::AUDITION_TEXT`.
+Источник общего текста для Rust и Python: `scripts/rt0_voice_audition_text.txt`.
 В `*.json` каждого результата находится `audition_text_sha256`. Программа
 не допускает сравнений, если текста, метаданных или WAV не хватает либо
 длительность/формат/контрольная сумма расходятся. Даже эти проверки НЕ
@@ -25,6 +25,25 @@
 человеческий голос в коммерческой психотерапии. Один WAV для проверки
 работоспособности недостаточен; нужны минимум два кандидата, каждый с
 соответствующим `*.json` из генератора **этой версии**.
+
+### Кандидаты OpenAI Speech
+
+При наличии собственного `OPENAI_API_KEY` в окружении и явном согласии
+на **один платный запрос** для каждого выбранного голоса:
+
+```console
+python scripts/rt0_openai_voice_audition.py --voice marin --output-dir audio-candidates --allow-paid-request
+python scripts/rt0_openai_voice_audition.py --voice cedar --output-dir audio-candidates --allow-paid-request
+python scripts/rt0_openai_voice_audition.py --voice coral --output-dir audio-candidates --allow-paid-request
+```
+
+Команда вызывает существующий Rust `OpenAiSpeechTts` (PCM 24 кГц, mono),
+не создаёт Persona, не использует разговоры/биометрию, не меняет выбранный
+голос и не доказывает воспроизведение. Нужен Rust toolchain проекта.
+Не передавайте ключ аргументом команды. Стоимость не считается нулевой.
+OpenAI объявила отключение модели `gpt-4o-mini-tts` 6 января 2027 г.;
+это только проверка текущего Speech API, не постоянная стратегия.
+Не отправляйте Realtime-модель в Speech endpoint.
 
 В PowerShell или CMD из корня точной проверяемой ветки:
 

@@ -277,7 +277,8 @@ impl OpenAiSpeechTts {
         if !response.status().is_success() {
             if self.config.stream_pcm {
                 eprintln!(
-                    "VPR Piper stage=http_status failed status={}",
+                    "VPR {} stage=http_status failed status={}",
+                    self.config.provider_name,
                     response.status().as_u16()
                 );
             }
@@ -362,6 +363,11 @@ fn stream_pcm_body(
     text_chars: usize,
     official_speech: bool,
 ) -> Result<UsageEvidence, ProviderError> {
+    let provider = if official_speech {
+        "OpenAI Speech"
+    } else {
+        "Piper"
+    };
     let sample_rate_hz = if official_speech {
         24_000
     } else {
@@ -372,7 +378,7 @@ fn stream_pcm_body(
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|rate| (8_000..=48_000).contains(rate))
             .ok_or_else(|| {
-                eprintln!("VPR Piper stage=pcm_headers failed reason=sample_rate");
+                eprintln!("VPR {provider} stage=pcm_headers failed reason=sample_rate");
                 invalid_response()
             })?
     };
@@ -383,7 +389,7 @@ fn stream_pcm_body(
     if content_type != Some("application/octet-stream")
         && !(official_speech && content_type == Some("audio/pcm"))
     {
-        eprintln!("VPR Piper stage=pcm_headers failed reason=content_type");
+        eprintln!("VPR {provider} stage=pcm_headers failed reason=content_type");
         return Err(invalid_response());
     }
     let mut total = 0_usize;
@@ -413,12 +419,12 @@ fn stream_pcm_body(
         if !chunk.is_empty() {
             sink.push_generated_audio(&chunk, sample_rate_hz, 1, PcmSampleFormat::S16Le)
                 .inspect_err(|error| {
-                    eprintln!("VPR Piper stage=pcm_sink failed kind={:?}", error.kind);
+                    eprintln!("VPR {provider} stage=pcm_sink failed kind={:?}", error.kind);
                 })?;
         }
     }
     if total == 0 || pending_byte.is_some() {
-        eprintln!("VPR Piper stage=pcm_end failed reason=empty_or_partial");
+        eprintln!("VPR {provider} stage=pcm_end failed reason=empty_or_partial");
         return Err(invalid_response());
     }
     if cancellation.is_cancelled() {
