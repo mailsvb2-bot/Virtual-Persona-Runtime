@@ -290,3 +290,39 @@ fn configured_wire_compatible_tts_reports_its_actual_provider_identity() {
         "metrotrance-qwen"
     );
 }
+
+#[test]
+fn explicit_intent_is_preserved_without_owner_expression() {
+    let provider = OpenAiSpeechTts::new(OpenAiSpeechConfig::new(
+        "https://api.openai.com/v1/audio/speech",
+        "secret",
+        "gpt-4o-mini-tts",
+        "coral",
+    ))
+    .unwrap();
+    let request = request();
+    let performance = vpr_integration::SpeechPerformance::default();
+    let intent = vpr_integration::SpeechIntent::Empathetic;
+    let body = provider.speech_request(&request, performance, Some(intent));
+    assert!(body.instructions.unwrap().contains(intent.instruction()));
+    let body = provider.speech_request(&request, performance, None);
+    assert!(body.instructions.is_none());
+}
+
+#[test]
+fn compatible_endpoint_does_not_receive_openai_delivery_instructions() {
+    let provider = OpenAiSpeechTts::new(OpenAiSpeechConfig::new(
+        "https://example.test/v1/audio/speech",
+        "secret",
+        "gpt-4o-mini-tts",
+        "coral",
+    ))
+    .unwrap();
+    let request = request();
+    let body = provider.speech_request(
+        &request,
+        vpr_integration::SpeechPerformance::default(),
+        Some(vpr_integration::SpeechIntent::Empathetic),
+    );
+    assert!(body.instructions.is_none());
+}
