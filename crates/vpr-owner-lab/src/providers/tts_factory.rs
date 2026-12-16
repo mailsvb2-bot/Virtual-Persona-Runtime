@@ -139,12 +139,12 @@ fn build_tts_configured(
         | "openai-speech" => Box::new(
             OpenAiSpeechTts::new(
                 OpenAiSpeechConfig::new(endpoint, api_key, model, voice)
-                .with_provider_name(name)
-                .with_stream_pcm(
-                    name == "piper"
-                        || (name == "openai-speech"
-                            && endpoint == "https://api.openai.com/v1/audio/speech"),
-                ),
+                    .with_provider_name(name)
+                    .with_stream_pcm(
+                        name == "piper"
+                            || (name == "openai-speech"
+                                && endpoint == "https://api.openai.com/v1/audio/speech"),
+                    ),
             )
             .map_err(|_| "OpenAI-compatible speech provider configuration rejected")?,
         ),
