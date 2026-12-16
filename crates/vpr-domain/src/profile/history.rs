@@ -1,4 +1,8 @@
-use super::*;
+use std::error::Error;
+use std::fmt::{Display, Formatter};
+
+use super::{ProfileError, validate_captured_claim, validate_restored_claim};
+use crate::{ClaimId, ClaimKind, DerivationKind, MAX_OWNER_CLAIM_CHARS, OwnerClaim, SourceKind, VerificationState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ClaimRevision(u64);
