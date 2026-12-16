@@ -191,9 +191,7 @@ fn visibility_mutations_restore_exact_state_on_failure_and_survive_reload() {
     let id = ClaimId::new("owner-material-visibility").unwrap();
     let material = "Private visibility regression marker";
     context
-        .add_claim_with_persistence(id.clone(), material.into(), ClaimKind::Factual, |_| {
-            Ok(())
-        })
+        .add_claim_with_persistence(id.clone(), material.into(), ClaimKind::Factual, |_| Ok(()))
         .unwrap();
     let before = context.durable_snapshot();
     for delete in [false, true] {
