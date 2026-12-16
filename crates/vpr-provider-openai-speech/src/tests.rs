@@ -326,3 +326,48 @@ fn compatible_endpoint_does_not_receive_openai_delivery_instructions() {
     );
     assert!(body.instructions.is_none());
 }
+
+#[test]
+fn official_speech_pcm_uses_fixed_audio_clock_and_preserves_paid_usage() {
+    let pcm = vec![1_u8; 480];
+    let (endpoint, _) = serve_once("200 OK", "audio/pcm", pcm.clone());
+    let client = CancellableProviderHttp::new(DEFAULT_TIMEOUT).unwrap();
+    let probe = Probe(AtomicBool::new(false));
+    let response = client
+        .send(client.post(&endpoint).body("fixture"), &probe)
+        .unwrap();
+    let mut sink = GeneratedAudioBuffer::default();
+    let usage = stream_pcm_body(&client, response, &probe, &mut sink, 6, true).unwrap();
+    assert_eq!(sink.pcm(), pcm);
+    assert_eq!(sink.sample_rate_hz(), Some(24_000));
+    assert_eq!(sink.channels(), Some(1));
+    assert_eq!(sink.sample_format(), Some(PcmSampleFormat::S16Le));
+    assert_eq!(usage.output_units, Some(10));
+    assert_eq!(usage.provider_charge_microunits, None);
+}
+
+#[test]
+fn official_pcm_mode_is_bound_to_exact_endpoint_and_provider() {
+    let config = |endpoint: &str, provider: &str| {
+        OpenAiSpeechConfig::new(endpoint, "secret", "gpt-4o-mini-tts", "coral")
+            .with_provider_name(provider)
+            .with_stream_pcm(true)
+    };
+    let endpoint = "https://api.openai.com/v1/audio/speech";
+    let provider = OpenAiSpeechTts::new(config(endpoint, "openai-speech")).unwrap();
+    let request = request();
+    let body = provider.speech_request(
+        &request,
+        vpr_integration::SpeechPerformance::default(),
+        None,
+    );
+    assert_eq!(body.response_format, "pcm");
+    assert!(OpenAiSpeechTts::new(config(endpoint, "metrotrance-qwen")).is_err());
+    assert!(
+        OpenAiSpeechTts::new(config(
+            "https://example.test/v1/audio/speech",
+            "openai-speech"
+        ))
+        .is_err()
+    );
+}
