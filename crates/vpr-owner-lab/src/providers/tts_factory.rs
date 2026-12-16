@@ -138,12 +138,7 @@ fn build_tts_configured(
         | "metrotrance-chatterbox"
         | "openai-speech" => Box::new(
             OpenAiSpeechTts::new(
-                OpenAiSpeechConfig::new(
-                    endpoint.to_owned(),
-                    api_key,
-                    model.to_owned(),
-                    voice.to_owned(),
-                )
+                OpenAiSpeechConfig::new(endpoint, api_key, model, voice)
                 .with_provider_name(name)
                 .with_stream_pcm(
                     name == "piper"
