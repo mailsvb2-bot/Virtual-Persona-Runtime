@@ -221,15 +221,21 @@ impl OpenAiSpeechTts {
                 && self.config.endpoint == "https://api.openai.com/v1/audio/speech"
                 && self.config.model == "gpt-4o-mini-tts"
             {
-                performance.expression.map(|expression| {
-                    let mut instructions =
-                        format!("{} {}", expression.instruction(), contour.instruction());
+                if performance.expression.is_some() || intent.is_some() {
+                    let mut instructions = String::new();
+                    if let Some(expression) = performance.expression {
+                        instructions.push_str(expression.instruction());
+                        instructions.push(' ');
+                    }
+                    instructions.push_str(contour.instruction());
                     if let Some(intent) = intent {
                         instructions.push(' ');
                         instructions.push_str(intent.instruction());
                     }
-                    instructions
-                })
+                    Some(instructions)
+                } else {
+                    None
+                }
             } else {
                 None
             },
