@@ -359,7 +359,11 @@ impl Rt1OwnerController {
         delete: bool,
     ) -> Result<(), String> {
         self.workspace.change_additional_owner_claim_visibility(
-            token, version, id, delete, &self.visitors,
+            token,
+            version,
+            id,
+            delete,
+            &self.visitors,
         )
     }
 
