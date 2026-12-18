@@ -40,8 +40,9 @@ python scripts/rt0_openai_voice_audition.py --voice coral --output-dir audio-can
 Команда вызывает существующий Rust `OpenAiSpeechTts` (PCM 24 кГц, mono),
 не создаёт Persona, не использует разговоры/биометрию, не меняет выбранный
 голос и не доказывает воспроизведение. Нужен Rust toolchain проекта.
+PCM здесь включён только для пробы; штатный сеанс OpenAI сохраняет WAV.
 Не передавайте ключ аргументом команды. Стоимость не считается нулевой.
-OpenAI объявила отключение модели `gpt-4o-mini-tts` 6 января 2027 г.;
+[OpenAI объявила отключение модели `gpt-4o-mini-tts` 6 января 2027 г.](https://developers.openai.com/api/docs/deprecations);
 это только проверка текущего Speech API, не постоянная стратегия.
 Не отправляйте Realtime-модель в Speech endpoint.
 

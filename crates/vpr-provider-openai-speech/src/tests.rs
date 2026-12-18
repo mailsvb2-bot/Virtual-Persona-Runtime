@@ -304,6 +304,7 @@ fn explicit_intent_is_preserved_without_owner_expression() {
     let performance = vpr_integration::SpeechPerformance::default();
     let intent = vpr_integration::SpeechIntent::Empathetic;
     let body = provider.speech_request(&request, performance, Some(intent));
+    assert_eq!(body.response_format, "wav");
     assert!(body.instructions.unwrap().contains(intent.instruction()));
     let body = provider.speech_request(&request, performance, None);
     assert!(body.instructions.is_none());

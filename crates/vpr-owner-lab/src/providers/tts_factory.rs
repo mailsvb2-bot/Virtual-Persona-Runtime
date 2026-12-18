@@ -140,11 +140,9 @@ fn build_tts_configured(
             OpenAiSpeechTts::new(
                 OpenAiSpeechConfig::new(endpoint, api_key, model, voice)
                     .with_provider_name(name)
-                    .with_stream_pcm(
-                        name == "piper"
-                            || (name == "openai-speech"
-                                && endpoint == "https://api.openai.com/v1/audio/speech"),
-                    ),
+                    // Keep the existing owner-session format. Official Speech
+                    // PCM is opt-in until streaming playback is accepted.
+                    .with_stream_pcm(name == "piper"),
             )
             .map_err(|_| "OpenAI-compatible speech provider configuration rejected")?,
         ),
