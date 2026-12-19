@@ -193,6 +193,26 @@ fn external_provider_cannot_enable_private_pcm_wire() {
 }
 
 #[test]
+fn rejects_official_realtime_model_on_speech_without_breaking_compatible_bridges() {
+    let model = "gpt-realtime-2.1-mini";
+    let official = OpenAiSpeechConfig::new(
+        "https://api.openai.com/v1/audio/speech",
+        "fixture",
+        model,
+        "marin",
+    );
+    let err = OpenAiSpeechTts::new(official).err().unwrap();
+    assert_eq!(err.kind, ProviderErrorKind::InvalidResponse);
+    let local = OpenAiSpeechConfig::new(
+        "http://127.0.0.1:1/v1/audio/speech",
+        "fixture",
+        model,
+        "marin",
+    );
+    assert!(OpenAiSpeechTts::new(local).is_ok());
+}
+
+#[test]
 fn pre_cancelled_request_never_starts_network_work() {
     let provider = adapter("http://127.0.0.1:1/v1/audio/speech".to_owned());
     let error = provider

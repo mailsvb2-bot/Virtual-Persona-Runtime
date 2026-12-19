@@ -70,6 +70,15 @@ impl OpenAiSpeechConfig {
     }
 }
 
+/// Configuration error for an official Realtime model routed through Speech HTTP.
+#[must_use]
+pub fn speech_transport_error(provider: &str, endpoint: &str, model: &str) -> Option<&'static str> {
+    (provider == "openai-speech"
+        && endpoint == "https://api.openai.com/v1/audio/speech"
+        && (model.starts_with("gpt-realtime") || model.starts_with("gpt-4o-realtime-preview")))
+    .then_some("OpenAI Realtime models require the Realtime API; the Speech HTTP adapter cannot start this voice")
+}
+
 pub struct OpenAiSpeechTts {
     client: CancellableProviderHttp,
     config: OpenAiSpeechConfig,
@@ -82,6 +91,10 @@ impl OpenAiSpeechTts {
     /// Returns a typed provider error when endpoint policy or client construction fails.
     pub fn new(config: OpenAiSpeechConfig) -> Result<Self, ProviderError> {
         validate_endpoint(&config.endpoint)?;
+        if speech_transport_error(&config.provider_name, &config.endpoint, &config.model).is_some()
+        {
+            return Err(invalid_response());
+        }
         if config.stream_pcm
             && !((config.provider_name == "piper" && is_loopback_endpoint(&config.endpoint))
                 || official_speech_endpoint(&config))

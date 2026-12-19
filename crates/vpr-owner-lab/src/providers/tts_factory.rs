@@ -4,7 +4,7 @@ use super::{ProviderDescriptor, descriptor, required_value};
 use crate::StoredTtsCredential;
 use vpr_integration::{RealtimeAvatarCapability, RealtimeAvatarPort, TtsPort};
 use vpr_provider_elevenlabs_tts::{ElevenLabsTts, ElevenLabsTtsConfig};
-use vpr_provider_openai_speech::{OpenAiSpeechConfig, OpenAiSpeechTts};
+use vpr_provider_openai_speech::{OpenAiSpeechConfig, OpenAiSpeechTts, speech_transport_error};
 
 pub(super) fn ensure_avatar_pcm_compatible(avatar: &dyn RealtimeAvatarPort) -> Result<(), String> {
     if avatar
@@ -129,6 +129,9 @@ fn build_tts_configured(
             || (voice != "local" && !crate::voice_profile::PIPER_INTERIM_VOICES.contains(&voice)))
     {
         return Err("Piper requires model=piper and voice=local".into());
+    }
+    if let Some(reason) = speech_transport_error(name, endpoint, model) {
+        return Err(reason.into());
     }
     let provider: Box<dyn TtsPort> = match name {
         "piper"
@@ -330,6 +333,29 @@ pub(crate) fn scoped_preparation_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_realtime_as_a_model_only_speech_migration() {
+        let endpoint = "https://api.openai.com/v1/audio/speech";
+        let result = super::build_tts_configured(
+            "openai-speech",
+            endpoint,
+            "fixture".into(),
+            "gpt-realtime-2.1-mini",
+            "marin",
+        );
+        assert!(result.err().unwrap().contains("Realtime API"));
+        assert!(
+            super::build_tts_configured(
+                "openai-speech",
+                endpoint,
+                "fixture".into(),
+                "gpt-4o-mini-tts",
+                "alloy",
+            )
+            .is_ok()
+        );
+    }
 
     #[test]
     fn retired_voice_recovery_requires_original_owner_and_configuration() {
