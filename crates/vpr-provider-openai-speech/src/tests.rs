@@ -206,6 +206,50 @@ fn pre_cancelled_request_never_starts_network_work() {
 }
 
 #[test]
+fn revoked_wav_request_returns_before_the_provider_releases_audio() {
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1/audio/speech", listener.local_addr().unwrap());
+    let (started_tx, started_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        let body = wav(&[0_u8; 480], 24_000, 1);
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        // Begin a valid response, but withhold the remaining samples.
+        stream.write_all(&body[..44]).unwrap();
+        started_tx.send(()).unwrap();
+        if finish_rx.recv_timeout(Duration::from_secs(8)).is_ok() {
+            let _ = stream.write_all(&body[44..]);
+        }
+    });
+    let revoked = std::sync::Arc::new(Probe(AtomicBool::new(false)));
+    let probe = revoked.clone();
+    let (result_tx, result_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut sink = GeneratedAudioBuffer::default();
+        let result = adapter(endpoint).synthesize(&request(), probe.as_ref(), &mut sink);
+        result_tx.send((result, sink.pcm().is_empty())).unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    revoked.0.store(true, Ordering::SeqCst);
+    let result = result_rx.recv_timeout(Duration::from_secs(2));
+    let _ = finish_tx.send(());
+    worker.join().unwrap();
+    server.join().unwrap();
+    let (result, no_audio) = result.expect("revocation waited for the stalled audio response");
+    assert_eq!(result.unwrap_err().kind, ProviderErrorKind::Cancelled);
+    assert!(no_audio, "a revoked utterance reached the playback sink");
+}
+
+#[test]
 fn rejects_empty_text_before_network() {
     let provider = adapter("http://127.0.0.1:1/v1/audio/speech".to_owned());
     let error = provider
