@@ -476,3 +476,17 @@ fn accepts_padded_metadata_but_not_multiple_audio_chunks() {
         }
     }
 }
+
+#[test]
+fn rejects_wav_with_an_inconsistent_playback_clock_or_frame_size() {
+    for (field, bad) in [(28, 1_u8), (32, 4_u8)] {
+        let mut body = wav(&[0_u8; 480], 24_000, 1);
+        body[field] = bad;
+        let (endpoint, _) = serve_once("200 OK", "audio/wav", body);
+        let mut audio = GeneratedAudioBuffer::default();
+        let result =
+            adapter(endpoint).synthesize(&request(), &Probe(AtomicBool::new(false)), &mut audio);
+        assert!(matches!(result, Err(error) if error.kind == ProviderErrorKind::InvalidResponse));
+        assert!(audio.pcm().is_empty());
+    }
+}

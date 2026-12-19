@@ -52,7 +52,24 @@ pub(super) fn decode_pcm_wav(bytes: &[u8]) -> Result<AudioInput, ProviderError> 
                     .try_into()
                     .map_err(|_| invalid_response())?,
             );
-            if audio_format != 1 || channels == 0 || sample_rate == 0 || bits_per_sample != 16 {
+            let byte_rate = u32::from_le_bytes(
+                bytes[data_start + 8..data_start + 12]
+                    .try_into()
+                    .map_err(|_| invalid_response())?,
+            );
+            let block_align = u16::from_le_bytes(
+                bytes[data_start + 12..data_start + 14]
+                    .try_into()
+                    .map_err(|_| invalid_response())?,
+            );
+            // S16 PCM frames and the byte clock must describe the same audio.
+            if audio_format != 1
+                || channels == 0
+                || sample_rate == 0
+                || bits_per_sample != 16
+                || channels.checked_mul(2) != Some(block_align)
+                || sample_rate.checked_mul(u32::from(block_align)) != Some(byte_rate)
+            {
                 return Err(invalid_response());
             }
             format = Some((sample_rate, channels));
