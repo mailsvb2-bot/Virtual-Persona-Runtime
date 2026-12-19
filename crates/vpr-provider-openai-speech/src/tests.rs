@@ -375,6 +375,33 @@ fn explicit_intent_is_preserved_without_owner_expression() {
 }
 
 #[test]
+fn supported_dated_speech_models_keep_intonation_but_legacy_models_do_not() {
+    for (model, expected) in [
+        ("gpt-4o-mini-tts-2025-03-20", true),
+        ("gpt-4o-mini-tts-2025-12-15", true),
+        ("tts-1", false),
+        ("tts-1-hd", false),
+    ] {
+        let provider = OpenAiSpeechTts::new(OpenAiSpeechConfig::new(
+            "https://api.openai.com/v1/audio/speech",
+            "fixture",
+            model,
+            "coral",
+        ))
+        .unwrap();
+        let request = request();
+        let body = provider.speech_request(
+            &request,
+            vpr_integration::SpeechPerformance::default(),
+            Some(vpr_integration::SpeechIntent::Empathetic),
+        );
+        assert_eq!(body.instructions.is_some(), expected, "{model}");
+        assert_eq!(body.input, request.text);
+        assert_eq!(body.response_format, "wav");
+    }
+}
+
+#[test]
 fn compatible_endpoint_does_not_receive_openai_delivery_instructions() {
     let provider = OpenAiSpeechTts::new(OpenAiSpeechConfig::new(
         "https://example.test/v1/audio/speech",

@@ -189,8 +189,7 @@ impl OpenAiSpeechTts {
             input: &request.text,
             voice: &self.config.voice,
             response_format: if self.config.stream_pcm { "pcm" } else { "wav" },
-            speed: if (self.config.provider_name == "openai-speech"
-                && self.config.endpoint == "https://api.openai.com/v1/audio/speech")
+            speed: if official_speech_endpoint(&self.config)
                 || (is_loopback_endpoint(&self.config.endpoint)
                     && matches!(
                         self.config.provider_name.as_str(),
@@ -234,10 +233,11 @@ impl OpenAiSpeechTts {
             } else {
                 None
             },
-            instructions: if self.config.provider_name == "openai-speech"
-                && self.config.endpoint == "https://api.openai.com/v1/audio/speech"
-                && self.config.model == "gpt-4o-mini-tts"
-            {
+            instructions: if official_speech_endpoint(&self.config)
+                && matches!(
+                    self.config.model.as_str(),
+                    "gpt-4o-mini-tts" | "gpt-4o-mini-tts-2025-03-20" | "gpt-4o-mini-tts-2025-12-15"
+                ) {
                 if performance.expression.is_some() || intent.is_some() {
                     let mut instructions = String::new();
                     if let Some(expression) = performance.expression {
