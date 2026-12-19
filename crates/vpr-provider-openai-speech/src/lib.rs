@@ -4,10 +4,13 @@ use reqwest::Response;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::Serialize;
 use vpr_integration::{
-    AudioInput, CancellableProviderHttp, CancellationProbe, GeneratedAudioSink,
-    MAX_PROVIDER_BINARY_BODY_BYTES, PcmSampleFormat, ProviderDescriptor, ProviderError,
-    ProviderErrorKind, TtsPort, TtsRequest, UsageEvidence, UsageUnit,
+    CancellableProviderHttp, CancellationProbe, GeneratedAudioSink, MAX_PROVIDER_BINARY_BODY_BYTES,
+    PcmSampleFormat, ProviderDescriptor, ProviderError, ProviderErrorKind, TtsPort, TtsRequest,
+    UsageEvidence, UsageUnit,
 };
+
+mod wav;
+use wav::decode_pcm_wav;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -53,7 +56,7 @@ impl OpenAiSpeechConfig {
         self
     }
 
-    /// Enable raw PCM streaming only for the trusted loopback Piper bridge.
+    /// Enable raw PCM streaming for the trusted Piper bridge or official Speech API.
     #[must_use]
     pub const fn with_stream_pcm(mut self, enabled: bool) -> Self {
         self.stream_pcm = enabled;
@@ -70,6 +73,15 @@ impl OpenAiSpeechConfig {
     }
 }
 
+/// Configuration error for an official Realtime model routed through Speech HTTP.
+#[must_use]
+pub fn speech_transport_error(provider: &str, endpoint: &str, model: &str) -> Option<&'static str> {
+    (provider == "openai-speech"
+        && endpoint == "https://api.openai.com/v1/audio/speech"
+        && (model.starts_with("gpt-realtime") || model.starts_with("gpt-4o-realtime-preview")))
+    .then_some("OpenAI Realtime models require the Realtime API; the Speech HTTP adapter cannot start this voice")
+}
+
 pub struct OpenAiSpeechTts {
     client: CancellableProviderHttp,
     config: OpenAiSpeechConfig,
@@ -82,8 +94,13 @@ impl OpenAiSpeechTts {
     /// Returns a typed provider error when endpoint policy or client construction fails.
     pub fn new(config: OpenAiSpeechConfig) -> Result<Self, ProviderError> {
         validate_endpoint(&config.endpoint)?;
+        if speech_transport_error(&config.provider_name, &config.endpoint, &config.model).is_some()
+        {
+            return Err(invalid_response());
+        }
         if config.stream_pcm
-            && (config.provider_name != "piper" || !is_loopback_endpoint(&config.endpoint))
+            && !((config.provider_name == "piper" && is_loopback_endpoint(&config.endpoint))
+                || official_speech_endpoint(&config))
         {
             return Err(invalid_response());
         }
@@ -172,8 +189,7 @@ impl OpenAiSpeechTts {
             input: &request.text,
             voice: &self.config.voice,
             response_format: if self.config.stream_pcm { "pcm" } else { "wav" },
-            speed: if (self.config.provider_name == "openai-speech"
-                && self.config.endpoint == "https://api.openai.com/v1/audio/speech")
+            speed: if official_speech_endpoint(&self.config)
                 || (is_loopback_endpoint(&self.config.endpoint)
                     && matches!(
                         self.config.provider_name.as_str(),
@@ -217,19 +233,26 @@ impl OpenAiSpeechTts {
             } else {
                 None
             },
-            instructions: if self.config.provider_name == "openai-speech"
-                && self.config.endpoint == "https://api.openai.com/v1/audio/speech"
-                && self.config.model == "gpt-4o-mini-tts"
-            {
-                performance.expression.map(|expression| {
-                    let mut instructions =
-                        format!("{} {}", expression.instruction(), contour.instruction());
+            instructions: if official_speech_endpoint(&self.config)
+                && matches!(
+                    self.config.model.as_str(),
+                    "gpt-4o-mini-tts" | "gpt-4o-mini-tts-2025-03-20" | "gpt-4o-mini-tts-2025-12-15"
+                ) {
+                if performance.expression.is_some() || intent.is_some() {
+                    let mut instructions = String::new();
+                    if let Some(expression) = performance.expression {
+                        instructions.push_str(expression.instruction());
+                        instructions.push(' ');
+                    }
+                    instructions.push_str(contour.instruction());
                     if let Some(intent) = intent {
                         instructions.push(' ');
                         instructions.push_str(intent.instruction());
                     }
-                    instructions
-                })
+                    Some(instructions)
+                } else {
+                    None
+                }
             } else {
                 None
             },
@@ -270,7 +293,8 @@ impl OpenAiSpeechTts {
         if !response.status().is_success() {
             if self.config.stream_pcm {
                 eprintln!(
-                    "VPR Piper stage=http_status failed status={}",
+                    "VPR {} stage=http_status failed status={}",
+                    self.config.provider_name,
                     response.status().as_u16()
                 );
             }
@@ -283,9 +307,11 @@ impl OpenAiSpeechTts {
                 cancellation,
                 sink,
                 request.text.chars().count(),
+                official_speech_endpoint(&self.config),
             )?;
-            // Constructor restricts streaming to the local Piper bridge.
-            usage.provider_charge_microunits = Some(0);
+            if self.config.provider_name == "piper" {
+                usage.provider_charge_microunits = Some(0);
+            }
             return Ok(usage);
         }
         let wav = read_body(&self.client, response, cancellation)?;
@@ -351,24 +377,35 @@ fn stream_pcm_body(
     cancellation: &dyn CancellationProbe,
     sink: &mut dyn GeneratedAudioSink,
     text_chars: usize,
+    official_speech: bool,
 ) -> Result<UsageEvidence, ProviderError> {
-    let sample_rate_hz = response
-        .headers()
-        .get("x-vpr-sample-rate")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|rate| (8_000..=48_000).contains(rate))
-        .ok_or_else(|| {
-            eprintln!("VPR Piper stage=pcm_headers failed reason=sample_rate");
-            invalid_response()
-        })?;
-    if response
+    let provider = if official_speech {
+        "OpenAI Speech"
+    } else {
+        "Piper"
+    };
+    let sample_rate_hz = if official_speech {
+        24_000
+    } else {
+        response
+            .headers()
+            .get("x-vpr-sample-rate")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|rate| (8_000..=48_000).contains(rate))
+            .ok_or_else(|| {
+                eprintln!("VPR {provider} stage=pcm_headers failed reason=sample_rate");
+                invalid_response()
+            })?
+    };
+    let content_type = response
         .headers()
         .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        != Some("application/octet-stream")
+        .and_then(|v| v.to_str().ok());
+    if content_type != Some("application/octet-stream")
+        && !(official_speech && content_type == Some("audio/pcm"))
     {
-        eprintln!("VPR Piper stage=pcm_headers failed reason=content_type");
+        eprintln!("VPR {provider} stage=pcm_headers failed reason=content_type");
         return Err(invalid_response());
     }
     let mut total = 0_usize;
@@ -398,12 +435,12 @@ fn stream_pcm_body(
         if !chunk.is_empty() {
             sink.push_generated_audio(&chunk, sample_rate_hz, 1, PcmSampleFormat::S16Le)
                 .inspect_err(|error| {
-                    eprintln!("VPR Piper stage=pcm_sink failed kind={:?}", error.kind);
+                    eprintln!("VPR {provider} stage=pcm_sink failed kind={:?}", error.kind);
                 })?;
         }
     }
     if total == 0 || pending_byte.is_some() {
-        eprintln!("VPR Piper stage=pcm_end failed reason=empty_or_partial");
+        eprintln!("VPR {provider} stage=pcm_end failed reason=empty_or_partial");
         return Err(invalid_response());
     }
     if cancellation.is_cancelled() {
@@ -422,6 +459,11 @@ fn stream_pcm_body(
     })
 }
 
+fn official_speech_endpoint(config: &OpenAiSpeechConfig) -> bool {
+    config.provider_name == "openai-speech"
+        && config.endpoint == "https://api.openai.com/v1/audio/speech"
+}
+
 fn is_loopback_endpoint(endpoint: &str) -> bool {
     reqwest::Url::parse(endpoint).ok().is_some_and(|url| {
         url.scheme() == "http"
@@ -432,74 +474,6 @@ fn is_loopback_endpoint(endpoint: &str) -> bool {
                         .is_ok_and(|ip| ip.is_loopback())
             })
     })
-}
-
-fn decode_pcm_wav(bytes: &[u8]) -> Result<AudioInput, ProviderError> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(invalid_response());
-    }
-    let mut offset = 12_usize;
-    let mut format = None;
-    let mut pcm = None;
-    while offset.checked_add(8).is_some_and(|end| end <= bytes.len()) {
-        let id = &bytes[offset..offset + 4];
-        let chunk_size = usize::try_from(u32::from_le_bytes(
-            bytes[offset + 4..offset + 8]
-                .try_into()
-                .map_err(|_| invalid_response())?,
-        ))
-        .map_err(|_| invalid_response())?;
-        let data_start = offset + 8;
-        let data_end = data_start
-            .checked_add(chunk_size)
-            .filter(|end| *end <= bytes.len())
-            .ok_or_else(invalid_response)?;
-        if id == b"fmt " {
-            if chunk_size < 16 {
-                return Err(invalid_response());
-            }
-            let audio_format = u16::from_le_bytes(
-                bytes[data_start..data_start + 2]
-                    .try_into()
-                    .map_err(|_| invalid_response())?,
-            );
-            let channels = u16::from_le_bytes(
-                bytes[data_start + 2..data_start + 4]
-                    .try_into()
-                    .map_err(|_| invalid_response())?,
-            );
-            let sample_rate = u32::from_le_bytes(
-                bytes[data_start + 4..data_start + 8]
-                    .try_into()
-                    .map_err(|_| invalid_response())?,
-            );
-            let bits_per_sample = u16::from_le_bytes(
-                bytes[data_start + 14..data_start + 16]
-                    .try_into()
-                    .map_err(|_| invalid_response())?,
-            );
-            if audio_format != 1 || channels == 0 || sample_rate == 0 || bits_per_sample != 16 {
-                return Err(invalid_response());
-            }
-            format = Some((sample_rate, channels));
-        } else if id == b"data" {
-            pcm = Some(bytes[data_start..data_end].to_vec());
-        }
-        offset = data_end
-            .checked_add(chunk_size % 2)
-            .ok_or_else(invalid_response)?;
-    }
-    let (sample_rate_hz, channels) = format.ok_or_else(invalid_response)?;
-    let audio = AudioInput {
-        pcm: pcm.ok_or_else(invalid_response)?,
-        sample_rate_hz,
-        channels,
-        sample_format: PcmSampleFormat::S16Le,
-    };
-    if !audio.is_well_formed() {
-        return Err(invalid_response());
-    }
-    Ok(audio)
 }
 
 fn validate_endpoint(endpoint: &str) -> Result<(), ProviderError> {

@@ -193,6 +193,26 @@ fn external_provider_cannot_enable_private_pcm_wire() {
 }
 
 #[test]
+fn rejects_official_realtime_model_on_speech_without_breaking_compatible_bridges() {
+    let model = "gpt-realtime-2.1-mini";
+    let official = OpenAiSpeechConfig::new(
+        "https://api.openai.com/v1/audio/speech",
+        "fixture",
+        model,
+        "marin",
+    );
+    let err = OpenAiSpeechTts::new(official).err().unwrap();
+    assert_eq!(err.kind, ProviderErrorKind::InvalidResponse);
+    let local = OpenAiSpeechConfig::new(
+        "http://127.0.0.1:1/v1/audio/speech",
+        "fixture",
+        model,
+        "marin",
+    );
+    assert!(OpenAiSpeechTts::new(local).is_ok());
+}
+
+#[test]
 fn pre_cancelled_request_never_starts_network_work() {
     let provider = adapter("http://127.0.0.1:1/v1/audio/speech".to_owned());
     let error = provider
@@ -203,6 +223,50 @@ fn pre_cancelled_request_never_starts_network_work() {
         )
         .unwrap_err();
     assert_eq!(error.kind, ProviderErrorKind::Cancelled);
+}
+
+#[test]
+fn revoked_wav_request_returns_before_the_provider_releases_audio() {
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1/audio/speech", listener.local_addr().unwrap());
+    let (started_tx, started_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        let body = wav(&[0_u8; 480], 24_000, 1);
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        // Begin a valid response, but withhold the remaining samples.
+        stream.write_all(&body[..44]).unwrap();
+        started_tx.send(()).unwrap();
+        if finish_rx.recv_timeout(Duration::from_secs(8)).is_ok() {
+            let _ = stream.write_all(&body[44..]);
+        }
+    });
+    let revoked = std::sync::Arc::new(Probe(AtomicBool::new(false)));
+    let probe = revoked.clone();
+    let (result_tx, result_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut sink = GeneratedAudioBuffer::default();
+        let result = adapter(endpoint).synthesize(&request(), probe.as_ref(), &mut sink);
+        result_tx.send((result, sink.pcm().is_empty())).unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    revoked.0.store(true, Ordering::SeqCst);
+    let result = result_rx.recv_timeout(Duration::from_secs(2));
+    let _ = finish_tx.send(());
+    worker.join().unwrap();
+    server.join().unwrap();
+    let (result, no_audio) = result.expect("revocation waited for the stalled audio response");
+    assert_eq!(result.unwrap_err().kind, ProviderErrorKind::Cancelled);
+    assert!(no_audio, "a revoked utterance reached the playback sink");
 }
 
 #[test]
@@ -289,4 +353,167 @@ fn configured_wire_compatible_tts_reports_its_actual_provider_identity() {
         OpenAiSpeechTts::new(config).unwrap().descriptor().provider,
         "metrotrance-qwen"
     );
+}
+
+#[test]
+fn explicit_intent_is_preserved_without_owner_expression() {
+    let provider = OpenAiSpeechTts::new(OpenAiSpeechConfig::new(
+        "https://api.openai.com/v1/audio/speech",
+        "secret",
+        "gpt-4o-mini-tts",
+        "coral",
+    ))
+    .unwrap();
+    let request = request();
+    let performance = vpr_integration::SpeechPerformance::default();
+    let intent = vpr_integration::SpeechIntent::Empathetic;
+    let body = provider.speech_request(&request, performance, Some(intent));
+    assert_eq!(body.response_format, "wav");
+    assert!(body.instructions.unwrap().contains(intent.instruction()));
+    let body = provider.speech_request(&request, performance, None);
+    assert!(body.instructions.is_none());
+}
+
+#[test]
+fn supported_dated_speech_models_keep_intonation_but_legacy_models_do_not() {
+    for (model, expected) in [
+        ("gpt-4o-mini-tts-2025-03-20", true),
+        ("gpt-4o-mini-tts-2025-12-15", true),
+        ("tts-1", false),
+        ("tts-1-hd", false),
+    ] {
+        let provider = OpenAiSpeechTts::new(OpenAiSpeechConfig::new(
+            "https://api.openai.com/v1/audio/speech",
+            "fixture",
+            model,
+            "coral",
+        ))
+        .unwrap();
+        let request = request();
+        let body = provider.speech_request(
+            &request,
+            vpr_integration::SpeechPerformance::default(),
+            Some(vpr_integration::SpeechIntent::Empathetic),
+        );
+        assert_eq!(body.instructions.is_some(), expected, "{model}");
+        assert_eq!(body.input, request.text);
+        assert_eq!(body.response_format, "wav");
+    }
+}
+
+#[test]
+fn compatible_endpoint_does_not_receive_openai_delivery_instructions() {
+    let provider = OpenAiSpeechTts::new(OpenAiSpeechConfig::new(
+        "https://example.test/v1/audio/speech",
+        "secret",
+        "gpt-4o-mini-tts",
+        "coral",
+    ))
+    .unwrap();
+    let request = request();
+    let body = provider.speech_request(
+        &request,
+        vpr_integration::SpeechPerformance::default(),
+        Some(vpr_integration::SpeechIntent::Empathetic),
+    );
+    assert!(body.instructions.is_none());
+}
+
+#[test]
+fn official_speech_pcm_uses_fixed_audio_clock_and_preserves_paid_usage() {
+    let pcm = vec![1_u8; 480];
+    let (endpoint, _) = serve_once("200 OK", "audio/pcm", pcm.clone());
+    let client = CancellableProviderHttp::new(DEFAULT_TIMEOUT).unwrap();
+    let probe = Probe(AtomicBool::new(false));
+    let response = client
+        .send(client.post(&endpoint).body("fixture"), &probe)
+        .unwrap();
+    let mut sink = GeneratedAudioBuffer::default();
+    let usage = stream_pcm_body(&client, response, &probe, &mut sink, 6, true).unwrap();
+    assert_eq!(sink.pcm(), pcm);
+    assert_eq!(sink.sample_rate_hz(), Some(24_000));
+    assert_eq!(sink.channels(), Some(1));
+    assert_eq!(sink.sample_format(), Some(PcmSampleFormat::S16Le));
+    assert_eq!(usage.output_units, Some(10));
+    assert_eq!(usage.provider_charge_microunits, None);
+}
+
+#[test]
+fn official_pcm_mode_is_bound_to_exact_endpoint_and_provider() {
+    let config = |endpoint: &str, provider: &str| {
+        OpenAiSpeechConfig::new(endpoint, "secret", "gpt-4o-mini-tts", "coral")
+            .with_provider_name(provider)
+            .with_stream_pcm(true)
+    };
+    let endpoint = "https://api.openai.com/v1/audio/speech";
+    let provider = OpenAiSpeechTts::new(config(endpoint, "openai-speech")).unwrap();
+    let request = request();
+    let body = provider.speech_request(
+        &request,
+        vpr_integration::SpeechPerformance::default(),
+        None,
+    );
+    assert_eq!(body.response_format, "pcm");
+    assert!(OpenAiSpeechTts::new(config(endpoint, "metrotrance-qwen")).is_err());
+    assert!(
+        OpenAiSpeechTts::new(config(
+            "https://example.test/v1/audio/speech",
+            "openai-speech"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn complete_pcm_does_not_make_an_incomplete_wav_successful() {
+    let mut body = wav(&[0_u8; 480], 24_000, 1);
+    // HTTP is complete, but WAV promises another 8 bytes of its container.
+    body[4..8].copy_from_slice(&524_u32.to_le_bytes());
+    let (endpoint, _) = serve_once("200 OK", "audio/wav", body);
+    let mut audio = GeneratedAudioBuffer::default();
+    let result =
+        adapter(endpoint).synthesize(&request(), &Probe(AtomicBool::new(false)), &mut audio);
+    assert!(matches!(result, Err(error) if error.kind == ProviderErrorKind::InvalidResponse));
+    assert!(audio.pcm().is_empty());
+}
+
+#[test]
+fn accepts_padded_metadata_but_not_multiple_audio_chunks() {
+    let pcm = vec![0_u8; 480];
+    for (chunk, valid) in [
+        (b"JUNK\x01\x00\x00\x00\xff\x00".as_slice(), true),
+        (b"data\x02\x00\x00\x00\xff\x00".as_slice(), false),
+    ] {
+        let mut body = wav(&pcm, 24_000, 1);
+        body.extend_from_slice(chunk);
+        let riff_size = u32::try_from(body.len() - 8).unwrap();
+        body[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        let (endpoint, _) = serve_once("200 OK", "audio/wav", body);
+        let mut audio = GeneratedAudioBuffer::default();
+        let result =
+            adapter(endpoint).synthesize(&request(), &Probe(AtomicBool::new(false)), &mut audio);
+        if valid {
+            assert_eq!(audio.pcm(), pcm);
+            assert_eq!(result.unwrap().output_units, Some(10));
+        } else {
+            assert!(
+                matches!(result, Err(error) if error.kind == ProviderErrorKind::InvalidResponse)
+            );
+            assert!(audio.pcm().is_empty());
+        }
+    }
+}
+
+#[test]
+fn rejects_wav_with_an_inconsistent_playback_clock_or_frame_size() {
+    for (field, bad) in [(28, 1_u8), (32, 4_u8)] {
+        let mut body = wav(&[0_u8; 480], 24_000, 1);
+        body[field] = bad;
+        let (endpoint, _) = serve_once("200 OK", "audio/wav", body);
+        let mut audio = GeneratedAudioBuffer::default();
+        let result =
+            adapter(endpoint).synthesize(&request(), &Probe(AtomicBool::new(false)), &mut audio);
+        assert!(matches!(result, Err(error) if error.kind == ProviderErrorKind::InvalidResponse));
+        assert!(audio.pcm().is_empty());
+    }
 }

@@ -25,6 +25,8 @@ SCHEMA = "rt0-blind-russian-voice-audition-1"
 SCORES = ("russian_nativeness", "pronunciation", "prosody", "timbre", "warmth")
 TEXT_SHA256 = hashlib.sha256(AUDITION_TEXT.encode("utf-8")).hexdigest()
 MAX_PREVIEWS = 6
+OPENAI_VOICES = ("marin", "cedar", "coral")
+CANDIDATES = ENGINES + tuple(f"openai-{voice}" for voice in OPENAI_VOICES)
 
 
 def sha256(path: Path) -> str:
@@ -45,6 +47,12 @@ def valid_preview(wav_path: Path, metadata: dict, name: str) -> dict:
             or metadata.get("audition_text_sha256") != TEXT_SHA256
             or metadata.get("canonical_playback_proven") is not False):
         raise ValueError("preview has no matching fixed-Russian-text provenance")
+    if name.startswith("openai-") and (
+            metadata.get("provider") != "openai-speech"
+            or metadata.get("model") != "gpt-4o-mini-tts"
+            or metadata.get("voice") != name.removeprefix("openai-")
+            or metadata.get("reference_type") != "none"):
+        raise ValueError("OpenAI audition model or voice identity mismatch")
     with wave.open(str(wav_path), "rb") as wav:
         if (wav.getcomptype() != "NONE" or wav.getsampwidth() != 2
                 or wav.getnchannels() != 1
@@ -127,7 +135,7 @@ document.getElementById("review").addEventListener("submit", event => {
             "label{display:grid;gap:.3rem;margin:.4rem 0}"
             "select,textarea,button{padding:.65rem;font:inherit}</style>"
             "<h1>Сравнение русских голосов вслепую</h1>"
-            "<p>Все варианты произносят ОДИН и тот же текст. "
+            "<p>Все голоса синтезированы ИИ. Все варианты произносят ОДИН и тот же текст. "
             "Оценивайте только реально услышанную речь; буквам не соответствуют оценки качества. "
             "Это не тест синхронизации лица и не коммерческая лицензия.</p>"
             f"<blockquote>{html.escape(AUDITION_TEXT)}</blockquote>"
@@ -143,7 +151,7 @@ document.getElementById("review").addEventListener("submit", event => {
 
 def prepare(source: Path, destination: Path, manifest_file: Path) -> dict:
     candidates = []
-    for name in ENGINES:
+    for name in CANDIDATES:
         audio, record = source / f"{name}.wav", source / f"{name}.json"
         if audio.is_file() or record.is_file():
             if not audio.is_file() or not record.is_file():
