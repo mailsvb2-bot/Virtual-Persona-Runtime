@@ -4,10 +4,13 @@ use reqwest::Response;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::Serialize;
 use vpr_integration::{
-    AudioInput, CancellableProviderHttp, CancellationProbe, GeneratedAudioSink,
-    MAX_PROVIDER_BINARY_BODY_BYTES, PcmSampleFormat, ProviderDescriptor, ProviderError,
-    ProviderErrorKind, TtsPort, TtsRequest, UsageEvidence, UsageUnit,
+    CancellableProviderHttp, CancellationProbe, GeneratedAudioSink, MAX_PROVIDER_BINARY_BODY_BYTES,
+    PcmSampleFormat, ProviderDescriptor, ProviderError, ProviderErrorKind, TtsPort, TtsRequest,
+    UsageEvidence, UsageUnit,
 };
+
+mod wav;
+use wav::decode_pcm_wav;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -471,74 +474,6 @@ fn is_loopback_endpoint(endpoint: &str) -> bool {
                         .is_ok_and(|ip| ip.is_loopback())
             })
     })
-}
-
-fn decode_pcm_wav(bytes: &[u8]) -> Result<AudioInput, ProviderError> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(invalid_response());
-    }
-    let mut offset = 12_usize;
-    let mut format = None;
-    let mut pcm = None;
-    while offset.checked_add(8).is_some_and(|end| end <= bytes.len()) {
-        let id = &bytes[offset..offset + 4];
-        let chunk_size = usize::try_from(u32::from_le_bytes(
-            bytes[offset + 4..offset + 8]
-                .try_into()
-                .map_err(|_| invalid_response())?,
-        ))
-        .map_err(|_| invalid_response())?;
-        let data_start = offset + 8;
-        let data_end = data_start
-            .checked_add(chunk_size)
-            .filter(|end| *end <= bytes.len())
-            .ok_or_else(invalid_response)?;
-        if id == b"fmt " {
-            if chunk_size < 16 {
-                return Err(invalid_response());
-            }
-            let audio_format = u16::from_le_bytes(
-                bytes[data_start..data_start + 2]
-                    .try_into()
-                    .map_err(|_| invalid_response())?,
-            );
-            let channels = u16::from_le_bytes(
-                bytes[data_start + 2..data_start + 4]
-                    .try_into()
-                    .map_err(|_| invalid_response())?,
-            );
-            let sample_rate = u32::from_le_bytes(
-                bytes[data_start + 4..data_start + 8]
-                    .try_into()
-                    .map_err(|_| invalid_response())?,
-            );
-            let bits_per_sample = u16::from_le_bytes(
-                bytes[data_start + 14..data_start + 16]
-                    .try_into()
-                    .map_err(|_| invalid_response())?,
-            );
-            if audio_format != 1 || channels == 0 || sample_rate == 0 || bits_per_sample != 16 {
-                return Err(invalid_response());
-            }
-            format = Some((sample_rate, channels));
-        } else if id == b"data" {
-            pcm = Some(bytes[data_start..data_end].to_vec());
-        }
-        offset = data_end
-            .checked_add(chunk_size % 2)
-            .ok_or_else(invalid_response)?;
-    }
-    let (sample_rate_hz, channels) = format.ok_or_else(invalid_response)?;
-    let audio = AudioInput {
-        pcm: pcm.ok_or_else(invalid_response)?,
-        sample_rate_hz,
-        channels,
-        sample_format: PcmSampleFormat::S16Le,
-    };
-    if !audio.is_well_formed() {
-        return Err(invalid_response());
-    }
-    Ok(audio)
 }
 
 fn validate_endpoint(endpoint: &str) -> Result<(), ProviderError> {

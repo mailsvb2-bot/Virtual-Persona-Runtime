@@ -436,3 +436,43 @@ fn official_pcm_mode_is_bound_to_exact_endpoint_and_provider() {
         .is_err()
     );
 }
+
+#[test]
+fn complete_pcm_does_not_make_an_incomplete_wav_successful() {
+    let mut body = wav(&[0_u8; 480], 24_000, 1);
+    // HTTP is complete, but WAV promises another 8 bytes of its container.
+    body[4..8].copy_from_slice(&524_u32.to_le_bytes());
+    let (endpoint, _) = serve_once("200 OK", "audio/wav", body);
+    let mut audio = GeneratedAudioBuffer::default();
+    let result =
+        adapter(endpoint).synthesize(&request(), &Probe(AtomicBool::new(false)), &mut audio);
+    assert!(matches!(result, Err(error) if error.kind == ProviderErrorKind::InvalidResponse));
+    assert!(audio.pcm().is_empty());
+}
+
+#[test]
+fn accepts_padded_metadata_but_not_multiple_audio_chunks() {
+    let pcm = vec![0_u8; 480];
+    for (chunk, valid) in [
+        (b"JUNK\x01\x00\x00\x00\xff\x00".as_slice(), true),
+        (b"data\x02\x00\x00\x00\xff\x00".as_slice(), false),
+    ] {
+        let mut body = wav(&pcm, 24_000, 1);
+        body.extend_from_slice(chunk);
+        let riff_size = u32::try_from(body.len() - 8).unwrap();
+        body[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        let (endpoint, _) = serve_once("200 OK", "audio/wav", body);
+        let mut audio = GeneratedAudioBuffer::default();
+        let result =
+            adapter(endpoint).synthesize(&request(), &Probe(AtomicBool::new(false)), &mut audio);
+        if valid {
+            assert_eq!(audio.pcm(), pcm);
+            assert_eq!(result.unwrap().output_units, Some(10));
+        } else {
+            assert!(
+                matches!(result, Err(error) if error.kind == ProviderErrorKind::InvalidResponse)
+            );
+            assert!(audio.pcm().is_empty());
+        }
+    }
+}
