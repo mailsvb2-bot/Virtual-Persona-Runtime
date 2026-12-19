@@ -73,18 +73,46 @@ impl OpenAiSpeechConfig {
     }
 }
 
-/// Configuration error for an official Realtime model routed through Speech HTTP.
+const OPENAI_API_HOST: &str = "api.openai.com";
+
+fn official_speech_url(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some(OPENAI_API_HOST)
+        && url.port_or_known_default() == Some(443)
+        && url.path() == "/v1/audio/speech"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+/// Configuration error for an incompatible model or endpoint at the official service.
+/// Compatible bridges on other hosts keep their existing model names and wire format.
 #[must_use]
 pub fn speech_transport_error(provider: &str, endpoint: &str, model: &str) -> Option<&'static str> {
-    (provider == "openai-speech"
-        && endpoint == "https://api.openai.com/v1/audio/speech"
-        && (model.starts_with("gpt-realtime") || model.starts_with("gpt-4o-realtime-preview")))
-    .then_some("OpenAI Realtime models require the Realtime API; the Speech HTTP adapter cannot start this voice")
+    let url = reqwest::Url::parse(endpoint).ok()?;
+    if provider != "openai-speech"
+        || url
+            .host_str()
+            .is_none_or(|host| host.trim_end_matches('.') != OPENAI_API_HOST)
+    {
+        return None;
+    }
+    let model = model.trim();
+    if model.starts_with("gpt-realtime") || model.starts_with("gpt-4o-realtime-preview") {
+        return Some(
+            "OpenAI Realtime models require the Realtime API; the Speech HTTP adapter cannot start this voice",
+        );
+    }
+    (!official_speech_url(&url)).then_some(
+        "The OpenAI Speech HTTP adapter requires https://api.openai.com/v1/audio/speech without URL credentials, query or fragment",
+    )
 }
 
 pub struct OpenAiSpeechTts {
     client: CancellableProviderHttp,
     config: OpenAiSpeechConfig,
+    official_speech: bool,
 }
 
 impl OpenAiSpeechTts {
@@ -98,9 +126,11 @@ impl OpenAiSpeechTts {
         {
             return Err(invalid_response());
         }
+        let official_speech = config.provider_name == "openai-speech"
+            && reqwest::Url::parse(&config.endpoint).is_ok_and(|url| official_speech_url(&url));
         if config.stream_pcm
             && !((config.provider_name == "piper" && is_loopback_endpoint(&config.endpoint))
-                || official_speech_endpoint(&config))
+                || official_speech)
         {
             return Err(invalid_response());
         }
@@ -111,7 +141,11 @@ impl OpenAiSpeechTts {
             return Err(invalid_response());
         }
         let client = CancellableProviderHttp::new(config.timeout)?;
-        Ok(Self { client, config })
+        Ok(Self {
+            client,
+            config,
+            official_speech,
+        })
     }
 }
 
@@ -189,7 +223,7 @@ impl OpenAiSpeechTts {
             input: &request.text,
             voice: &self.config.voice,
             response_format: if self.config.stream_pcm { "pcm" } else { "wav" },
-            speed: if official_speech_endpoint(&self.config)
+            speed: if self.official_speech
                 || (is_loopback_endpoint(&self.config.endpoint)
                     && matches!(
                         self.config.provider_name.as_str(),
@@ -233,7 +267,7 @@ impl OpenAiSpeechTts {
             } else {
                 None
             },
-            instructions: if official_speech_endpoint(&self.config)
+            instructions: if self.official_speech
                 && matches!(
                     self.config.model.as_str(),
                     "gpt-4o-mini-tts" | "gpt-4o-mini-tts-2025-03-20" | "gpt-4o-mini-tts-2025-12-15"
@@ -307,7 +341,7 @@ impl OpenAiSpeechTts {
                 cancellation,
                 sink,
                 request.text.chars().count(),
-                official_speech_endpoint(&self.config),
+                self.official_speech,
             )?;
             if self.config.provider_name == "piper" {
                 usage.provider_charge_microunits = Some(0);
@@ -457,11 +491,6 @@ fn stream_pcm_body(
         output_unit: Some(UsageUnit::AudioMillisecond),
         ..UsageEvidence::default()
     })
-}
-
-fn official_speech_endpoint(config: &OpenAiSpeechConfig) -> bool {
-    config.provider_name == "openai-speech"
-        && config.endpoint == "https://api.openai.com/v1/audio/speech"
 }
 
 fn is_loopback_endpoint(endpoint: &str) -> bool {

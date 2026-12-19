@@ -213,6 +213,32 @@ fn rejects_official_realtime_model_on_speech_without_breaking_compatible_bridges
 }
 
 #[test]
+fn official_speech_route_classification_matches_the_parsed_destination() {
+    for endpoint in [
+        "https://API.OPENAI.COM:443/v1/audio/speech",
+        "https://api.openai.com/v1/audio/../audio/speech",
+    ] {
+        let config = |model| OpenAiSpeechConfig::new(endpoint, "fixture", model, "marin");
+        let reason = speech_transport_error("openai-speech", endpoint, "gpt-realtime-2.1-mini");
+        assert!(
+            reason.is_some_and(|text| text.contains("Realtime API")),
+            "{endpoint}"
+        );
+        assert!(OpenAiSpeechTts::new(config("gpt-realtime-2.1-mini")).is_err());
+        assert!(OpenAiSpeechTts::new(config("gpt-4o-mini-tts").with_stream_pcm(true)).is_ok());
+    }
+    for endpoint in [
+        "https://api.openai.com/v1/realtime",
+        "https://api.openai.com:8443/v1/audio/speech",
+        "https://api.openai.com/v1/audio/speech?preview=1",
+        "https://api.openai.com/v1/audio/speech#preview",
+    ] {
+        let config = OpenAiSpeechConfig::new(endpoint, "fixture", "gpt-4o-mini-tts", "marin");
+        assert!(OpenAiSpeechTts::new(config).is_err(), "{endpoint}");
+    }
+}
+
+#[test]
 fn pre_cancelled_request_never_starts_network_work() {
     let provider = adapter("http://127.0.0.1:1/v1/audio/speech".to_owned());
     let error = provider

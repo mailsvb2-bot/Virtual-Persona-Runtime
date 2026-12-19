@@ -3,14 +3,29 @@ use super::*;
 #[test]
 fn refuses_realtime_as_a_model_only_speech_migration() {
     let endpoint = "https://api.openai.com/v1/audio/speech";
-    let result = super::build_tts_configured(
+    for address in [endpoint, "https://API.OPENAI.COM:443/v1/audio/speech"] {
+        let result = super::build_tts_configured(
+            "openai-speech",
+            address,
+            "fixture".into(),
+            "gpt-realtime-2.1-mini",
+            "marin",
+        );
+        assert!(result.err().unwrap().contains("Realtime API"));
+    }
+    let wrong = super::build_tts_configured(
         "openai-speech",
-        endpoint,
+        "https://api.openai.com/v1/realtime",
         "fixture".into(),
-        "gpt-realtime-2.1-mini",
-        "marin",
+        "gpt-4o-mini-tts",
+        "alloy",
     );
-    assert!(result.err().unwrap().contains("Realtime API"));
+    assert!(
+        wrong
+            .err()
+            .unwrap()
+            .contains("requires https://api.openai.com/v1/audio/speech")
+    );
     assert!(
         super::build_tts_configured(
             "openai-speech",
