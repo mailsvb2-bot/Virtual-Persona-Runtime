@@ -3,7 +3,7 @@ import { downloadSessionEvidence } from "./evidence-export.js";
 import { authorizedSpeakText, replayTextFrom, resumeSentences, resumeWordOffset, suggestedResumeSentence } from "./interrupted-answer.js";
 import { mountOwnerCapture } from "./owner-capture.js";
 import { providerEventStillCurrent } from "./provider-event-fence.js";
-import { PlaybackAwareCommandScheduler } from "./voice-command-scheduler.js";
+import { PlaybackAwareCommandScheduler, resumeBrowserVoice } from "./voice-command-scheduler.js";
 import {
   createRuntimeAudioContext,
   createRuntimeAudioWorkletNode,
@@ -1735,15 +1735,15 @@ const stopBrowserPlayback = (): void => {
     source.disconnect();
   }
 };
-const dispatchBrowserAudio = async (audio: BrowserAudioCommand): Promise<void> => {
+const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSignal): Promise<void> => {
   const generation = voiceDeliveryGeneration;
   if (!localVoiceSession || audio.channels < 1 || audio.channels > 2
     || audio.sample_rate_hz < 8000 || audio.sample_rate_hz > 48000
     || audio.pcm.length === 0 || audio.pcm.length > 960000
     || audio.pcm.length % (2 * audio.channels) !== 0) throw new Error("INVALID_BROWSER_AUDIO");
   const context = browserPlaybackContext ??= createRuntimeAudioContext();
-  await context.resume();
-  if (generation !== voiceDeliveryGeneration || !localVoiceSession) return;
+  if (!await resumeBrowserVoice(() => context.resume(), signal)
+      || generation !== voiceDeliveryGeneration || !localVoiceSession) return;
   const bytes = Uint8Array.from(audio.pcm);
   const view = new DataView(bytes.buffer);
   const frames = bytes.length / (2 * audio.channels);
@@ -1792,7 +1792,7 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand): Promise<void> =
   await sent;
 };
 const voiceCommandScheduler = new PlaybackAwareCommandScheduler<ClientCommand | BrowserAudioCommand>(
-  (command) => "pcm" in command ? dispatchBrowserAudio(command) : dispatchClientCommand(command),
+  (command, signal) => "pcm" in command ? dispatchBrowserAudio(command, signal) : dispatchClientCommand(command),
 );
 
 const syncRt0PlaybackPending = (voice: ActiveVoiceEvidence | null): void => {

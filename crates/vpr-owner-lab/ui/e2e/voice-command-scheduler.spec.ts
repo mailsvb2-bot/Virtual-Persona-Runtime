@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { PlaybackAwareCommandScheduler } from "../src/voice-command-scheduler.js";
+import { PlaybackAwareCommandScheduler, resumeBrowserVoice } from "../src/voice-command-scheduler.js";
 
 test("playback scheduler dispatches three queued phrases in strict FIFO order", async () => {
   const sent: string[] = [];
@@ -246,6 +246,34 @@ test("late rejection from a stopped voice is a cancellation, not a new voice fai
   await expect(next).resolves.toBe(true);
   expect(sent).toEqual(["old", "new"]);
   expect(scheduler.hasPendingPlayback).toBe(true);
+  scheduler.playbackDone();
+  expect(scheduler.hasPendingPlayback).toBe(false);
+});
+
+test("STOP releases a browser audio unlock that never resolves", async () => {
+  let resumeOld!: () => void;
+  const oldUnlock = new Promise<void>((done) => { resumeOld = done; });
+  const queued: string[] = [];
+  const played: string[] = [];
+  const scheduler = new PlaybackAwareCommandScheduler<string>(async (command, signal) => {
+    queued.push(command);
+    if (await resumeBrowserVoice(() => command === "old" ? oldUnlock : Promise.resolve(), signal)) {
+      played.push(command);
+    }
+  });
+  const old = scheduler.dispatch("old");
+  const stale = scheduler.dispatch("stale");
+  await expect.poll(() => queued).toEqual(["old"]);
+  scheduler.interrupt();
+  const next = scheduler.dispatch("new");
+  await expect.poll(() => played, { timeout: 500 }).toEqual(["new"]);
+  await expect(old).resolves.toBe(false);
+  await expect(stale).resolves.toBe(false);
+  await expect(next).resolves.toBe(true);
+  resumeOld();
+  await oldUnlock;
+  expect(played).toEqual(["new"]);
+  expect(queued).toEqual(["old", "new"]);
   scheduler.playbackDone();
   expect(scheduler.hasPendingPlayback).toBe(false);
 });

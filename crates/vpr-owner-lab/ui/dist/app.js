@@ -3,7 +3,7 @@ import { downloadSessionEvidence } from "./evidence-export.js";
 import { authorizedSpeakText, replayTextFrom, resumeSentences, resumeWordOffset, suggestedResumeSentence } from "./interrupted-answer.js";
 import { mountOwnerCapture } from "./owner-capture.js";
 import { providerEventStillCurrent } from "./provider-event-fence.js";
-import { PlaybackAwareCommandScheduler } from "./voice-command-scheduler.js";
+import { PlaybackAwareCommandScheduler, resumeBrowserVoice } from "./voice-command-scheduler.js";
 import { createRuntimeAudioContext, createRuntimeAudioWorkletNode, createRuntimeMediaStream, createRuntimePeerConnection, mediaRuntime, requestVideoFrame, runtimeFetch, runtimeMediaDevices, setMediaSrcObject, } from "./media-runtime.js";
 import { SessionRuntimeState, } from "./session-runtime-state.js";
 const LIVEKIT_CLIENT_URL = "/vendor/livekit-client.umd.js";
@@ -1349,7 +1349,7 @@ const stopBrowserPlayback = () => {
         source.disconnect();
     }
 };
-const dispatchBrowserAudio = async (audio) => {
+const dispatchBrowserAudio = async (audio, signal) => {
     const generation = voiceDeliveryGeneration;
     if (!localVoiceSession || audio.channels < 1 || audio.channels > 2
         || audio.sample_rate_hz < 8000 || audio.sample_rate_hz > 48000
@@ -1357,8 +1357,8 @@ const dispatchBrowserAudio = async (audio) => {
         || audio.pcm.length % (2 * audio.channels) !== 0)
         throw new Error("INVALID_BROWSER_AUDIO");
     const context = browserPlaybackContext ??= createRuntimeAudioContext();
-    await context.resume();
-    if (generation !== voiceDeliveryGeneration || !localVoiceSession)
+    if (!await resumeBrowserVoice(() => context.resume(), signal)
+        || generation !== voiceDeliveryGeneration || !localVoiceSession)
         return;
     const bytes = Uint8Array.from(audio.pcm);
     const view = new DataView(bytes.buffer);
@@ -1410,7 +1410,7 @@ const dispatchBrowserAudio = async (audio) => {
     };
     await sent;
 };
-const voiceCommandScheduler = new PlaybackAwareCommandScheduler((command) => "pcm" in command ? dispatchBrowserAudio(command) : dispatchClientCommand(command));
+const voiceCommandScheduler = new PlaybackAwareCommandScheduler((command, signal) => "pcm" in command ? dispatchBrowserAudio(command, signal) : dispatchClientCommand(command));
 const syncRt0PlaybackPending = (voice) => {
     if (!rt0EvidenceMode)
         return;

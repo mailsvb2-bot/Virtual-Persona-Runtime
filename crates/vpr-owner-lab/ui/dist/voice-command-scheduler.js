@@ -1,7 +1,21 @@
+export async function resumeBrowserVoice(resume, signal) {
+    if (signal.aborted)
+        return false;
+    let cancel;
+    const aborted = new Promise((resolve) => { cancel = () => resolve(false); });
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+        return await Promise.race([resume().then(() => !signal.aborted), aborted]);
+    }
+    finally {
+        signal.removeEventListener("abort", cancel);
+    }
+}
 export class PlaybackAwareCommandScheduler {
     send;
     currentPlayback = null;
     generation = 0;
+    cancellation = new AbortController();
     pendingCommands = 0;
     queueTail = Promise.resolve();
     constructor(send) {
@@ -16,6 +30,7 @@ export class PlaybackAwareCommandScheduler {
     dispatch(command) {
         this.pendingCommands += 1;
         const generation = this.generation;
+        const signal = this.cancellation.signal;
         let resolveResult;
         let rejectResult;
         const result = new Promise((resolve, reject) => {
@@ -36,7 +51,7 @@ export class PlaybackAwareCommandScheduler {
             };
             this.currentPlayback = barrier;
             try {
-                await this.send(command);
+                await this.send(command, signal);
                 if (generation !== this.generation) {
                     if (this.currentPlayback === barrier) {
                         this.currentPlayback = null;
@@ -78,6 +93,8 @@ export class PlaybackAwareCommandScheduler {
     }
     interrupt() {
         this.generation += 1;
+        this.cancellation.abort();
+        this.cancellation = new AbortController();
         this.pendingCommands = 0;
         const barrier = this.currentPlayback;
         this.currentPlayback = null;
