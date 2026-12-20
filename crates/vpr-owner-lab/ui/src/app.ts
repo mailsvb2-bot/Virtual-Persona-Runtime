@@ -257,6 +257,7 @@ let localTextSession = false;
 let localVoiceSession = false;
 let browserPlaybackContext: AudioContext | null = null;
 let browserPlaybackSource: AudioBufferSourceNode | null = null;
+let browserPlaybackDetach: (() => void) | null = null;
 const voiceConnectButton = byId<HTMLButtonElement>("connect-voice");
 const audioUnlockButton = byId<HTMLButtonElement>("audio-unlock");
 const speakButton = byId<HTMLButtonElement>("speak");
@@ -1728,6 +1729,8 @@ const dispatchClientCommand = async (command: ClientCommand): Promise<void> => {
 };
 
 const stopBrowserPlayback = (): void => {
+  browserPlaybackDetach?.();
+  browserPlaybackDetach = null;
   const source = browserPlaybackSource;
   browserPlaybackSource = null;
   if (source) {
@@ -1764,17 +1767,33 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
     evidence_turn_sequence: audio.evidence_turn_sequence,
     evidence_output_sequence: audio.evidence_output_sequence,
   };
-  source.start();
+  const isCurrent = () => browserPlaybackSource === source && generation === voiceDeliveryGeneration;
+  const onClosed = () => {
+    if (context.state !== "closed" || !isCurrent()) return;
+    void interruptAvatar(false).then((stopped) => {
+      if (stopped && voiceDeliveryGeneration === generation + 1) setStatus("BROWSER_AUDIO_OUTPUT_CLOSED", "error");
+    });
+  };
+  context.onstatechange = onClosed;
+  browserPlaybackDetach = () => { if (context.onstatechange === onClosed) context.onstatechange = null; };
+  try { source.start(); } catch (error) {
+    stopBrowserPlayback();
+    throw error;
+  }
   const sent = api<{ ok: true }>("/api/avatar/client-delivery-sent", {
     evidence_turn_sequence: receipt.evidence_turn_sequence,
     evidence_output_sequence: receipt.evidence_output_sequence,
   });
   source.onended = () => {
+    if (!isCurrent()) return;
+    if (context.state === "closed") { onClosed(); return; }
+    browserPlaybackDetach?.();
+    browserPlaybackDetach = null;
     void (async () => {
       await sent;
-      if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration) return;
+      if (!isCurrent()) return;
       await api<{ ok: true }>("/api/avatar/browser-playback-ended", receipt);
-      if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration) return;
+      if (!isCurrent()) return;
       browserPlaybackSource = null;
       source.disconnect();
       voiceCommandScheduler.playbackDone();
@@ -1928,7 +1947,7 @@ const clearRealtimeMedia = (): void => {
 const closePeerTransport = (): void => {
   localTextSession = false;
   localVoiceSession = false;
-  void browserPlaybackContext?.close();
+  if (browserPlaybackContext && browserPlaybackContext.state !== "closed") void browserPlaybackContext.close();
   browserPlaybackContext = null;
   clearInterruptedAnswer();
   voiceDeliveryGeneration += 1;

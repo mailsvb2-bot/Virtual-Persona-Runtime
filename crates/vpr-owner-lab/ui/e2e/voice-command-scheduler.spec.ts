@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 import { PlaybackAwareCommandScheduler, resumeBrowserVoice } from "../src/voice-command-scheduler.js";
@@ -307,4 +308,50 @@ test("browser retries with a fresh audio context after the output closes", async
   });
   await page.getByRole("button", { name: "Read again" }).click();
   await expect(page).toHaveTitle("finished");
+});
+
+test("output closure interrupts an unfinished browser phrase without confirming delivery completion", async ({ page }) => {
+  const built = readFileSync(new URL("../dist/app.js", import.meta.url), "utf8");
+  const dispatcher = built.slice(built.indexOf("const stopBrowserPlayback"), built.indexOf("const voiceCommandScheduler"));
+  await page.route("**/local-playback-fixture", route => route.fulfill({
+    contentType: "text/html",
+    body: '<button>Speak</button><button>Close output</button><output></output><script type="module" src="/local-playback-fixture.js"></script>',
+  }));
+  await page.route("**/local-playback-fixture.js", route => route.fulfill({
+    contentType: "text/javascript",
+    body: `
+      import { ensureRuntimeAudioContext } from "/media-runtime.js";
+      import { resumeBrowserVoice, PlaybackAwareCommandScheduler } from "/voice-command-scheduler.js";
+      let browserPlaybackSource = null, browserPlaybackContext = null, browserPlaybackDetach = null;
+      let voiceDeliveryGeneration = 0, localVoiceSession = true, activeVoiceEvidence = null, count = 0;
+      const events = [], out = document.querySelector("output");
+      const record = (value) => { events.push(value); out.textContent = events.join(" "); };
+      const api = async (path, receipt) => { record(path.split("/").at(-1) + ":" + receipt.evidence_output_sequence); };
+      const setStatus = (value) => record(value);
+      const updateControls = () => {};
+      const interruptAvatar = async () => {
+        voiceDeliveryGeneration += 1;
+        stopBrowserPlayback();
+        voiceCommandScheduler.interrupt();
+        record("interrupted");
+        return true;
+      };
+      ${dispatcher}
+      const voiceCommandScheduler = new PlaybackAwareCommandScheduler(dispatchBrowserAudio);
+      document.querySelector("button").onclick = () => {
+        const ordinal = ++count;
+        void voiceCommandScheduler.dispatch({ channels: 1, sample_rate_hz: 8000, pcm: Array(ordinal === 1 ? 80000 : 1600).fill(0),
+          expected_session_sequence: 1, evidence_turn_sequence: ordinal, evidence_output_sequence: ordinal });
+      };
+      document.querySelectorAll("button")[1].onclick = () => { void browserPlaybackContext.close(); };
+    `,
+  }));
+  await page.goto("/local-playback-fixture");
+  const output = page.locator("output");
+  await page.getByRole("button", { name: "Speak" }).click();
+  await expect(output).toHaveText("client-delivery-sent:1");
+  await page.getByRole("button", { name: "Close output" }).click();
+  await expect(output).toHaveText("client-delivery-sent:1 interrupted BROWSER_AUDIO_OUTPUT_CLOSED", { timeout: 2500 });
+  await page.getByRole("button", { name: "Speak" }).click();
+  await expect(output).toHaveText("client-delivery-sent:1 interrupted BROWSER_AUDIO_OUTPUT_CLOSED client-delivery-sent:2 browser-playback-ended:2");
 });
