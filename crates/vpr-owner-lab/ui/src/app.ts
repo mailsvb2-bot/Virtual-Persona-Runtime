@@ -1746,8 +1746,18 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
     || audio.pcm.length === 0 || audio.pcm.length > 960000
     || audio.pcm.length % (2 * audio.channels) !== 0) throw new Error("INVALID_BROWSER_AUDIO");
   const context = browserPlaybackContext = ensureRuntimeAudioContext(browserPlaybackContext);
-  if (!await resumeBrowserVoice(() => context.resume(), signal)
-      || generation !== voiceDeliveryGeneration || !localVoiceSession) return;
+  try {
+    if (!await resumeBrowserVoice(() => context.resume(), signal)
+        || generation !== voiceDeliveryGeneration || !localVoiceSession) return;
+  } catch (error) {
+    // A timed-out output has not started an audible source. Retire only
+    // this graph so the next voice request cannot wait on the same device.
+    if (!signal.aborted && generation === voiceDeliveryGeneration && browserPlaybackContext === context) {
+      browserPlaybackContext = null;
+      if (context.state !== "closed") void context.close().catch(() => undefined);
+    }
+    throw error;
+  }
   const bytes = Uint8Array.from(audio.pcm);
   const view = new DataView(bytes.buffer);
   const frames = bytes.length / (2 * audio.channels);

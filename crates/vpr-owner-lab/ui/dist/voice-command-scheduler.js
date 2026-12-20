@@ -4,10 +4,15 @@ export async function resumeBrowserVoice(resume, signal) {
     let cancel;
     const aborted = new Promise((resolve) => { cancel = () => resolve(false); });
     signal.addEventListener("abort", cancel, { once: true });
+    let timeout;
+    const expired = new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("BROWSER_AUDIO_OUTPUT_RESUME_TIMEOUT")), 3_000);
+    });
     try {
-        return await Promise.race([resume().then(() => !signal.aborted), aborted]);
+        return await Promise.race([resume().then(() => !signal.aborted), aborted, expired]);
     }
     finally {
+        clearTimeout(timeout);
         signal.removeEventListener("abort", cancel);
     }
 }

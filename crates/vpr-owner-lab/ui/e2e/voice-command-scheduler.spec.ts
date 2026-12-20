@@ -310,7 +310,7 @@ test("browser retries with a fresh audio context after the output closes", async
   await expect(page).toHaveTitle("finished");
 });
 
-test("output closure interrupts an unfinished browser phrase without confirming delivery completion", async ({ page }) => {
+for (const mode of ["output closure", "output unlock timeout"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
   const built = readFileSync(new URL("../dist/app.js", import.meta.url), "utf8");
   const dispatcher = built.slice(built.indexOf("const stopBrowserPlayback"), built.indexOf("const voiceCommandScheduler"));
   await page.route("**/local-playback-fixture", route => route.fulfill({
@@ -324,6 +324,15 @@ test("output closure interrupts an unfinished browser phrase without confirming 
       import { resumeBrowserVoice, PlaybackAwareCommandScheduler } from "/voice-command-scheduler.js";
       let browserPlaybackSource = null, browserPlaybackContext = null, browserPlaybackDetach = null;
       let voiceDeliveryGeneration = 0, localVoiceSession = true, activeVoiceEvidence = null, count = 0;
+      let releaseFirstUnlock;
+      if (${JSON.stringify(mode)} === "output unlock timeout") {
+        let created = 0;
+        window.__vprMediaRuntime = { AudioContext: function () {
+          const context = new window.AudioContext();
+          if (++created === 1) context.resume = () => new Promise(resolve => { releaseFirstUnlock = resolve; });
+          return context;
+        } };
+      }
       const events = [], out = document.querySelector("output");
       const record = (value) => { events.push(value); out.textContent = events.join(" "); };
       const api = async (path, receipt) => { record(path.split("/").at(-1) + ":" + receipt.evidence_output_sequence); };
@@ -341,17 +350,30 @@ test("output closure interrupts an unfinished browser phrase without confirming 
       document.querySelector("button").onclick = () => {
         const ordinal = ++count;
         void voiceCommandScheduler.dispatch({ channels: 1, sample_rate_hz: 8000, pcm: Array(ordinal === 1 ? 80000 : 1600).fill(0),
-          expected_session_sequence: 1, evidence_turn_sequence: ordinal, evidence_output_sequence: ordinal });
+          expected_session_sequence: 1, evidence_turn_sequence: ordinal, evidence_output_sequence: ordinal }).catch(async error => {
+            await interruptAvatar(false);
+            setStatus(error.message);
+          });
       };
-      document.querySelectorAll("button")[1].onclick = () => { void browserPlaybackContext.close(); };
+      document.querySelectorAll("button")[1].onclick = () => {
+        if (${JSON.stringify(mode)} === "output unlock timeout") releaseFirstUnlock?.();
+        else void browserPlaybackContext.close();
+      };
     `,
   }));
   await page.goto("/local-playback-fixture");
   const output = page.locator("output");
   await page.getByRole("button", { name: "Speak" }).click();
-  await expect(output).toHaveText("client-delivery-sent:1");
-  await page.getByRole("button", { name: "Close output" }).click();
-  await expect(output).toHaveText("client-delivery-sent:1 interrupted BROWSER_AUDIO_OUTPUT_CLOSED", { timeout: 2500 });
+  const control = page.getByRole("button", { name: "Close output" });
+  if (mode === "output closure") {
+    await expect(output).toHaveText("client-delivery-sent:1");
+    await control.click();
+  }
+  const interrupted = mode === "output closure"
+    ? "client-delivery-sent:1 interrupted BROWSER_AUDIO_OUTPUT_CLOSED"
+    : "interrupted BROWSER_AUDIO_OUTPUT_RESUME_TIMEOUT";
+  await expect(output).toHaveText(interrupted, { timeout: 6000 });
   await page.getByRole("button", { name: "Speak" }).click();
-  await expect(output).toHaveText("client-delivery-sent:1 interrupted BROWSER_AUDIO_OUTPUT_CLOSED client-delivery-sent:2 browser-playback-ended:2");
+  if (mode === "output unlock timeout") await control.click(); // old unlock resolves after interruption
+  await expect(output).toHaveText(`${interrupted} client-delivery-sent:2 browser-playback-ended:2`);
 });
