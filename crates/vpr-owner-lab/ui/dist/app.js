@@ -1364,6 +1364,8 @@ const dispatchBrowserAudio = async (audio, signal) => {
         if (!await resumeBrowserVoice(() => context.resume(), signal)
             || generation !== voiceDeliveryGeneration || !localVoiceSession)
             return;
+        if (context.state !== "running")
+            throw new Error("BROWSER_AUDIO_OUTPUT_UNAVAILABLE");
     }
     catch (error) {
         if (!signal.aborted && generation === voiceDeliveryGeneration && browserPlaybackContext === context) {

@@ -1749,6 +1749,9 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
   try {
     if (!await resumeBrowserVoice(() => context.resume(), signal)
         || generation !== voiceDeliveryGeneration || !localVoiceSession) return;
+    // A settled resume promise does not prove that the output unlocked.
+    // Do not announce a send or wait for an ended event on a silent graph.
+    if (context.state !== "running") throw new Error("BROWSER_AUDIO_OUTPUT_UNAVAILABLE");
   } catch (error) {
     // A timed-out output has not started an audible source. Retire only
     // this graph so the next voice request cannot wait on the same device.
