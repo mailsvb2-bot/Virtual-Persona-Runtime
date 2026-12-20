@@ -14,3 +14,4 @@ pycparser==3.12
 pyee==16.1.0
 pylibsrtp==1.1.0
 typing-extensions==4.16.0
+Pillow==13.0.0
