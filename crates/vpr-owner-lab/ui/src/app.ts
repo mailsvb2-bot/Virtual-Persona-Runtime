@@ -1778,14 +1778,38 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
     evidence_output_sequence: audio.evidence_output_sequence,
   };
   const isCurrent = () => browserPlaybackSource === source && generation === voiceDeliveryGeneration;
-  const onClosed = () => {
-    if (context.state !== "closed" || !isCurrent()) return;
-    void interruptAvatar(false).then((stopped) => {
-      if (stopped && voiceDeliveryGeneration === generation + 1) setStatus("BROWSER_AUDIO_OUTPUT_CLOSED", "error");
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
+  const cancelStall = () => {
+    if (stallTimer !== null) clearTimeout(stallTimer);
+    stallTimer = null;
+  };
+  const failOutput = (reason: string) => {
+    if (!isCurrent()) return;
+    const stopped = interruptAvatar(false);
+    if (browserPlaybackContext === context) {
+      browserPlaybackContext = null;
+      if (context.state !== "closed") void context.close().catch(() => undefined);
+    }
+    void stopped.then((confirmed) => {
+      if (confirmed && voiceDeliveryGeneration === generation + 1) setStatus(reason, "error");
     });
   };
-  context.onstatechange = onClosed;
-  browserPlaybackDetach = () => { if (context.onstatechange === onClosed) context.onstatechange = null; };
+  const onOutputState = () => {
+    if (!isCurrent()) return;
+    if (context.state === "running") { cancelStall(); return; }
+    if (context.state === "closed") { failOutput("BROWSER_AUDIO_OUTPUT_CLOSED"); return; }
+    // A briefly suspended device may resume on its own. A sustained stall
+    // must release this turn without treating the unfinished source as played.
+    if (stallTimer === null) stallTimer = setTimeout(() => {
+      stallTimer = null;
+      if (context.state !== "running") failOutput("BROWSER_AUDIO_OUTPUT_STALLED");
+    }, 3_000);
+  };
+  context.onstatechange = onOutputState;
+  browserPlaybackDetach = () => {
+    cancelStall();
+    if (context.onstatechange === onOutputState) context.onstatechange = null;
+  };
   try { source.start(); } catch (error) {
     stopBrowserPlayback();
     throw error;
@@ -1796,7 +1820,7 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
   });
   source.onended = () => {
     if (!isCurrent()) return;
-    if (context.state === "closed") { onClosed(); return; }
+    if (context.state === "closed") { onOutputState(); return; }
     browserPlaybackDetach?.();
     browserPlaybackDetach = null;
     void (async () => {

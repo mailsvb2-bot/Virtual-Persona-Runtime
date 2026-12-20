@@ -310,12 +310,12 @@ test("browser retries with a fresh audio context after the output closes", async
   await expect(page).toHaveTitle("finished");
 });
 
-for (const mode of ["output closure", "output unlock timeout"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
+for (const mode of ["output closure", "output unlock timeout", "output stall", "brief output suspension"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
   const built = readFileSync(new URL("../dist/app.js", import.meta.url), "utf8");
   const dispatcher = built.slice(built.indexOf("const stopBrowserPlayback"), built.indexOf("const voiceCommandScheduler"));
   await page.route("**/local-playback-fixture", route => route.fulfill({
     contentType: "text/html",
-    body: '<button>Speak</button><button>Close output</button><output></output><script type="module" src="/local-playback-fixture.js"></script>',
+    body: '<button>Speak</button><button>Change output</button><button>Resume output</button><output></output><script type="module" src="/local-playback-fixture.js"></script>',
   }));
   await page.route("**/local-playback-fixture.js", route => route.fulfill({
     contentType: "text/javascript",
@@ -349,7 +349,7 @@ for (const mode of ["output closure", "output unlock timeout"] as const) test(`$
       const voiceCommandScheduler = new PlaybackAwareCommandScheduler(dispatchBrowserAudio);
       document.querySelector("button").onclick = () => {
         const ordinal = ++count;
-        void voiceCommandScheduler.dispatch({ channels: 1, sample_rate_hz: 8000, pcm: Array(ordinal === 1 ? 80000 : 1600).fill(0),
+        void voiceCommandScheduler.dispatch({ channels: 1, sample_rate_hz: 8000, pcm: Array(ordinal === 1 ? (${JSON.stringify(mode)} === "brief output suspension" ? 16000 : 80000) : 1600).fill(0),
           expected_session_sequence: 1, evidence_turn_sequence: ordinal, evidence_output_sequence: ordinal }).catch(async error => {
             await interruptAvatar(false);
             setStatus(error.message);
@@ -357,21 +357,30 @@ for (const mode of ["output closure", "output unlock timeout"] as const) test(`$
       };
       document.querySelectorAll("button")[1].onclick = () => {
         if (${JSON.stringify(mode)} === "output unlock timeout") releaseFirstUnlock?.();
-        else void browserPlaybackContext.close();
+        else if (${JSON.stringify(mode)} === "output closure") void browserPlaybackContext.close();
+        else void browserPlaybackContext.suspend();
       };
+      document.querySelectorAll("button")[2].onclick = () => { void browserPlaybackContext.resume(); };
     `,
   }));
   await page.goto("/local-playback-fixture");
   const output = page.locator("output");
   await page.getByRole("button", { name: "Speak" }).click();
-  const control = page.getByRole("button", { name: "Close output" });
-  if (mode === "output closure") {
+  const control = page.getByRole("button", { name: "Change output" });
+  if (mode !== "output unlock timeout") {
     await expect(output).toHaveText("client-delivery-sent:1");
     await control.click();
   }
+  if (mode === "brief output suspension") {
+    await page.getByRole("button", { name: "Resume output" }).click();
+    await expect(output).toHaveText("client-delivery-sent:1 browser-playback-ended:1");
+    return;
+  }
   const interrupted = mode === "output closure"
     ? "client-delivery-sent:1 interrupted BROWSER_AUDIO_OUTPUT_CLOSED"
-    : "interrupted BROWSER_AUDIO_OUTPUT_RESUME_TIMEOUT";
+    : mode === "output stall"
+      ? "client-delivery-sent:1 interrupted BROWSER_AUDIO_OUTPUT_STALLED"
+      : "interrupted BROWSER_AUDIO_OUTPUT_RESUME_TIMEOUT";
   await expect(output).toHaveText(interrupted, { timeout: 6000 });
   await page.getByRole("button", { name: "Speak" }).click();
   if (mode === "output unlock timeout") await control.click(); // old unlock resolves after interruption
