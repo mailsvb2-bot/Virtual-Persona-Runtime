@@ -227,3 +227,25 @@ test("late send rejection after playback completion does not consume the next ph
   scheduler.playbackDone();
   expect(scheduler.hasPendingPlayback).toBe(false);
 });
+
+test("late rejection from a stopped voice is a cancellation, not a new voice failure", async () => {
+  let rejectOld!: (reason: Error) => void;
+  const oldTransport = new Promise<void>((_, reject) => { rejectOld = reject; });
+  const sent: string[] = [];
+  const scheduler = new PlaybackAwareCommandScheduler<string>(async command => {
+    sent.push(command);
+    if (command === "old") await oldTransport;
+  });
+  const old = scheduler.dispatch("old");
+  const oldCancelled = expect(old).resolves.toBe(false);
+  await expect.poll(() => sent).toEqual(["old"]);
+  scheduler.interrupt();
+  const next = scheduler.dispatch("new");
+  rejectOld(new Error("late old transport error"));
+  await oldCancelled;
+  await expect(next).resolves.toBe(true);
+  expect(sent).toEqual(["old", "new"]);
+  expect(scheduler.hasPendingPlayback).toBe(true);
+  scheduler.playbackDone();
+  expect(scheduler.hasPendingPlayback).toBe(false);
+});

@@ -49,10 +49,14 @@ export class PlaybackAwareCommandScheduler {
                 await barrier.promise;
             }
             catch (error) {
+                if (generation !== this.generation) {
+                    resolveResult(false);
+                    return;
+                }
                 if (this.currentPlayback === barrier) {
                     this.currentPlayback = null;
                     barrier.resolve();
-                    if (generation === this.generation && this.pendingCommands > 0) {
+                    if (this.pendingCommands > 0) {
                         this.pendingCommands -= 1;
                     }
                 }

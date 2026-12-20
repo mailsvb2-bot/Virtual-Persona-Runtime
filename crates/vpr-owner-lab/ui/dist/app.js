@@ -2332,6 +2332,8 @@ const finishMicrophoneTurn = async () => {
                     evidence_turn_sequence: segment.evidence_turn_sequence,
                     evidence_output_sequence: segment.evidence_output_sequence,
                 }).then(() => undefined).catch(async (error) => {
+                    if (deliveryGeneration !== voiceDeliveryGeneration)
+                        return;
                     await interruptAvatar(false);
                     throw error;
                 });
@@ -2373,6 +2375,8 @@ const finishMicrophoneTurn = async () => {
                 : voiceCommandScheduler.dispatch(command);
             const task = (async () => {
                 const sent = await dispatch;
+                if (deliveryGeneration !== voiceDeliveryGeneration)
+                    return;
                 if (!sent) {
                     syncRt0PlaybackPending(activeVoiceEvidence);
                     updateControls();
@@ -2391,6 +2395,8 @@ const finishMicrophoneTurn = async () => {
                     evidence_turn_sequence: segment.evidence_turn_sequence,
                     evidence_output_sequence: segment.evidence_output_sequence,
                 });
+                if (deliveryGeneration !== voiceDeliveryGeneration)
+                    return;
                 if (nativeLiveKitQueue && resumeSourceRequest === requestSequence
                     && authorizedDeliveredParts.size < 32) {
                     const part = authorizedSpeakText(command);
@@ -2405,6 +2411,8 @@ const finishMicrophoneTurn = async () => {
                         void evidence.catch(() => undefined);
                 }
             })().catch(async (error) => {
+                if (deliveryGeneration !== voiceDeliveryGeneration)
+                    return;
                 deliveryFailure = error instanceof Error ? error : new Error("CLIENT_TRANSPORT_UNAVAILABLE");
                 if (commandSent) {
                     const providerInterrupted = await interruptAvatar(false);
