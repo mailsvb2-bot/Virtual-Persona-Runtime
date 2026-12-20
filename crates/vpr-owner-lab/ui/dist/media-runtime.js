@@ -5,6 +5,7 @@ export const createRuntimeAudioContext = (options) => {
     const Constructor = (mediaRuntime()?.AudioContext ?? window.AudioContext);
     return new Constructor(options);
 };
+export const ensureRuntimeAudioContext = (context) => context && context.state !== "closed" ? context : createRuntimeAudioContext();
 export const createRuntimeAudioWorkletNode = (context, name) => {
     const Constructor = (mediaRuntime()?.AudioWorkletNode ?? window.AudioWorkletNode);
     return new Constructor(context, name);

@@ -4,7 +4,7 @@ import { authorizedSpeakText, replayTextFrom, resumeSentences, resumeWordOffset,
 import { mountOwnerCapture } from "./owner-capture.js";
 import { providerEventStillCurrent } from "./provider-event-fence.js";
 import { PlaybackAwareCommandScheduler, resumeBrowserVoice } from "./voice-command-scheduler.js";
-import { createRuntimeAudioContext, createRuntimeAudioWorkletNode, createRuntimeMediaStream, createRuntimePeerConnection, mediaRuntime, requestVideoFrame, runtimeFetch, runtimeMediaDevices, setMediaSrcObject, } from "./media-runtime.js";
+import { createRuntimeAudioContext, ensureRuntimeAudioContext, createRuntimeAudioWorkletNode, createRuntimeMediaStream, createRuntimePeerConnection, mediaRuntime, requestVideoFrame, runtimeFetch, runtimeMediaDevices, setMediaSrcObject, } from "./media-runtime.js";
 import { SessionRuntimeState, } from "./session-runtime-state.js";
 const LIVEKIT_CLIENT_URL = "/vendor/livekit-client.umd.js";
 let liveKitLoader = null;
@@ -1356,7 +1356,7 @@ const dispatchBrowserAudio = async (audio, signal) => {
         || audio.pcm.length === 0 || audio.pcm.length > 960000
         || audio.pcm.length % (2 * audio.channels) !== 0)
         throw new Error("INVALID_BROWSER_AUDIO");
-    const context = browserPlaybackContext ??= createRuntimeAudioContext();
+    const context = browserPlaybackContext = ensureRuntimeAudioContext(browserPlaybackContext);
     if (!await resumeBrowserVoice(() => context.resume(), signal)
         || generation !== voiceDeliveryGeneration || !localVoiceSession)
         return;

@@ -277,3 +277,34 @@ test("STOP releases a browser audio unlock that never resolves", async () => {
   scheduler.playbackDone();
   expect(scheduler.hasPendingPlayback).toBe(false);
 });
+
+test("browser retries with a fresh audio context after the output closes", async ({ page }) => {
+  await page.route("**/audio-context-fixture", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<button>Read again</button>" }));
+  await page.goto("/audio-context-fixture");
+  await page.evaluate(async () => {
+    const modulePath = "/media-runtime.js";
+    const { ensureRuntimeAudioContext } = await import(modulePath);
+    const old = ensureRuntimeAudioContext(null);
+    await old.close();
+    document.querySelector("button")!.addEventListener("click", async () => {
+      const current = ensureRuntimeAudioContext(old);
+      try {
+        await current.resume();
+        if (current === old || ensureRuntimeAudioContext(current) !== current) throw new Error("wrong context");
+        const source = current.createBufferSource();
+        source.buffer = current.createBuffer(1, 960, 48_000);
+        source.connect(current.destination);
+        source.onended = () => {
+          document.title = "finished";
+          void current.close();
+        };
+        source.start();
+      } catch {
+        document.title = "failed";
+      }
+    });
+  });
+  await page.getByRole("button", { name: "Read again" }).click();
+  await expect(page).toHaveTitle("finished");
+});

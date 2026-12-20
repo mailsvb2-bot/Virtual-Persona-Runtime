@@ -6,6 +6,7 @@ import { providerEventStillCurrent } from "./provider-event-fence.js";
 import { PlaybackAwareCommandScheduler, resumeBrowserVoice } from "./voice-command-scheduler.js";
 import {
   createRuntimeAudioContext,
+  ensureRuntimeAudioContext,
   createRuntimeAudioWorkletNode,
   createRuntimeMediaStream,
   createRuntimePeerConnection,
@@ -1741,7 +1742,7 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
     || audio.sample_rate_hz < 8000 || audio.sample_rate_hz > 48000
     || audio.pcm.length === 0 || audio.pcm.length > 960000
     || audio.pcm.length % (2 * audio.channels) !== 0) throw new Error("INVALID_BROWSER_AUDIO");
-  const context = browserPlaybackContext ??= createRuntimeAudioContext();
+  const context = browserPlaybackContext = ensureRuntimeAudioContext(browserPlaybackContext);
   if (!await resumeBrowserVoice(() => context.resume(), signal)
       || generation !== voiceDeliveryGeneration || !localVoiceSession) return;
   const bytes = Uint8Array.from(audio.pcm);
