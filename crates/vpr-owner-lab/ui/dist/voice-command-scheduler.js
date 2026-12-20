@@ -52,9 +52,9 @@ export class PlaybackAwareCommandScheduler {
                 if (this.currentPlayback === barrier) {
                     this.currentPlayback = null;
                     barrier.resolve();
-                }
-                if (generation === this.generation && this.pendingCommands > 0) {
-                    this.pendingCommands -= 1;
+                    if (generation === this.generation && this.pendingCommands > 0) {
+                        this.pendingCommands -= 1;
+                    }
                 }
                 rejectResult(error);
             }

@@ -60,9 +60,10 @@ export class PlaybackAwareCommandScheduler<T> {
         if (this.currentPlayback === barrier) {
           this.currentPlayback = null;
           barrier.resolve();
-        }
-        if (generation === this.generation && this.pendingCommands > 0) {
-          this.pendingCommands -= 1;
+          // Playback completion may already have released this command.
+          if (generation === this.generation && this.pendingCommands > 0) {
+            this.pendingCommands -= 1;
+          }
         }
         rejectResult(error);
       }

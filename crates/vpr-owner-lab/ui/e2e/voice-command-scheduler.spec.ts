@@ -203,3 +203,27 @@ test("stress: 40 intermittent transport outages recover without stale commands",
   expect(sent).toEqual(Array.from({ length: 120 }, (_, index) => index)
     .filter((index) => index % 3 !== 1));
 });
+
+test("late send rejection after playback completion does not consume the next phrase", async () => {
+  const started: string[] = [];
+  let rejectOld!: (reason: Error) => void;
+  const oldTransport = new Promise<void>((_, reject) => { rejectOld = reject; });
+  const scheduler = new PlaybackAwareCommandScheduler<string>(async command => {
+    started.push(command);
+    if (command === "old") await oldTransport;
+  });
+
+  const old = scheduler.dispatch("old");
+  const expectedRejection = expect(old).rejects.toThrow("receipt rejected");
+  const next = scheduler.dispatch("next");
+  await expect.poll(() => started).toEqual(["old"]);
+  scheduler.playbackDone();
+  rejectOld(new Error("receipt rejected"));
+  await expectedRejection;
+  await expect(next).resolves.toBe(true);
+  expect(started).toEqual(["old", "next"]);
+  expect(scheduler.hasActivePlayback).toBe(true);
+  expect(scheduler.hasPendingPlayback).toBe(true);
+  scheduler.playbackDone();
+  expect(scheduler.hasPendingPlayback).toBe(false);
+});
