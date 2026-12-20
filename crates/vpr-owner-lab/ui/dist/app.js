@@ -3,7 +3,7 @@ import { downloadSessionEvidence } from "./evidence-export.js";
 import { authorizedSpeakText, replayTextFrom, resumeSentences, resumeWordOffset, suggestedResumeSentence } from "./interrupted-answer.js";
 import { mountOwnerCapture } from "./owner-capture.js";
 import { providerEventStillCurrent } from "./provider-event-fence.js";
-import { PlaybackAwareCommandScheduler, resumeBrowserVoice } from "./voice-command-scheduler.js";
+import { awaitBrowserVoiceReceipt, PlaybackAwareCommandScheduler, resumeBrowserVoice } from "./voice-command-scheduler.js";
 import { createRuntimeAudioContext, ensureRuntimeAudioContext, createRuntimeAudioWorkletNode, createRuntimeMediaStream, createRuntimePeerConnection, mediaRuntime, requestVideoFrame, runtimeFetch, runtimeMediaDevices, setMediaSrcObject, } from "./media-runtime.js";
 import { SessionRuntimeState, } from "./session-runtime-state.js";
 const LIVEKIT_CLIENT_URL = "/vendor/livekit-client.umd.js";
@@ -386,7 +386,7 @@ const showEvidence = (value) => {
     if (isSessionEvidenceSnapshot(value))
         renderTelemetry(value);
 };
-const api = async (path, body) => {
+const api = async (path, body, signal) => {
     const init = body === undefined
         ? { method: "GET", credentials: "same-origin", cache: "no-store" }
         : {
@@ -399,7 +399,7 @@ const api = async (path, body) => {
             credentials: "same-origin",
             cache: "no-store",
         };
-    const response = await runtimeFetch(path, init);
+    const response = await runtimeFetch(path, signal ? { ...init, signal } : init);
     const payload = await response.json();
     if (!response.ok) {
         const code = payload.code ?? `HTTP_${response.status}`;
@@ -1444,10 +1444,10 @@ const dispatchBrowserAudio = async (audio, signal) => {
         stopBrowserPlayback();
         throw error;
     }
-    const sent = api("/api/avatar/client-delivery-sent", {
+    const sent = awaitBrowserVoiceReceipt((receiptSignal) => api("/api/avatar/client-delivery-sent", {
         evidence_turn_sequence: receipt.evidence_turn_sequence,
         evidence_output_sequence: receipt.evidence_output_sequence,
-    });
+    }, receiptSignal), signal);
     source.onended = () => {
         if (!isCurrent())
             return;
@@ -1458,11 +1458,9 @@ const dispatchBrowserAudio = async (audio, signal) => {
         browserPlaybackDetach?.();
         browserPlaybackDetach = null;
         void (async () => {
-            await sent;
-            if (!isCurrent())
+            if (!await sent.catch(() => false) || !isCurrent())
                 return;
-            await api("/api/avatar/browser-playback-ended", receipt);
-            if (!isCurrent())
+            if (!await awaitBrowserVoiceReceipt((receiptSignal) => api("/api/avatar/browser-playback-ended", receipt, receiptSignal), signal) || !isCurrent())
                 return;
             browserPlaybackSource = null;
             source.disconnect();

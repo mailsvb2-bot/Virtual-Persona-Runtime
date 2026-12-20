@@ -22,6 +22,34 @@ export async function resumeBrowserVoice(resume: () => Promise<void>, signal: Ab
   }
 }
 
+// A receipt is evidence, not a provider send. Abandon an unconfirmed local
+// receipt instead of retaining the playback barrier indefinitely.
+export async function awaitBrowserVoiceReceipt(
+  request: (signal: AbortSignal) => Promise<unknown>,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return false;
+  const transport = new AbortController();
+  let cancel!: () => void;
+  const aborted = new Promise<false>((resolve) => {
+    cancel = () => { resolve(false); transport.abort(); };
+  });
+  signal.addEventListener("abort", cancel, { once: true });
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timeout = setTimeout(() => {
+      reject(new Error("BROWSER_AUDIO_RECEIPT_TIMEOUT"));
+      transport.abort();
+    }, 5_000);
+  });
+  try {
+    return await Promise.race([request(transport.signal).then(() => !signal.aborted), aborted, expired]);
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 export class PlaybackAwareCommandScheduler<T> {
   private currentPlayback: PlaybackBarrier | null = null;
   private generation = 0;

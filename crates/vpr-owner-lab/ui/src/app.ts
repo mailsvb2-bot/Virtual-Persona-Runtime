@@ -3,7 +3,7 @@ import { downloadSessionEvidence } from "./evidence-export.js";
 import { authorizedSpeakText, replayTextFrom, resumeSentences, resumeWordOffset, suggestedResumeSentence } from "./interrupted-answer.js";
 import { mountOwnerCapture } from "./owner-capture.js";
 import { providerEventStillCurrent } from "./provider-event-fence.js";
-import { PlaybackAwareCommandScheduler, resumeBrowserVoice } from "./voice-command-scheduler.js";
+import { awaitBrowserVoiceReceipt, PlaybackAwareCommandScheduler, resumeBrowserVoice } from "./voice-command-scheduler.js";
 import {
   createRuntimeAudioContext,
   ensureRuntimeAudioContext,
@@ -632,7 +632,7 @@ const showEvidence = (value: unknown): void => {
   if (isSessionEvidenceSnapshot(value)) renderTelemetry(value);
 };
 
-const api = async <T>(path: string, body?: unknown): Promise<T> => {
+const api = async <T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> => {
   const init: RequestInit = body === undefined
     ? { method: "GET", credentials: "same-origin", cache: "no-store" }
     : {
@@ -645,7 +645,7 @@ const api = async <T>(path: string, body?: unknown): Promise<T> => {
         credentials: "same-origin",
         cache: "no-store",
       };
-  const response = await runtimeFetch(path, init);
+  const response = await runtimeFetch(path, signal ? { ...init, signal } : init);
   const payload = await response.json() as T | ErrorPayload;
   if (!response.ok) {
     const code = (payload as ErrorPayload).code ?? `HTTP_${response.status}`;
@@ -1814,20 +1814,21 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
     stopBrowserPlayback();
     throw error;
   }
-  const sent = api<{ ok: true }>("/api/avatar/client-delivery-sent", {
+  const sent = awaitBrowserVoiceReceipt((receiptSignal) => api<{ ok: true }>("/api/avatar/client-delivery-sent", {
     evidence_turn_sequence: receipt.evidence_turn_sequence,
     evidence_output_sequence: receipt.evidence_output_sequence,
-  });
+  }, receiptSignal), signal);
   source.onended = () => {
     if (!isCurrent()) return;
     if (context.state === "closed") { onOutputState(); return; }
     browserPlaybackDetach?.();
     browserPlaybackDetach = null;
     void (async () => {
-      await sent;
-      if (!isCurrent()) return;
-      await api<{ ok: true }>("/api/avatar/browser-playback-ended", receipt);
-      if (!isCurrent()) return;
+      // A failure of the send receipt is handled once by the dispatch owner.
+      if (!await sent.catch(() => false) || !isCurrent()) return;
+      if (!await awaitBrowserVoiceReceipt(
+        (receiptSignal) => api<{ ok: true }>("/api/avatar/browser-playback-ended", receipt, receiptSignal), signal,
+      ) || !isCurrent()) return;
       browserPlaybackSource = null;
       source.disconnect();
       voiceCommandScheduler.playbackDone();

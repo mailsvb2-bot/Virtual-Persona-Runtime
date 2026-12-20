@@ -310,7 +310,7 @@ test("browser retries with a fresh audio context after the output closes", async
   await expect(page).toHaveTitle("finished");
 });
 
-for (const mode of ["output closure", "output unlock timeout", "output stall", "brief output suspension"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
+for (const mode of ["output closure", "output unlock timeout", "output stall", "brief output suspension", "delivery receipt stall", "finished receipt stall"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
   const built = readFileSync(new URL("../dist/app.js", import.meta.url), "utf8");
   const dispatcher = built.slice(built.indexOf("const stopBrowserPlayback"), built.indexOf("const voiceCommandScheduler"));
   await page.route("**/local-playback-fixture", route => route.fulfill({
@@ -321,7 +321,7 @@ for (const mode of ["output closure", "output unlock timeout", "output stall", "
     contentType: "text/javascript",
     body: `
       import { ensureRuntimeAudioContext } from "/media-runtime.js";
-      import { resumeBrowserVoice, PlaybackAwareCommandScheduler } from "/voice-command-scheduler.js";
+      import { awaitBrowserVoiceReceipt, resumeBrowserVoice, PlaybackAwareCommandScheduler } from "/voice-command-scheduler.js";
       let browserPlaybackSource = null, browserPlaybackContext = null, browserPlaybackDetach = null;
       let voiceDeliveryGeneration = 0, localVoiceSession = true, activeVoiceEvidence = null, count = 0;
       let releaseFirstUnlock;
@@ -335,7 +335,19 @@ for (const mode of ["output closure", "output unlock timeout", "output stall", "
       }
       const events = [], out = document.querySelector("output");
       const record = (value) => { events.push(value); out.textContent = events.join(" "); };
-      const api = async (path, receipt) => { record(path.split("/").at(-1) + ":" + receipt.evidence_output_sequence); };
+      const api = async (path, receipt, signal) => {
+        const name = path.split("/").at(-1);
+        const first = receipt.evidence_output_sequence === 1;
+        if (first && (name === "client-delivery-sent" && ${JSON.stringify(mode)} === "delivery receipt stall"
+          || name === "browser-playback-ended" && ${JSON.stringify(mode)} === "finished receipt stall")) {
+          record(name + "-pending:1");
+          return new Promise((resolve, reject) => {
+            signal?.addEventListener("abort", () => { record(name + "-cancelled:1"); reject(signal.reason); }, {once: true});
+            window.releaseStaleReceipt = resolve;
+          });
+        }
+        record(name + ":" + receipt.evidence_output_sequence);
+      };
       const setStatus = (value) => record(value);
       const updateControls = () => {};
       const interruptAvatar = async () => {
@@ -349,7 +361,7 @@ for (const mode of ["output closure", "output unlock timeout", "output stall", "
       const voiceCommandScheduler = new PlaybackAwareCommandScheduler(dispatchBrowserAudio);
       document.querySelector("button").onclick = () => {
         const ordinal = ++count;
-        void voiceCommandScheduler.dispatch({ channels: 1, sample_rate_hz: 8000, pcm: Array(ordinal === 1 ? (${JSON.stringify(mode)} === "brief output suspension" ? 16000 : 80000) : 1600).fill(0),
+        void voiceCommandScheduler.dispatch({ channels: 1, sample_rate_hz: 8000, pcm: Array(ordinal === 1 ? (${JSON.stringify(mode)}.includes("receipt") ? 1600 : ${JSON.stringify(mode)} === "brief output suspension" ? 16000 : 80000) : 1600).fill(0),
           expected_session_sequence: 1, evidence_turn_sequence: ordinal, evidence_output_sequence: ordinal }).catch(async error => {
             await interruptAvatar(false);
             setStatus(error.message);
@@ -367,6 +379,16 @@ for (const mode of ["output closure", "output unlock timeout", "output stall", "
   const output = page.locator("output");
   await page.getByRole("button", { name: "Speak" }).click();
   const control = page.getByRole("button", { name: "Change output" });
+  if (mode.includes("receipt")) {
+    const prefix = mode === "delivery receipt stall" ? "client-delivery-sent" : "browser-playback-ended";
+    await expect(output).toContainText(prefix + "-pending:1");
+    await expect(output).toContainText(prefix + "-cancelled:1 interrupted BROWSER_AUDIO_RECEIPT_TIMEOUT", { timeout: 8000 });
+    await page.getByRole("button", { name: "Speak" }).click();
+    await page.evaluate(() => (window as unknown as {releaseStaleReceipt():void}).releaseStaleReceipt());
+    await expect(output).toContainText("client-delivery-sent:2 browser-playback-ended:2");
+    await expect(output).not.toContainText("browser-playback-ended:1");
+    return;
+  }
   if (mode !== "output unlock timeout") {
     await expect(output).toHaveText("client-delivery-sent:1");
     await control.click();

@@ -16,6 +16,30 @@ export async function resumeBrowserVoice(resume, signal) {
         signal.removeEventListener("abort", cancel);
     }
 }
+export async function awaitBrowserVoiceReceipt(request, signal) {
+    if (signal.aborted)
+        return false;
+    const transport = new AbortController();
+    let cancel;
+    const aborted = new Promise((resolve) => {
+        cancel = () => { resolve(false); transport.abort(); };
+    });
+    signal.addEventListener("abort", cancel, { once: true });
+    let timeout;
+    const expired = new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+            reject(new Error("BROWSER_AUDIO_RECEIPT_TIMEOUT"));
+            transport.abort();
+        }, 5_000);
+    });
+    try {
+        return await Promise.race([request(transport.signal).then(() => !signal.aborted), aborted, expired]);
+    }
+    finally {
+        clearTimeout(timeout);
+        signal.removeEventListener("abort", cancel);
+    }
+}
 export class PlaybackAwareCommandScheduler {
     send;
     currentPlayback = null;
