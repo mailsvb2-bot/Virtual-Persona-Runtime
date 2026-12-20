@@ -405,6 +405,8 @@ fn supported_dated_speech_models_keep_intonation_but_legacy_models_do_not() {
     for (model, expected) in [
         ("gpt-4o-mini-tts-2025-03-20", true),
         ("gpt-4o-mini-tts-2025-12-15", true),
+        ("gpt-4o-mini-tts-2026-09-30", true),
+        ("gpt-4o-mini-tts-preview", false),
         ("tts-1", false),
         ("tts-1-hd", false),
     ] {
@@ -541,5 +543,73 @@ fn rejects_wav_with_an_inconsistent_playback_clock_or_frame_size() {
             adapter(endpoint).synthesize(&request(), &Probe(AtomicBool::new(false)), &mut audio);
         assert!(matches!(result, Err(error) if error.kind == ProviderErrorKind::InvalidResponse));
         assert!(audio.pcm().is_empty());
+    }
+}
+
+#[test]
+fn wav_sample_rate_must_be_a_plausible_playback_clock() {
+    let pcm = [0_u8; 480];
+    // A bogus header clock would rescale the duration recorded as billing
+    // evidence (1 Hz inflates it, a multi-GHz value collapses it to zero).
+    for rate in [0_u32, 1, 7_999, 48_001, 2_000_000_000] {
+        assert!(
+            decode_pcm_wav(&wav(&pcm, rate, 1)).is_err(),
+            "rate {rate} must be rejected"
+        );
+    }
+    // Real provider clocks: telephony, Piper, OpenAI Speech, 44.1/48 kHz.
+    for rate in [8_000_u32, 16_000, 22_050, 24_000, 44_100, 48_000] {
+        let audio = decode_pcm_wav(&wav(&pcm, rate, 1)).unwrap();
+        assert_eq!(audio.sample_rate_hz, rate);
+    }
+}
+
+#[test]
+fn wav_and_pcm_paths_share_one_clock_range() {
+    assert_eq!(SPEECH_SAMPLE_RATE_RANGE_HZ, 8_000..=48_000);
+}
+
+#[test]
+fn official_wav_must_carry_the_official_24khz_mono_clock() {
+    let pcm = [0_u8; 480];
+    // Official endpoint: only the known clock is accepted, whatever the header says.
+    assert!(decode_provider_wav(&wav(&pcm, 24_000, 1), true).is_ok());
+    for (rate, channels) in [(16_000, 1), (44_100, 1), (48_000, 1), (24_000, 2)] {
+        assert!(
+            decode_provider_wav(&wav(&pcm, rate, channels), true).is_err(),
+            "official WAV {rate} Hz x{channels} must be rejected"
+        );
+    }
+    // Compatible/local bridges keep their own (bounded) clock.
+    assert!(decode_provider_wav(&wav(&pcm, 22_050, 1), false).is_ok());
+    assert!(decode_provider_wav(&wav(&pcm, 22_050, 2), false).is_ok());
+    assert!(decode_provider_wav(&wav(&pcm, 1, 1), false).is_err());
+}
+
+#[test]
+fn delivery_instructions_follow_the_model_family_not_a_snapshot_list() {
+    for model in [
+        "gpt-4o-mini-tts",
+        "gpt-4o-mini-tts-2025-03-20",
+        "gpt-4o-mini-tts-2025-12-15",
+        // A snapshot released after this code was written must keep working.
+        "gpt-4o-mini-tts-2026-09-30",
+    ] {
+        assert!(supports_delivery_instructions(model), "{model}");
+    }
+    for model in [
+        "tts-1",
+        "tts-1-hd",
+        "gpt-4o-mini-transcribe",
+        "gpt-4o-mini-tts-preview",
+        "gpt-4o-mini-tts-2025-3-20",
+        "gpt-4o-mini-tts-2025-03-20-x",
+        "gpt-4o-mini-tts-20250320",
+        "gpt-4o-mini-tts2",
+        "gpt-4o-mini-tts-",
+        "GPT-4O-MINI-TTS",
+        "",
+    ] {
+        assert!(!supports_delivery_instructions(model), "{model:?}");
     }
 }

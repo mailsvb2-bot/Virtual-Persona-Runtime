@@ -1,5 +1,18 @@
-use super::invalid_response;
+use super::{OFFICIAL_SPEECH_SAMPLE_RATE_HZ, SPEECH_SAMPLE_RATE_RANGE_HZ, invalid_response};
 use vpr_integration::{AudioInput, PcmSampleFormat, ProviderError};
+
+// The official path expects the same clock as its raw PCM contract. Do not
+// impose this on compatible bridges with their own bounded audio clock.
+pub(super) fn decode_provider_wav(
+    bytes: &[u8],
+    official: bool,
+) -> Result<AudioInput, ProviderError> {
+    let audio = decode_pcm_wav(bytes)?;
+    if official && (audio.sample_rate_hz != OFFICIAL_SPEECH_SAMPLE_RATE_HZ || audio.channels != 1) {
+        return Err(invalid_response());
+    }
+    Ok(audio)
+}
 
 pub(super) fn decode_pcm_wav(bytes: &[u8]) -> Result<AudioInput, ProviderError> {
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
@@ -65,7 +78,7 @@ pub(super) fn decode_pcm_wav(bytes: &[u8]) -> Result<AudioInput, ProviderError> 
             // S16 PCM frames and the byte clock must describe the same audio.
             if audio_format != 1
                 || channels == 0
-                || sample_rate == 0
+                || !SPEECH_SAMPLE_RATE_RANGE_HZ.contains(&sample_rate)
                 || bits_per_sample != 16
                 || channels.checked_mul(2) != Some(block_align)
                 || sample_rate.checked_mul(u32::from(block_align)) != Some(byte_rate)

@@ -10,9 +10,16 @@ use vpr_integration::{
 };
 
 mod wav;
+#[cfg(test)]
 use wav::decode_pcm_wav;
+use wav::decode_provider_wav;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Playback clock accepted from any speech provider, for WAV and raw PCM alike.
+/// An unbounded header value would silently scale the audio duration that is
+/// recorded as billing evidence and used as the playback clock.
+const SPEECH_SAMPLE_RATE_RANGE_HZ: std::ops::RangeInclusive<u32> = 8_000..=48_000;
+const OFFICIAL_SPEECH_SAMPLE_RATE_HZ: u32 = 24_000;
 
 pub struct OpenAiSpeechConfig {
     endpoint: String,
@@ -268,10 +275,8 @@ impl OpenAiSpeechTts {
                 None
             },
             instructions: if self.official_speech
-                && matches!(
-                    self.config.model.as_str(),
-                    "gpt-4o-mini-tts" | "gpt-4o-mini-tts-2025-03-20" | "gpt-4o-mini-tts-2025-12-15"
-                ) {
+                && supports_delivery_instructions(&self.config.model)
+            {
                 if performance.expression.is_some() || intent.is_some() {
                     let mut instructions = String::new();
                     if let Some(expression) = performance.expression {
@@ -349,7 +354,7 @@ impl OpenAiSpeechTts {
             return Ok(usage);
         }
         let wav = read_body(&self.client, response, cancellation)?;
-        let audio = decode_pcm_wav(&wav)?;
+        let audio = decode_provider_wav(&wav, self.official_speech)?;
         if cancellation.is_cancelled() {
             return Err(cancelled());
         }
@@ -419,14 +424,14 @@ fn stream_pcm_body(
         "Piper"
     };
     let sample_rate_hz = if official_speech {
-        24_000
+        OFFICIAL_SPEECH_SAMPLE_RATE_HZ
     } else {
         response
             .headers()
             .get("x-vpr-sample-rate")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<u32>().ok())
-            .filter(|rate| (8_000..=48_000).contains(rate))
+            .filter(|rate| SPEECH_SAMPLE_RATE_RANGE_HZ.contains(rate))
             .ok_or_else(|| {
                 eprintln!("VPR {provider} stage=pcm_headers failed reason=sample_rate");
                 invalid_response()
@@ -491,6 +496,22 @@ fn stream_pcm_body(
         output_unit: Some(UsageUnit::AudioMillisecond),
         ..UsageEvidence::default()
     })
+}
+
+/// Legacy Speech models and unknown suffixes must not receive instructions.
+fn supports_delivery_instructions(model: &str) -> bool {
+    const FAMILY: &str = "gpt-4o-mini-tts";
+    match model.strip_prefix(FAMILY) {
+        Some("") => true,
+        Some(rest) => rest.strip_prefix('-').is_some_and(|date| {
+            date.len() == 10
+                && date.bytes().enumerate().all(|(index, byte)| match index {
+                    4 | 7 => byte == b'-',
+                    _ => byte.is_ascii_digit(),
+                })
+        }),
+        None => false,
+    }
 }
 
 fn is_loopback_endpoint(endpoint: &str) -> bool {
