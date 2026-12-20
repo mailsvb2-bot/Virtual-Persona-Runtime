@@ -310,7 +310,7 @@ test("browser retries with a fresh audio context after the output closes", async
   await expect(page).toHaveTitle("finished");
 });
 
-for (const mode of ["output closure", "output unlock timeout", "output stall", "brief output suspension", "delivery receipt stall", "finished receipt stall"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
+for (const mode of ["output closure", "output unlock timeout", "output stall", "brief output suspension", "delivery receipt stall", "finished receipt stall", "delivery receipt declined", "finished receipt declined"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
   const built = readFileSync(new URL("../dist/app.js", import.meta.url), "utf8");
   const dispatcher = built.slice(built.indexOf("const stopBrowserPlayback"), built.indexOf("const voiceCommandScheduler"));
   await page.route("**/local-playback-fixture", route => route.fulfill({
@@ -346,7 +346,13 @@ for (const mode of ["output closure", "output unlock timeout", "output stall", "
             window.releaseStaleReceipt = resolve;
           });
         }
+        if (first && (name === "client-delivery-sent" && ${JSON.stringify(mode)} === "delivery receipt declined"
+          || name === "browser-playback-ended" && ${JSON.stringify(mode)} === "finished receipt declined")) {
+          record(name + "-declined:1");
+          return {ok:false};
+        }
         record(name + ":" + receipt.evidence_output_sequence);
+        return {ok:true};
       };
       const setStatus = (value) => record(value);
       const updateControls = () => {};
@@ -379,6 +385,14 @@ for (const mode of ["output closure", "output unlock timeout", "output stall", "
   const output = page.locator("output");
   await page.getByRole("button", { name: "Speak" }).click();
   const control = page.getByRole("button", { name: "Change output" });
+  if (mode.endsWith("receipt declined")) {
+    const prefix = mode.startsWith("delivery") ? "client-delivery-sent" : "browser-playback-ended";
+    await expect(output).toContainText(`${prefix}-declined:1 interrupted BROWSER_AUDIO_RECEIPT_UNCONFIRMED`);
+    await page.getByRole("button", { name: "Speak" }).click();
+    await expect(output).toContainText("client-delivery-sent:2 browser-playback-ended:2");
+    await expect(output).not.toContainText("browser-playback-ended:1");
+    return;
+  }
   if (mode.includes("receipt")) {
     const prefix = mode === "delivery receipt stall" ? "client-delivery-sent" : "browser-playback-ended";
     await expect(output).toContainText(prefix + "-pending:1");

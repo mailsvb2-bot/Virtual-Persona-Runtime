@@ -43,7 +43,14 @@ export async function awaitBrowserVoiceReceipt(
     }, 5_000);
   });
   try {
-    return await Promise.race([request(transport.signal).then(() => !signal.aborted), aborted, expired]);
+    const received = request(transport.signal).then((receipt) => {
+      if (signal.aborted) return false;
+      if (!receipt || typeof receipt !== "object" || !("ok" in receipt) || receipt.ok !== true) {
+        throw new Error("BROWSER_AUDIO_RECEIPT_UNCONFIRMED");
+      }
+      return true;
+    });
+    return await Promise.race([received, aborted, expired]);
   } finally {
     clearTimeout(timeout);
     signal.removeEventListener("abort", cancel);
