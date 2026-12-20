@@ -1805,15 +1805,30 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
       if (context.state !== "running") failOutput("BROWSER_AUDIO_OUTPUT_STALLED");
     }, 3_000);
   };
+  let lastClock = context.currentTime, lastPoll = performance.now(), clockIdle = 0;
+  let clockPoll: ReturnType<typeof setInterval> | null = null;
   context.onstatechange = onOutputState;
   browserPlaybackDetach = () => {
     cancelStall();
+    if (clockPoll !== null) clearInterval(clockPoll);
+    clockPoll = null;
     if (context.onstatechange === onOutputState) context.onstatechange = null;
   };
   try { source.start(); } catch (error) {
     stopBrowserPlayback();
     throw error;
   }
+  // An output device can stop advancing the clock without a statechange.
+  // Count continuous foreground observations, not time the page was frozen.
+  clockPoll = setInterval(() => {
+    if (!isCurrent()) return;
+    const now = performance.now(), media = context.currentTime, elapsed = now - lastPoll;
+    clockIdle = context.state !== "running" || document.hidden || elapsed > 1_000 || media > lastClock
+      ? 0 : clockIdle + elapsed;
+    lastClock = media;
+    lastPoll = now;
+    if (clockIdle >= 3_000) failOutput("BROWSER_AUDIO_OUTPUT_STALLED");
+  }, 250);
   const sent = awaitBrowserVoiceReceipt((receiptSignal) => api<{ ok: true }>("/api/avatar/client-delivery-sent", {
     evidence_turn_sequence: receipt.evidence_turn_sequence,
     evidence_output_sequence: receipt.evidence_output_sequence,
