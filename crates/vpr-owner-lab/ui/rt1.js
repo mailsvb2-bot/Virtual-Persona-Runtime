@@ -1084,19 +1084,26 @@
     el("audio").srcObject = null;
   }
 
+  // A requested close is terminal for local media and new turns, even
+  // when the remote receipt is still missing. Keep only the retry identity.
+  function fenceVisitorTurnsForClose() {
+    invalidatePendingText();
+    voiceEnabled = false;
+    textDeliveryUncertain = true;
+    cleanupLocal();
+    el("send-text").disabled = true;
+    el("speak").disabled = true;
+    el("interrupt").disabled = true;
+  }
+
   async function leave() {
     if (!sessionId || stopping) return;
-    invalidatePendingText();
     stopping = true;
-    // A failed remote STOP must remain retryable, but cannot authorize new speech.
-    voiceEnabled = false;
-    el("interrupt").disabled = true;
     const id = sessionId;
-    el("send-text").disabled = true;
-    cleanupLocal();
+    fenceVisitorTurnsForClose();
     try {
       const receipt = await api("/api/rt1/visitor/close", { session_id: id });
-      if (!receipt.remote_stop_confirmed) {
+      if (receipt?.remote_stop_confirmed !== true || receipt.active === true) {
         throw new Error("Удалённый STOP ещё не подтверждён.");
       }
       sessionId = null;
@@ -1389,13 +1396,7 @@
   // authority, but fence microphone, text, and all local media immediately.
   async function privacyStopAction(path, data) {
     const identity = requireMemorySession();
-    invalidatePendingText();
-    voiceEnabled = false;
-    textDeliveryUncertain = true;
-    cleanupLocal();
-    el("send-text").disabled = true;
-    el("speak").disabled = true;
-    el("interrupt").disabled = true;
+    fenceVisitorTurnsForClose();
     const receipt = await api(path, { ...identity, memory_token: memoryToken(), ...data });
     if (receipt.session_stopped !== true) {
       throw new Error("RT1_MEMORY_REMOTE_STOP_UNCONFIRMED");
