@@ -132,9 +132,18 @@ class VisitorVoiceEgressGate(unittest.TestCase):
         end = browser.index('  el("speak").addEventListener', start)
         voice = browser[start:end]
         self.assertIn('await api("/api/rt1/visitor/voice"', voice)
-        self.assertIn('if (sessionId === capture.id && !stopping && voiceEnabled)', voice)
-        self.assertIn('if (sessionId !== capture.id || stopping) return;', voice)
-        self.assertIn('if (epoch !== voiceRequestEpoch) return;', voice)
+        self.assertIn("}, controller.signal);", voice)
+        self.assertRegex(
+            voice,
+            r"const currentTurn = \(\) => voiceController === controller && sessionId === capture.id &&"
+            r"\s*!stopping && !pageHidden && voiceEnabled && epoch === voiceRequestEpoch;",
+        )
+        self.assertIn("if (!currentTurn()) return;", voice)
+        self.assertIn("if (currentTurn()) {", voice)
+        self.assertRegex(voice, r"finally \{\s*if \(voiceController === controller\) \{")
+        cleanup = browser.split("  function cleanupLocal() {", 1)[1]
+        cleanup = cleanup.split("  function fenceVisitorTurnsForClose() {", 1)[0]
+        self.assertLess(cleanup.index("voiceController = null;"), cleanup.index("pendingVoice?.abort();"))
 
     def test_interrupt_uses_canonical_stop_without_engine_mutex(self):
         body = method_body(self.source, "interrupt_turn")

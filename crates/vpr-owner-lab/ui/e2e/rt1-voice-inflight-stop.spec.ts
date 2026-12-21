@@ -1,7 +1,7 @@
 // Selected from #324: browser lifecycle regression, not provider STOP proof.
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-test("visitor microphone stays disabled during pending voice and unconfirmed remote STOP", async ({ page }) => {
+async function stubVisitorMicrophone(page: Page) {
   await page.addInitScript(() => {
     const win = window as typeof window & { LivekitClient?: unknown; __fakeProcessor?: { port: { onmessage: ((event: {data: Float32Array}) => void) | null } } };
     class FakeRoom {
@@ -34,6 +34,10 @@ test("visitor microphone stays disabled during pending voice and unconfirmed rem
       disconnect(): void {}
     };
   });
+}
+
+test("visitor microphone stays disabled during pending voice and unconfirmed remote STOP", async ({ page }) => {
+  await stubVisitorMicrophone(page);
   await page.route("**/api/bootstrap", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({csrf_token: "test"}) }));
   await page.route("**/api/rt1/visitor/start", (route) =>
@@ -118,6 +122,87 @@ test("visitor microphone stays disabled during pending voice and unconfirmed rem
   expect(voiceRequests).toBe(2);
 });
 
+
+test("confirmed STOP releases a hung voice request without reopening its old session", async ({ page }) => {
+  await stubVisitorMicrophone(page);
+  await page.route("**/api/bootstrap", route => route.fulfill({ json: { csrf_token: "test" } }));
+  await page.route("**/api/rt1/visitor/status", route => route.fulfill({ json: { active: true } }));
+  let joins = 0;
+  await page.route("**/api/rt1/visitor/start", route => route.fulfill({ json: {
+    session_id: "visitor-" + ++joins, voice_enabled: true,
+    signal: { transport: { kind: "live_kit", server_url: "wss://example.test", token: "scoped" } },
+  } }));
+  const voiceSessions: string[] = [];
+  let releaseOld!: () => void;
+  const oldResponse = new Promise<void>(resolve => { releaseOld = resolve; });
+  await page.route("**/api/rt1/visitor/voice", async route => {
+    const id = route.request().postDataJSON().session_id;
+    voiceSessions.push(id);
+    if (id === "visitor-1") {
+      await oldResponse;
+      await route.fulfill({ status: 504, json: { code: "OLD_VOICE_TIMEOUT" } }).catch(() => {});
+    } else {
+      await route.fulfill({ json: { transcript: "Новый вопрос", reply: "Новый ответ" } });
+    }
+  });
+  const closeSessions: string[] = [];
+  await page.route("**/api/rt1/visitor/close", route => {
+    closeSessions.push(route.request().postDataJSON().session_id);
+    return closeSessions.length === 1
+      ? route.fulfill({ status: 502, json: { code: "RT1_REMOTE_STOP_UNCONFIRMED" } })
+      : route.fulfill({ json: { active: false, remote_stop_confirmed: true } });
+  });
+  await page.route("**/api/rt1/visitor/interrupt", route => route.fulfill({
+    json: { ok: true, remote_video_stop_confirmed: true },
+  }));
+
+  const speak = page.locator("#speak");
+  const join = page.locator("#join");
+  const leave = page.locator("#leave");
+  const status = page.locator("#status");
+  const send = async () => {
+    await speak.click();
+    await expect(speak).toHaveText("Отправить речь");
+    await page.evaluate(() => {
+      const fixture = window as typeof window & {
+        __fakeProcessor?: { port: { onmessage: ((event: { data: Float32Array }) => void) | null } };
+      };
+      fixture.__fakeProcessor?.port.onmessage?.({ data: new Float32Array([0.1, 0.2]) });
+    });
+    await speak.click();
+  };
+  await page.goto("/rt1");
+  await page.locator("#visitor-token").fill("invite");
+  await page.locator("#consent").check();
+  await join.click();
+  await send();
+  await expect.poll(() => voiceSessions.slice()).toEqual(["visitor-1"]);
+  await leave.click();
+  await expect(status).toContainText("RT1_REMOTE_STOP_UNCONFIRMED");
+  await expect(leave).toBeEnabled();
+  await expect(join).toBeDisabled();
+  await expect(speak).toBeDisabled();
+  await expect(page.locator("#send-text")).toBeDisabled();
+
+  await leave.click();
+  await expect(status).toContainText("остановка аудио и видео подтверждена");
+  expect(closeSessions).toEqual(["visitor-1", "visitor-1"]);
+  await join.click();
+  await expect(speak).toBeEnabled();
+  await send();
+  await expect(page.locator("#speech-result")).toContainText("Новый ответ");
+  releaseOld();
+  expect(voiceSessions).toEqual(["visitor-1", "visitor-2"]);
+
+  await page.locator("#interrupt").click();
+  await expect(status).toContainText("Удалённая остановка аудио и видео подтверждена");
+  await expect(speak).toBeDisabled();
+  await expect(page.locator("#send-text")).toBeDisabled();
+  await expect(leave).toBeEnabled();
+  await leave.click();
+  await expect(status).toContainText("Звонок завершён");
+  expect(closeSessions).toEqual(["visitor-1", "visitor-1", "visitor-2"]);
+});
 
 test("late WebRTC offer resolution after pagehide never submits SDP or ICE", async ({ page }) => {
   await page.addInitScript(() => {
