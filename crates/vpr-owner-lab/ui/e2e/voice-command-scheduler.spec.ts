@@ -310,7 +310,7 @@ test("browser retries with a fresh audio context after the output closes", async
   await expect(page).toHaveTitle("finished");
 });
 
-for (const mode of ["output closure", "output unlock timeout", "output unlock false success", "output stall", "running clock stall", "brief output suspension", "delivery receipt stall", "finished receipt stall", "delivery receipt declined", "finished receipt declined"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
+for (const mode of ["output closure", "output unlock timeout", "output unlock false success", "output start failure", "output stall", "running clock stall", "brief output suspension", "delivery receipt stall", "finished receipt stall", "delivery receipt declined", "finished receipt declined"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
   const built = readFileSync(new URL("../dist/app.js", import.meta.url), "utf8");
   const dispatcher = built.slice(built.indexOf("const stopBrowserPlayback"), built.indexOf("const voiceCommandScheduler"));
   await page.route("**/local-playback-fixture", route => route.fulfill({
@@ -325,12 +325,19 @@ for (const mode of ["output closure", "output unlock timeout", "output unlock fa
       let browserPlaybackSource = null, browserPlaybackContext = null, browserPlaybackDetach = null;
       let voiceDeliveryGeneration = 0, localVoiceSession = true, activeVoiceEvidence = null, count = 0;
       let releaseFirstUnlock;
-      if (${JSON.stringify(mode)}.startsWith("output unlock")) {
+      if (${JSON.stringify(mode)}.startsWith("output unlock") || ${JSON.stringify(mode)} === "output start failure") {
         let created = 0;
         window.__vprMediaRuntime = { AudioContext: function () {
           const context = new window.AudioContext();
           if (++created === 1) {
-            if (${JSON.stringify(mode)} === "output unlock timeout") {
+            if (${JSON.stringify(mode)} === "output start failure") {
+              const createSource = context.createBufferSource.bind(context);
+              context.createBufferSource = () => {
+                const source = createSource();
+                source.start = () => { throw new Error("START_DEVICE_LOST"); };
+                return source;
+              };
+            } else if (${JSON.stringify(mode)} === "output unlock timeout") {
               context.resume = () => new Promise(resolve => { releaseFirstUnlock = resolve; });
             } else {
               // No statechange event follows a successful promise if the
@@ -415,7 +422,7 @@ for (const mode of ["output closure", "output unlock timeout", "output unlock fa
     await expect(output).not.toContainText("browser-playback-ended:1");
     return;
   }
-  if (!mode.startsWith("output unlock")) {
+  if (!mode.startsWith("output unlock") && mode !== "output start failure") {
     await expect(output).toHaveText("client-delivery-sent:1");
     await control.click();
   }
@@ -430,7 +437,7 @@ for (const mode of ["output closure", "output unlock timeout", "output unlock fa
       ? "client-delivery-sent:1 interrupted BROWSER_AUDIO_OUTPUT_STALLED"
       : mode === "output unlock false success"
         ? "interrupted BROWSER_AUDIO_OUTPUT_UNAVAILABLE"
-        : "interrupted BROWSER_AUDIO_OUTPUT_RESUME_TIMEOUT";
+        : mode === "output start failure" ? "interrupted START_DEVICE_LOST" : "interrupted BROWSER_AUDIO_OUTPUT_RESUME_TIMEOUT";
   await expect(output).toHaveText(interrupted, { timeout: 6000 });
   await page.getByRole("button", { name: "Speak" }).click();
   if (mode === "output unlock timeout") await control.click(); // old unlock resolves after interruption

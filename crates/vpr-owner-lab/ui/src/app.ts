@@ -1746,6 +1746,11 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
     || audio.pcm.length === 0 || audio.pcm.length > 960000
     || audio.pcm.length % (2 * audio.channels) !== 0) throw new Error("INVALID_BROWSER_AUDIO");
   const context = browserPlaybackContext = ensureRuntimeAudioContext(browserPlaybackContext);
+  const retireOutput = () => {
+    if (browserPlaybackContext !== context) return;
+    browserPlaybackContext = null;
+    if (context.state !== "closed") void context.close().catch(() => undefined);
+  };
   try {
     if (!await resumeBrowserVoice(() => context.resume(), signal)
         || generation !== voiceDeliveryGeneration || !localVoiceSession) return;
@@ -1755,10 +1760,7 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
   } catch (error) {
     // A timed-out output has not started an audible source. Retire only
     // this graph so the next voice request cannot wait on the same device.
-    if (!signal.aborted && generation === voiceDeliveryGeneration && browserPlaybackContext === context) {
-      browserPlaybackContext = null;
-      if (context.state !== "closed") void context.close().catch(() => undefined);
-    }
+    if (!signal.aborted && generation === voiceDeliveryGeneration) retireOutput();
     throw error;
   }
   const bytes = Uint8Array.from(audio.pcm);
@@ -1789,10 +1791,7 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
   const failOutput = (reason: string) => {
     if (!isCurrent()) return;
     const stopped = interruptAvatar(false);
-    if (browserPlaybackContext === context) {
-      browserPlaybackContext = null;
-      if (context.state !== "closed") void context.close().catch(() => undefined);
-    }
+    retireOutput();
     void stopped.then((confirmed) => {
       if (confirmed && voiceDeliveryGeneration === generation + 1) setStatus(reason, "error");
     });
@@ -1819,6 +1818,9 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
   };
   try { source.start(); } catch (error) {
     stopBrowserPlayback();
+    // A running context can still fail to start a source after device loss.
+    // The failed phrase was never sent; the next phrase may use a fresh graph.
+    retireOutput();
     throw error;
   }
   // An output device can stop advancing the clock without a statechange.

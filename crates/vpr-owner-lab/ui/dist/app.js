@@ -1360,6 +1360,13 @@ const dispatchBrowserAudio = async (audio, signal) => {
         || audio.pcm.length % (2 * audio.channels) !== 0)
         throw new Error("INVALID_BROWSER_AUDIO");
     const context = browserPlaybackContext = ensureRuntimeAudioContext(browserPlaybackContext);
+    const retireOutput = () => {
+        if (browserPlaybackContext !== context)
+            return;
+        browserPlaybackContext = null;
+        if (context.state !== "closed")
+            void context.close().catch(() => undefined);
+    };
     try {
         if (!await resumeBrowserVoice(() => context.resume(), signal)
             || generation !== voiceDeliveryGeneration || !localVoiceSession)
@@ -1368,11 +1375,8 @@ const dispatchBrowserAudio = async (audio, signal) => {
             throw new Error("BROWSER_AUDIO_OUTPUT_UNAVAILABLE");
     }
     catch (error) {
-        if (!signal.aborted && generation === voiceDeliveryGeneration && browserPlaybackContext === context) {
-            browserPlaybackContext = null;
-            if (context.state !== "closed")
-                void context.close().catch(() => undefined);
-        }
+        if (!signal.aborted && generation === voiceDeliveryGeneration)
+            retireOutput();
         throw error;
     }
     const bytes = Uint8Array.from(audio.pcm);
@@ -1405,11 +1409,7 @@ const dispatchBrowserAudio = async (audio, signal) => {
         if (!isCurrent())
             return;
         const stopped = interruptAvatar(false);
-        if (browserPlaybackContext === context) {
-            browserPlaybackContext = null;
-            if (context.state !== "closed")
-                void context.close().catch(() => undefined);
-        }
+        retireOutput();
         void stopped.then((confirmed) => {
             if (confirmed && voiceDeliveryGeneration === generation + 1)
                 setStatus(reason, "error");
@@ -1449,6 +1449,7 @@ const dispatchBrowserAudio = async (audio, signal) => {
     }
     catch (error) {
         stopBrowserPlayback();
+        retireOutput();
         throw error;
     }
     clockPoll = setInterval(() => {
