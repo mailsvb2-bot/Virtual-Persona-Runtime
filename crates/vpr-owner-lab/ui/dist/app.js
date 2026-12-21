@@ -1379,18 +1379,25 @@ const dispatchBrowserAudio = async (audio, signal) => {
             retireOutput();
         throw error;
     }
-    const bytes = Uint8Array.from(audio.pcm);
-    const view = new DataView(bytes.buffer);
-    const frames = bytes.length / (2 * audio.channels);
-    const buffer = context.createBuffer(audio.channels, frames, audio.sample_rate_hz);
-    for (let channel = 0; channel < audio.channels; channel++) {
-        const samples = buffer.getChannelData(channel);
-        for (let frame = 0; frame < frames; frame++) {
-            samples[frame] = view.getInt16((frame * audio.channels + channel) * 2, true) / 32768;
+    let source;
+    try {
+        const bytes = Uint8Array.from(audio.pcm);
+        const view = new DataView(bytes.buffer);
+        const frames = bytes.length / (2 * audio.channels);
+        const buffer = context.createBuffer(audio.channels, frames, audio.sample_rate_hz);
+        for (let channel = 0; channel < audio.channels; channel++) {
+            const samples = buffer.getChannelData(channel);
+            for (let frame = 0; frame < frames; frame++) {
+                samples[frame] = view.getInt16((frame * audio.channels + channel) * 2, true) / 32768;
+            }
         }
+        source = context.createBufferSource();
+        source.buffer = buffer;
     }
-    const source = context.createBufferSource();
-    source.buffer = buffer;
+    catch (error) {
+        retireOutput();
+        throw error;
+    }
     browserPlaybackSource = source;
     const receipt = {
         expected_session_sequence: audio.expected_session_sequence,
