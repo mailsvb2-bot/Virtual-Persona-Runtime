@@ -204,6 +204,53 @@ test("confirmed STOP releases a hung voice request without reopening its old ses
   expect(closeSessions).toEqual(["visitor-1", "visitor-1", "visitor-2"]);
 });
 
+test("a hung STOP response restores retry without reopening the old session", async ({ page }) => {
+  await stubVisitorMicrophone(page);
+  await page.clock.install();
+  await page.route("**/api/bootstrap", route => route.fulfill({ json: { csrf_token: "test" } }));
+  let joins = 0;
+  await page.route("**/api/rt1/visitor/start", route => route.fulfill({
+    json: { session_id: "visitor-" + ++joins, voice_enabled: false,
+      signal: { transport: { kind: "live_kit", server_url: "wss://example.test", token: "scoped" } } },
+  }));
+  await page.route("**/api/rt1/visitor/status", route => route.fulfill({ json: { active: true } }));
+  const closeIDs: string[] = [];
+  let releaseOld!: () => void;
+  const oldReceipt = new Promise<void>(resolve => { releaseOld = resolve; });
+  await page.route("**/api/rt1/visitor/close", async route => {
+    closeIDs.push(route.request().postDataJSON().session_id);
+    if (closeIDs.length === 1) {
+      await oldReceipt;
+      await route.fulfill({ status: 504, json: { code: "OLD_STOP_RESPONSE" } }).catch(() => {});
+    } else {
+      await route.fulfill({ json: { active: false, remote_stop_confirmed: true } });
+    }
+  });
+  const status = page.locator("#status"), join = page.locator("#join"), leave = page.locator("#leave");
+  try {
+    await page.goto("/rt1");
+    await page.locator("#visitor-token").fill("invite");
+    await page.locator("#consent").check();
+    await join.click();
+    await expect(leave).toBeEnabled();
+    await leave.click();
+    await expect.poll(() => closeIDs.slice()).toEqual(["visitor-1"]);
+    await expect(leave).toBeDisabled();
+    await page.clock.fastForward(30_001);
+    await expect(status).toContainText("Подтверждение остановки не получено");
+    await expect(leave).toBeEnabled();
+    await expect(join).toBeDisabled();
+    await expect(page.locator("#send-text")).toBeDisabled();
+    await leave.click();
+    await expect(status).toContainText("Звонок завершён");
+    expect(closeIDs).toEqual(["visitor-1", "visitor-1"]);
+    await join.click();
+    await expect(page.locator("#send-text")).toBeEnabled();
+    releaseOld();
+    await expect(status).not.toContainText("OLD_STOP_RESPONSE");
+  } finally { releaseOld(); }
+});
+
 test("late WebRTC offer resolution after pagehide never submits SDP or ICE", async ({ page }) => {
   await page.addInitScript(() => {
     const win = window as typeof window & { __completeRemote?: () => void };

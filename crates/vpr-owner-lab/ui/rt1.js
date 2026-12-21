@@ -1123,8 +1123,12 @@
     stopping = true;
     const id = sessionId;
     fenceVisitorTurnsForClose();
+    const controller = new AbortController();
+    // A lost response is not a remote STOP receipt. Bound the browser's
+    // wait, retain the exact retry identity and never reopen the old session.
+    const timer = setTimeout(() => controller.abort(), 30_000);
     try {
-      const receipt = await api("/api/rt1/visitor/close", { session_id: id });
+      const receipt = await api("/api/rt1/visitor/close", { session_id: id }, controller.signal);
       if (receipt?.remote_stop_confirmed !== true || receipt.active === true) {
         throw new Error("Удалённый STOP ещё не подтверждён.");
       }
@@ -1132,7 +1136,13 @@
       voiceEnabled = false;
       el("speak").disabled = true;
       message("Звонок завершён, остановка аудио и видео подтверждена.");
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error("Подтверждение остановки не получено. Нажмите «Завершить разговор» ещё раз.");
+      }
+      throw error;
     } finally {
+      clearTimeout(timer);
       stopping = false;
       el("join").disabled = Boolean(sessionId);
       el("leave").disabled = !sessionId;
