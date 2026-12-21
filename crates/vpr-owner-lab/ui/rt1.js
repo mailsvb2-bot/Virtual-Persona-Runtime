@@ -74,6 +74,7 @@
   let microphoneRequest = 0;
   let voiceRequestEpoch = 0;
   let pageHidden = false;
+  let audioUnlockRequest = null;
   // A status response is only valid for the exact owner key that requested it.
   // This is a read-only projection of the ONE canonical workspace, not a
   // browser-side authority or a second PersonaVersion.
@@ -1050,7 +1051,13 @@
     }
   });
 
+  function clearAudioUnlock() {
+    audioUnlockRequest = null;
+    el("unlock-audio").disabled = pageHidden;
+  }
+
   function cleanupLocal() {
+    clearAudioUnlock();
     // Invalidate pending browser permission prompts even if STOP is unconfirmed.
     microphoneRequest += 1;
     voiceRequestEpoch += 1;
@@ -1104,13 +1111,25 @@
     }
   }
 
-  el("unlock-audio").addEventListener("click", () => busy(async () => {
-    if (liveKitRoom && typeof liveKitRoom.startAudio === "function") {
-      await liveKitRoom.startAudio();
+  // Browser media permission can remain pending indefinitely. It must not
+  // take the owner/STOP lock or restart playback on a replacement session.
+  el("unlock-audio").addEventListener("click", async () => {
+    if (ownerBusy || audioUnlockRequest || stopping || pageHidden) return;
+    const request = audioUnlockRequest = { session: sessionId, room: liveKitRoom };
+    const current = () => audioUnlockRequest === request && sessionId === request.session &&
+      liveKitRoom === request.room && !stopping && !pageHidden;
+    el("unlock-audio").disabled = true;
+    try {
+      if (typeof request.room?.startAudio === "function") await request.room.startAudio();
+      if (!current()) return;
+      await el("audio").play();
+      if (current()) message("Воспроизведение звука разрешено.");
+    } catch (error) {
+      if (current()) message(String(error.message || error), true);
+    } finally {
+      if (audioUnlockRequest === request) clearAudioUnlock();
     }
-    await el("audio").play();
-    message("Воспроизведение звука разрешено.");
-  }));
+  });
 
   // Browsers may block muted/unmuted video autoplay even after SDP/RTP is
   // connected. The ontrack message already tells the visitor to tap video;
@@ -1172,6 +1191,7 @@
     if (!el("consent").checked) throw new Error("Необходимо согласие на сессию.");
     const visitor_token = el("visitor-token").value.trim();
     if (!visitor_token) throw new Error("Введите код приглашения.");
+    clearAudioUnlock();
     message("Устанавливается защищённое медиасоединение…");
     const start = await api("/api/rt1/visitor/start", { visitor_token, consent: true, memory_token: el("memory-token").value.trim() || undefined });
     const joinedId = start.session_id;
@@ -1313,6 +1333,7 @@
     // Invalidate *pending* START as well: its session ID may arrive only
     // after this callback, when no earlier STOP request could name it.
     pageHidden = true;
+    clearAudioUnlock();
     if (sessionId) {
       voiceEnabled = false;
       stopping = true;

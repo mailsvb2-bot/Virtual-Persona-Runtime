@@ -550,3 +550,64 @@ for (const [actionId, privacyRoute] of [
     await expect(page.locator("#join")).toBeEnabled();
   });
 }
+
+test("visitor can stop while browser audio permission is stalled and use a later session", async ({ page }) => {
+  await page.addInitScript(() => {
+    const win = window as typeof window & {
+      LivekitClient?: unknown; vprUnlockRelease?: () => void; vprPlayCalls?: number; vprUnlockCalls?: number;
+    };
+    class FakeRoom {
+      on(): FakeRoom { return this; }
+      async connect(): Promise<void> {}
+      async disconnect(): Promise<void> {}
+      async startAudio(): Promise<void> {
+        win.vprUnlockCalls = (win.vprUnlockCalls ?? 0) + 1;
+        if (win.vprUnlockCalls === 1) {
+          await new Promise<void>((resolve) => { win.vprUnlockRelease = resolve; });
+        }
+      }
+    }
+    win.LivekitClient = { Room: FakeRoom, RoomEvent: {} };
+    Object.defineProperty(HTMLMediaElement.prototype, "play", { configurable: true, value: async () => {
+      win.vprPlayCalls = (win.vprPlayCalls ?? 0) + 1;
+    } });
+  });
+  await page.route("**/api/bootstrap", route => route.fulfill({ json: { csrf_token: "test" } }));
+  let starts = 0;
+  await page.route("**/api/rt1/visitor/start", route => route.fulfill({ json: {
+    session_id: "visitor-" + ++starts, voice_enabled: true,
+    signal: { transport: { kind: "live_kit", server_url: "wss://example.test", token: "scoped" } },
+  } }));
+  await page.route("**/api/rt1/visitor/status", route => route.fulfill({ json: { active: true } }));
+  const closed: string[] = [];
+  await page.route("**/api/rt1/visitor/close", route => {
+    closed.push(route.request().postDataJSON().session_id);
+    return route.fulfill({ json: { ok: true, remote_stop_confirmed: true } });
+  });
+
+  await page.goto("/rt1");
+  await page.locator("#visitor-token").fill("invite");
+  await page.locator("#consent").check();
+  await page.locator("#join").click();
+  await expect(page.locator("#leave")).toBeEnabled();
+  await page.locator("#unlock-audio").click();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, "vprUnlockRelease"))).toBe("function");
+  await expect(page.locator("#leave")).toBeEnabled({ timeout: 2500 });
+  await page.locator("#leave").click();
+  await expect(page.locator("#status")).toContainText("Звонок завершён");
+  expect(closed).toEqual(["visitor-1"]);
+
+  await page.locator("#join").click();
+  await expect(page.locator("#leave")).toBeEnabled();
+  await page.locator("#unlock-audio").click();
+  await expect(page.locator("#status")).toContainText("Воспроизведение звука разрешено");
+  const playCalls = await page.evaluate(() => Reflect.get(window, "vprPlayCalls") as number);
+  expect(playCalls).toBeGreaterThan(0);
+  await page.evaluate(async () => {
+    Reflect.get(window, "vprUnlockRelease")();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  expect(await page.evaluate(() => Reflect.get(window, "vprPlayCalls"))).toBe(playCalls);
+  await page.locator("#leave").click();
+  expect(closed).toEqual(["visitor-1", "visitor-2"]);
+});
