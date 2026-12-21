@@ -1,6 +1,6 @@
 import { publishBootstrap } from "./bootstrap-context.js";
 import { downloadSessionEvidence } from "./evidence-export.js";
-import { authorizedSpeakText, replayTextFrom, resumeSentences, resumeWordOffset, suggestedResumeSentence } from "./interrupted-answer.js";
+import { authorizedSpeakText, replayTextFrom, resumeSentenceOffset, resumeSentences, resumeWordOffset, suggestedResumeBookmark } from "./interrupted-answer.js";
 import { mountOwnerCapture } from "./owner-capture.js";
 import { providerEventStillCurrent } from "./provider-event-fence.js";
 import { awaitBrowserVoiceReceipt, PlaybackAwareCommandScheduler, resumeBrowserVoice } from "./voice-command-scheduler.js";
@@ -444,9 +444,8 @@ let resumeSourceRequest: number | null = null;
 const authorizedDeliveredParts = new Map<number, string>();
 let completedAuthorizedReply: string | null = null;
 let interruptedAnswerSentences: string[] = [];
-let resumeFromIndex = 0;
 let resumeCursorEdited = false;
-let resumedSpeechStartedAt: number | null = null;
+let resumedSpeechOffset: number | null = null;
 let resumeRequestInFlight = false;
 const RESUME_BUTTON_IDLE_LABEL = "Продолжить ответ";
 let interruptEvidenceWatch: InterruptEvidenceWatch | null = null;
@@ -468,36 +467,27 @@ const clearInterruptedAnswer = (): void => {
   authorizedDeliveredParts.clear();
   completedAuthorizedReply = null;
   interruptedAnswerSentences = [];
-  resumeFromIndex = 0;
   resumeCursorEdited = false;
   resumeAnswerCursor.value = "";
-  resumedSpeechStartedAt = null;
+  resumedSpeechOffset = null;
   resumeAnswerFrom.replaceChildren();
   resumeAnswerRow.hidden = true;
   resumeAnswerButton.disabled = true;
 };
 
-const offerInterruptedAnswer = (sentences: string[], elapsedMillis: number, offset = 0): void => {
-  if (sentences.length === 0 || offset >= sentences.length) return;
+const offerInterruptedAnswer = (sentences: string[], elapsedMillis: number, replayOffset: number | null): void => {
+  if (sentences.length === 0) return;
   interruptedAnswerSentences = sentences;
   resumeAnswerFrom.replaceChildren();
   sentences.forEach((sentence, index) => {
     const preview = sentence.length > 110 ? `${sentence.slice(0, 107)}…` : sentence;
     resumeAnswerFrom.add(new Option(`${index + 1}. ${preview}`, String(index)));
   });
-  resumeFromIndex = Math.min(sentences.length - 1,
-    offset + suggestedResumeSentence(sentences.slice(offset), elapsedMillis));
-  resumeAnswerFrom.value = String(resumeFromIndex);
+  const bookmark = suggestedResumeBookmark(sentences, elapsedMillis, replayOffset);
+  resumeAnswerFrom.value = String(bookmark.sentenceIndex);
   resumeAnswerCursor.value = sentences.join(" ");
-  // Default to a WORD boundary estimated from actual audible speech duration.
-  // Keep a short overlap and allow the user to correct the pointer; the
-  // provider does not supply an exact last-spoken-word timestamp.
-  const guessedPosition = Math.min(Math.max(0, resumeAnswerCursor.value.length - 1),
-    Math.max(0, Math.round(elapsedMillis / 1000 * 11 - 10)));
-  const guessedOffset = resumeWordOffset(resumeAnswerCursor.value, guessedPosition) ?? 0;
-  const utf16Cursor = Array.from(resumeAnswerCursor.value).slice(0, guessedOffset).join("").length;
-  resumeAnswerCursor.setSelectionRange(utf16Cursor, utf16Cursor);
-  resumeCursorEdited = guessedOffset > 0;
+  resumeAnswerCursor.setSelectionRange(bookmark.utf16Cursor, bookmark.utf16Cursor);
+  resumeCursorEdited = bookmark.characterOffset > 0;
   resumeAnswerRow.hidden = false;
   resumeAnswerButton.disabled = false;
 };
@@ -3370,7 +3360,8 @@ const interruptAndOfferResume = async (): Promise<void> => {
   updateControls();
   try {
   const voice = activeVoiceEvidence;
-  const replaying = resumedSpeechStartedAt !== null;
+  const replayOffset = resumedSpeechOffset;
+  const replaying = replayOffset !== null;
   const eligible = sessionState.backend.session_state === "active" && !!liveKitRoom && (
     replaying || (voice?.responseComplete === true && voice.audioStarted
       && resumeSourceRequest === voice.requestSequence && completedAuthorizedReply !== null)
@@ -3378,15 +3369,12 @@ const interruptAndOfferResume = async (): Promise<void> => {
   const sentences = replaying
     ? interruptedAnswerSentences
     : resumeSentences(completedAuthorizedReply ? [completedAuthorizedReply] : []);
-  const elapsed = replaying
-    ? performance.now() - (resumedSpeechStartedAt ?? performance.now())
-    : voice?.audioStartedElapsed === null || voice?.audioStartedElapsed === undefined
-      ? 0
-      : voice.audibleDurationMillis;
-  const offset = replaying ? resumeFromIndex : 0;
+  const elapsed = voice?.audioStartedElapsed === null || voice?.audioStartedElapsed === undefined
+    ? 0
+    : voice.audibleDurationMillis;
   const interrupted = await interruptAvatar();
   if (interrupted) greetingPlaybackPending = false;
-  resumedSpeechStartedAt = null;
+  resumedSpeechOffset = null;
   if (interrupted && eligible && sentences.length > 0 && sessionState.backend.session_state === "active") {
     try {
       if (resumeSourceRequest === null) throw new Error("RESUME_SOURCE_UNAVAILABLE");
@@ -3397,7 +3385,7 @@ const interruptAndOfferResume = async (): Promise<void> => {
         expected_session_sequence: evidenceSessionSequence,
         request_sequence: resumeSourceRequest,
       });
-      offerInterruptedAnswer(sentences, elapsed, offset);
+      offerInterruptedAnswer(sentences, elapsed, replayOffset);
       setStatus(
         "Ответ остановлен. Можно продолжить сохранённый текст с выбранного предложения. "
           + "Точное слово остановки D-ID не сообщает.",
@@ -3480,8 +3468,7 @@ const resumeInterruptedAnswer = async (): Promise<void> => {
         evidence_output_sequence: prepared.evidence_output_sequence,
       });
     }
-    resumeFromIndex = index;
-    resumedSpeechStartedAt = performance.now();
+    resumedSpeechOffset = manualCursorOffset ?? resumeSentenceOffset(interruptedAnswerSentences, index);
     providerPlaybackInFlight = true;
     resumeAnswerRow.hidden = true;
     const preparationMillis = Math.round(performance.now() - resumeClickedAt);
