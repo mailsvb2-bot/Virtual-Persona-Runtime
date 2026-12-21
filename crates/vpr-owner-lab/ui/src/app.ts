@@ -1775,7 +1775,6 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
   }
   const source = context.createBufferSource();
   source.buffer = buffer;
-  source.connect(context.destination);
   browserPlaybackSource = source;
   const receipt = {
     expected_session_sequence: audio.expected_session_sequence,
@@ -1816,9 +1815,12 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
     clockPoll = null;
     if (context.onstatechange === onOutputState) context.onstatechange = null;
   };
-  try { source.start(); } catch (error) {
+  try {
+    source.connect(context.destination);
+    source.start();
+  } catch (error) {
     stopBrowserPlayback();
-    // A running context can still fail to start a source after device loss.
+    // A running context can still fail to route or start the source after device loss.
     // The failed phrase was never sent; the next phrase may use a fresh graph.
     retireOutput();
     throw error;

@@ -1391,7 +1391,6 @@ const dispatchBrowserAudio = async (audio, signal) => {
     }
     const source = context.createBufferSource();
     source.buffer = buffer;
-    source.connect(context.destination);
     browserPlaybackSource = source;
     const receipt = {
         expected_session_sequence: audio.expected_session_sequence,
@@ -1445,6 +1444,7 @@ const dispatchBrowserAudio = async (audio, signal) => {
             context.onstatechange = null;
     };
     try {
+        source.connect(context.destination);
         source.start();
     }
     catch (error) {
