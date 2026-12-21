@@ -63,17 +63,19 @@
   let checking = null;
   let microphone = null;
   let voiceEnabled = false;
-  let voiceInFlight = false;
+  let voiceController = null;
+  const voiceInFlight = () => voiceController !== null;
   let textInFlight = false;
   // A timed-out HTTP request is not evidence that server-side TTS/PCM stopped.
   // Keep the session closed to new turns until explicit remote STOP/close.
-  let textDeliveryUncertain = false;
+  let turnDeliveryUncertain = false;
   let textController = null;
   let textRequestEpoch = 0;
   let microphonePending = false;
   let microphoneRequest = 0;
   let voiceRequestEpoch = 0;
   let pageHidden = false;
+  let audioUnlockRequest = null;
   // A status response is only valid for the exact owner key that requested it.
   // This is a read-only projection of the ONE canonical workspace, not a
   // browser-side authority or a second PersonaVersion.
@@ -276,7 +278,11 @@
       signal
     });
     const payload = await response.json();
-    if (!response.ok) throw new Error(userError(payload.code || "Ошибка сервера"));
+    if (!response.ok) {
+      const error = new Error(userError(payload.code || "Ошибка сервера"));
+      error.httpStatus = response.status;
+      throw error;
+    }
     return payload;
   }
 
@@ -320,9 +326,9 @@
       el("join").disabled = Boolean(sessionId);
       el("leave").disabled = !sessionId;
       // A concurrent owner action must not re-enable capture while a voice turn is pending.
-      el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight || microphonePending || textDeliveryUncertain;
+      el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
       el("interrupt").disabled = !sessionId || stopping || pageHidden || (!voiceEnabled && !textInFlight) || microphonePending;
-      el("send-text").disabled = !sessionId || stopping || pageHidden || textInFlight || voiceInFlight || textDeliveryUncertain;
+      el("send-text").disabled = !sessionId || stopping || pageHidden || textInFlight || voiceInFlight() || turnDeliveryUncertain;
     }
   }
 
@@ -729,6 +735,18 @@
     }
   });
 
+  function turnReplyIsUnconfirmed(error) {
+    return error?.name === "AbortError" || error instanceof TypeError ||
+      error instanceof SyntaxError || [502, 504].includes(error?.httpStatus);
+  }
+
+  function fenceUnconfirmedTurn() {
+    // Network/readback loss does not prove that the worker rejected a turn.
+    // Keep the session available for its existing STOP, not a second turn.
+    turnDeliveryUncertain = true;
+    message("Ответ не подтверждён: удалённая речь могла начаться. Нажмите «Завершить разговор», прежде чем начать новый.", true);
+  }
+
   function invalidatePendingText() {
     textRequestEpoch += 1;
     if (textController) textController.abort();
@@ -851,7 +869,7 @@
   }
 
   async function beginMicrophone() {
-    if (!sessionId || stopping || microphone || microphonePending || !voiceEnabled || voiceInFlight || textInFlight || textDeliveryUncertain) return;
+    if (!sessionId || stopping || microphone || microphonePending || !voiceEnabled || voiceInFlight() || textInFlight || turnDeliveryUncertain) return;
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error("Микрофон доступен только в защищённом браузере.");
     }
@@ -869,7 +887,7 @@
       });
       // The permission prompt can outlive an unsuccessful remote STOP.
       // Session identity alone is not sufficient: a failed close retains it.
-      if (request !== microphoneRequest || sessionId !== id || stopping || !voiceEnabled || voiceInFlight) return;
+      if (request !== microphoneRequest || sessionId !== id || stopping || !voiceEnabled || voiceInFlight()) return;
       // Reuse the canonical RT0 AudioWorklet rather than UI-thread audio capture.
       context = new (window.AudioContext || window.webkitAudioContext)({
         sampleRate: 16000,
@@ -886,7 +904,7 @@
       await context.audioWorklet.addModule("/mic-worklet.js");
       // Recheck after another async boundary, including failed STOP and pagehide.
       if (microphone !== capture || request !== microphoneRequest ||
-          sessionId !== id || stopping || !voiceEnabled || voiceInFlight) {
+          sessionId !== id || stopping || !voiceEnabled || voiceInFlight()) {
         if (microphone === capture) disconnectMicrophone();
         return;
       }
@@ -894,7 +912,7 @@
       capture.processor = processor;
       processor.port.onmessage = (event) => {
         if (microphone !== capture || request !== microphoneRequest ||
-            sessionId !== id || stopping || !voiceEnabled || voiceInFlight) return;
+            sessionId !== id || stopping || !voiceEnabled || voiceInFlight()) return;
         const input = new Float32Array(event.data);
         for (let index = 0; index < input.length && pcm.length < maxBytes; index += 1) {
           const value = Math.max(-1, Math.min(1, input[index]));
@@ -921,7 +939,7 @@
       // A stale permission request must not unlock a newer session's controls.
       if (request === microphoneRequest) {
         microphonePending = false;
-        el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight || microphonePending || textDeliveryUncertain;
+        el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
       }
     }
   }
@@ -933,35 +951,41 @@
       message("Микрофон не получил аудиоданных.", true);
       return;
     }
-    if (voiceInFlight) return;
-    voiceInFlight = true;
+    if (voiceInFlight()) return;
+    const controller = new AbortController();
+    voiceController = controller;
     const epoch = voiceRequestEpoch;
     el("speak").disabled = true;
     el("send-text").disabled = true;
     message("Persona обрабатывает голосовой запрос…");
+    const currentTurn = () => voiceController === controller && sessionId === capture.id &&
+      !stopping && !pageHidden && voiceEnabled && epoch === voiceRequestEpoch;
     try {
       const result = await api("/api/rt1/visitor/voice", {
         session_id: capture.id,
         pcm: capture.pcm
-      });
-      if (sessionId !== capture.id || stopping) return;
-      if (epoch !== voiceRequestEpoch) return;
+      }, controller.signal);
+      if (!currentTurn()) return;
+      if (typeof result?.transcript !== "string" || typeof result?.reply !== "string") {
+        throw new SyntaxError("RT1_VISITOR_VOICE_RECEIPT_INVALID");
+      }
       el("speech-result").textContent =
         "Вы: " + result.transcript + " · Persona: " + result.reply;
       message("Ответ Persona отправлен действующему аватару.");
     } catch (error) {
       // Closing the session wins over any late voice-provider failure.
       // Do not replace a STOP warning or successful close with a stale error.
-      if (sessionId === capture.id && !stopping && voiceEnabled) {
-        if (epoch === voiceRequestEpoch) {
-          message("Голос недоступен для выбранного провайдера или сессии: " +
-            String(error.message || error), true);
-        }
+      if (currentTurn()) {
+        if (turnReplyIsUnconfirmed(error)) fenceUnconfirmedTurn();
+        else message("Голос недоступен для выбранного провайдера или сессии: " +
+          String(error.message || error), true);
       }
     } finally {
-      voiceInFlight = false;
-      el("speak").disabled = !sessionId || stopping || !voiceEnabled || textInFlight || textDeliveryUncertain;
-      el("send-text").disabled = !sessionId || stopping || pageHidden || textInFlight || microphonePending || Boolean(microphone) || textDeliveryUncertain;
+      if (voiceController === controller) {
+        voiceController = null;
+        el("speak").disabled = !sessionId || stopping || pageHidden || !voiceEnabled || textInFlight || turnDeliveryUncertain;
+        el("send-text").disabled = !sessionId || stopping || pageHidden || textInFlight || microphonePending || Boolean(microphone) || turnDeliveryUncertain;
+      }
     }
   }
 
@@ -986,10 +1010,9 @@
     }
     if (sessionId === id && !stopping) {
       if (stopped.remote_video_stop_confirmed === true) {
-        textDeliveryUncertain = false;
-        // This STOP closes the whole worker session; never resume its mic.
-        voiceEnabled = false;
-        el("speak").disabled = true;
+        // This STOP closes the whole worker session. Keep its identity for
+        // close, but do not allow either typed or microphone turns.
+        fenceVisitorTurnsForClose();
         message("Удалённая остановка аудио и видео подтверждена. Завершите сессию.");
       } else {
         message("Ответ прерван. Удалённая остановка видео этим не подтверждается.");
@@ -1003,7 +1026,7 @@
   });
 
   el("send-text").addEventListener("click", async () => {
-    if (!sessionId || stopping || pageHidden || textInFlight || voiceInFlight || microphonePending || microphone || textDeliveryUncertain) return;
+    if (!sessionId || stopping || pageHidden || textInFlight || voiceInFlight() || microphonePending || microphone || turnDeliveryUncertain) return;
     const text = el("visitor-text").value.trim();
     if (!text || text.length > 8192) {
       message("Введите вопрос до 8192 символов.", true);
@@ -1024,36 +1047,42 @@
     try {
       const result = await api("/api/rt1/visitor/text", { session_id: id, text }, controller.signal);
       if (sessionId !== id || stopping || pageHidden || epoch !== textRequestEpoch) return;
+      if (typeof result?.reply !== "string") throw new SyntaxError("RT1_VISITOR_TEXT_RECEIPT_INVALID");
       el("speech-result").textContent = "Вы: " + text + " · Persona: " + result.reply;
       el("visitor-text").value = "";
       message("Текстовый ответ передан каноническому голосовому медиатракту Persona.");
     } catch (error) {
       if (sessionId === id && !stopping && !pageHidden && epoch === textRequestEpoch) {
-        if (error.name === "AbortError") {
-          // Browser cancellation never authorizes the next turn. The remote
-          // worker may still be playing PCM; require explicit STOP/close.
-          textDeliveryUncertain = true;
-          message("Ожидание ответа истекло; удалённая остановка не подтверждена. Нажмите «Прервать» или завершите сессию.", true);
-        } else {
-          message(String(error.message || error), true);
-        }
+        if (turnReplyIsUnconfirmed(error)) fenceUnconfirmedTurn();
+        else message(String(error.message || error), true);
       }
     } finally {
       clearTimeout(timeout);
       if (textController === controller) {
         textController = null;
         textInFlight = false;
-        el("send-text").disabled = !sessionId || stopping || pageHidden || voiceInFlight || microphonePending || Boolean(microphone) || textDeliveryUncertain;
-        el("speak").disabled = !sessionId || stopping || pageHidden || !voiceEnabled || voiceInFlight || microphonePending || textDeliveryUncertain;
+        el("send-text").disabled = !sessionId || stopping || pageHidden || voiceInFlight() || microphonePending || Boolean(microphone) || turnDeliveryUncertain;
+        el("speak").disabled = !sessionId || stopping || pageHidden || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
         el("interrupt").disabled = !sessionId || stopping || pageHidden || (!voiceEnabled && !textInFlight) || microphonePending;
       }
     }
   });
 
+  function clearAudioUnlock() {
+    audioUnlockRequest = null;
+    el("unlock-audio").disabled = pageHidden;
+  }
+
   function cleanupLocal() {
+    clearAudioUnlock();
     // Invalidate pending browser permission prompts even if STOP is unconfirmed.
     microphoneRequest += 1;
     voiceRequestEpoch += 1;
+    // End local ownership before aborting: a late response from this turn
+    // must not keep a new session locked or clear its pending request.
+    const pendingVoice = voiceController;
+    voiceController = null;
+    pendingVoice?.abort();
     microphonePending = false;
     disconnectMicrophone();
     if (checking) {
@@ -1077,40 +1106,69 @@
     el("audio").srcObject = null;
   }
 
+  // A requested close is terminal for local media and new turns, even
+  // when the remote receipt is still missing. Keep only the retry identity.
+  function fenceVisitorTurnsForClose() {
+    invalidatePendingText();
+    voiceEnabled = false;
+    turnDeliveryUncertain = true;
+    cleanupLocal();
+    el("send-text").disabled = true;
+    el("speak").disabled = true;
+    el("interrupt").disabled = true;
+  }
+
   async function leave() {
     if (!sessionId || stopping) return;
-    invalidatePendingText();
     stopping = true;
-    // A failed remote STOP must remain retryable, but cannot authorize new speech.
-    voiceEnabled = false;
-    el("interrupt").disabled = true;
     const id = sessionId;
-    el("send-text").disabled = true;
-    cleanupLocal();
+    fenceVisitorTurnsForClose();
+    const controller = new AbortController();
+    // A lost response is not a remote STOP receipt. Bound the browser's
+    // wait, retain the exact retry identity and never reopen the old session.
+    const timer = setTimeout(() => controller.abort(), 30_000);
     try {
-      const receipt = await api("/api/rt1/visitor/close", { session_id: id });
-      if (!receipt.remote_stop_confirmed) {
+      const receipt = await api("/api/rt1/visitor/close", { session_id: id }, controller.signal);
+      if (receipt?.remote_stop_confirmed !== true || receipt.active === true) {
         throw new Error("Удалённый STOP ещё не подтверждён.");
       }
       sessionId = null;
       voiceEnabled = false;
       el("speak").disabled = true;
       message("Звонок завершён, остановка аудио и видео подтверждена.");
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error("Подтверждение остановки не получено. Нажмите «Завершить разговор» ещё раз.");
+      }
+      throw error;
     } finally {
+      clearTimeout(timer);
       stopping = false;
       el("join").disabled = Boolean(sessionId);
       el("leave").disabled = !sessionId;
-      el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight || microphonePending || textDeliveryUncertain;
+      el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
     }
   }
 
-  el("unlock-audio").addEventListener("click", () => busy(async () => {
-    if (liveKitRoom && typeof liveKitRoom.startAudio === "function") {
-      await liveKitRoom.startAudio();
+  // Browser media permission can remain pending indefinitely. It must not
+  // take the owner/STOP lock or restart playback on a replacement session.
+  el("unlock-audio").addEventListener("click", async () => {
+    if (ownerBusy || audioUnlockRequest || stopping || pageHidden) return;
+    const request = audioUnlockRequest = { session: sessionId, room: liveKitRoom };
+    const current = () => audioUnlockRequest === request && sessionId === request.session &&
+      liveKitRoom === request.room && !stopping && !pageHidden;
+    el("unlock-audio").disabled = true;
+    try {
+      if (typeof request.room?.startAudio === "function") await request.room.startAudio();
+      if (!current()) return;
+      await el("audio").play();
+      if (current()) message("Воспроизведение звука разрешено.");
+    } catch (error) {
+      if (current()) message(String(error.message || error), true);
+    } finally {
+      if (audioUnlockRequest === request) clearAudioUnlock();
     }
-    await el("audio").play();
-    message("Воспроизведение звука разрешено.");
-  }));
+  });
 
   // Browsers may block muted/unmuted video autoplay even after SDP/RTP is
   // connected. The ontrack message already tells the visitor to tap video;
@@ -1172,6 +1230,7 @@
     if (!el("consent").checked) throw new Error("Необходимо согласие на сессию.");
     const visitor_token = el("visitor-token").value.trim();
     if (!visitor_token) throw new Error("Введите код приглашения.");
+    clearAudioUnlock();
     message("Устанавливается защищённое медиасоединение…");
     const start = await api("/api/rt1/visitor/start", { visitor_token, consent: true, memory_token: el("memory-token").value.trim() || undefined });
     const joinedId = start.session_id;
@@ -1292,9 +1351,9 @@
       }, 2000);
       assertCurrent();
       // A fresh verified session, not a timed-out request, resets the fence.
-      textDeliveryUncertain = false;
+      turnDeliveryUncertain = false;
       voiceEnabled = advertisedVoice;
-      el("speak").disabled = !voiceEnabled || voiceInFlight || microphonePending || textDeliveryUncertain;
+      el("speak").disabled = !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
       el("interrupt").disabled = !voiceEnabled;
       el("send-text").disabled = false;
       if (transport.kind === "web_rtc") message("Ожидаем аудио и видео от Persona…");
@@ -1313,6 +1372,7 @@
     // Invalidate *pending* START as well: its session ID may arrive only
     // after this callback, when no earlier STOP request could name it.
     pageHidden = true;
+    clearAudioUnlock();
     if (sessionId) {
       voiceEnabled = false;
       stopping = true;
@@ -1368,13 +1428,7 @@
   // authority, but fence microphone, text, and all local media immediately.
   async function privacyStopAction(path, data) {
     const identity = requireMemorySession();
-    invalidatePendingText();
-    voiceEnabled = false;
-    textDeliveryUncertain = true;
-    cleanupLocal();
-    el("send-text").disabled = true;
-    el("speak").disabled = true;
-    el("interrupt").disabled = true;
+    fenceVisitorTurnsForClose();
     const receipt = await api(path, { ...identity, memory_token: memoryToken(), ...data });
     if (receipt.session_stopped !== true) {
       throw new Error("RT1_MEMORY_REMOTE_STOP_UNCONFIRMED");
@@ -1382,7 +1436,7 @@
     // Only the canonical server STOP receipt permits dropping retry identity.
     if (sessionId === identity.session_id) {
       sessionId = null;
-      textDeliveryUncertain = false;
+      turnDeliveryUncertain = false;
     }
     return receipt;
   }

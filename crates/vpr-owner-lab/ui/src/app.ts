@@ -1,11 +1,12 @@
 import { publishBootstrap } from "./bootstrap-context.js";
 import { downloadSessionEvidence } from "./evidence-export.js";
-import { authorizedSpeakText, replayTextFrom, resumeSentences, resumeWordOffset, suggestedResumeSentence } from "./interrupted-answer.js";
+import { authorizedSpeakText, replayTextFrom, resumeSentenceOffset, resumeSentences, resumeWordOffset, suggestedResumeBookmark } from "./interrupted-answer.js";
 import { mountOwnerCapture } from "./owner-capture.js";
 import { providerEventStillCurrent } from "./provider-event-fence.js";
-import { PlaybackAwareCommandScheduler } from "./voice-command-scheduler.js";
+import { awaitBrowserVoiceReceipt, PlaybackAwareCommandScheduler, resumeBrowserVoice } from "./voice-command-scheduler.js";
 import {
   createRuntimeAudioContext,
+  ensureRuntimeAudioContext,
   createRuntimeAudioWorkletNode,
   createRuntimeMediaStream,
   createRuntimePeerConnection,
@@ -256,6 +257,7 @@ let localTextSession = false;
 let localVoiceSession = false;
 let browserPlaybackContext: AudioContext | null = null;
 let browserPlaybackSource: AudioBufferSourceNode | null = null;
+let browserPlaybackDetach: (() => void) | null = null;
 const voiceConnectButton = byId<HTMLButtonElement>("connect-voice");
 const audioUnlockButton = byId<HTMLButtonElement>("audio-unlock");
 const speakButton = byId<HTMLButtonElement>("speak");
@@ -442,9 +444,8 @@ let resumeSourceRequest: number | null = null;
 const authorizedDeliveredParts = new Map<number, string>();
 let completedAuthorizedReply: string | null = null;
 let interruptedAnswerSentences: string[] = [];
-let resumeFromIndex = 0;
 let resumeCursorEdited = false;
-let resumedSpeechStartedAt: number | null = null;
+let resumedSpeechOffset: number | null = null;
 let resumeRequestInFlight = false;
 const RESUME_BUTTON_IDLE_LABEL = "Продолжить ответ";
 let interruptEvidenceWatch: InterruptEvidenceWatch | null = null;
@@ -466,36 +467,27 @@ const clearInterruptedAnswer = (): void => {
   authorizedDeliveredParts.clear();
   completedAuthorizedReply = null;
   interruptedAnswerSentences = [];
-  resumeFromIndex = 0;
   resumeCursorEdited = false;
   resumeAnswerCursor.value = "";
-  resumedSpeechStartedAt = null;
+  resumedSpeechOffset = null;
   resumeAnswerFrom.replaceChildren();
   resumeAnswerRow.hidden = true;
   resumeAnswerButton.disabled = true;
 };
 
-const offerInterruptedAnswer = (sentences: string[], elapsedMillis: number, offset = 0): void => {
-  if (sentences.length === 0 || offset >= sentences.length) return;
+const offerInterruptedAnswer = (sentences: string[], elapsedMillis: number, replayOffset: number | null): void => {
+  if (sentences.length === 0) return;
   interruptedAnswerSentences = sentences;
   resumeAnswerFrom.replaceChildren();
   sentences.forEach((sentence, index) => {
     const preview = sentence.length > 110 ? `${sentence.slice(0, 107)}…` : sentence;
     resumeAnswerFrom.add(new Option(`${index + 1}. ${preview}`, String(index)));
   });
-  resumeFromIndex = Math.min(sentences.length - 1,
-    offset + suggestedResumeSentence(sentences.slice(offset), elapsedMillis));
-  resumeAnswerFrom.value = String(resumeFromIndex);
+  const bookmark = suggestedResumeBookmark(sentences, elapsedMillis, replayOffset);
+  resumeAnswerFrom.value = String(bookmark.sentenceIndex);
   resumeAnswerCursor.value = sentences.join(" ");
-  // Default to a WORD boundary estimated from actual audible speech duration.
-  // Keep a short overlap and allow the user to correct the pointer; the
-  // provider does not supply an exact last-spoken-word timestamp.
-  const guessedPosition = Math.min(Math.max(0, resumeAnswerCursor.value.length - 1),
-    Math.max(0, Math.round(elapsedMillis / 1000 * 11 - 10)));
-  const guessedOffset = resumeWordOffset(resumeAnswerCursor.value, guessedPosition) ?? 0;
-  const utf16Cursor = Array.from(resumeAnswerCursor.value).slice(0, guessedOffset).join("").length;
-  resumeAnswerCursor.setSelectionRange(utf16Cursor, utf16Cursor);
-  resumeCursorEdited = guessedOffset > 0;
+  resumeAnswerCursor.setSelectionRange(bookmark.utf16Cursor, bookmark.utf16Cursor);
+  resumeCursorEdited = bookmark.characterOffset > 0;
   resumeAnswerRow.hidden = false;
   resumeAnswerButton.disabled = false;
 };
@@ -630,7 +622,7 @@ const showEvidence = (value: unknown): void => {
   if (isSessionEvidenceSnapshot(value)) renderTelemetry(value);
 };
 
-const api = async <T>(path: string, body?: unknown): Promise<T> => {
+const api = async <T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> => {
   const init: RequestInit = body === undefined
     ? { method: "GET", credentials: "same-origin", cache: "no-store" }
     : {
@@ -643,7 +635,7 @@ const api = async <T>(path: string, body?: unknown): Promise<T> => {
         credentials: "same-origin",
         cache: "no-store",
       };
-  const response = await runtimeFetch(path, init);
+  const response = await runtimeFetch(path, signal ? { ...init, signal } : init);
   const payload = await response.json() as T | ErrorPayload;
   if (!response.ok) {
     const code = (payload as ErrorPayload).code ?? `HTTP_${response.status}`;
@@ -1358,7 +1350,7 @@ const greetAfterFirstVideoFrame = async (): Promise<void> => {
   } catch {
     if (generation !== voiceDeliveryGeneration || evidenceSessionSequence !== sequence) return;
     // Even after a failed HTTP response, private Echo may have accepted audio.
-    const stopped = await api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest())
+    const stopped = await confirmCanonicalStop()
       .then(() => true, () => false);
     providerPlaybackInFlight = false;
     greetingPlaybackPending = false;
@@ -1727,6 +1719,8 @@ const dispatchClientCommand = async (command: ClientCommand): Promise<void> => {
 };
 
 const stopBrowserPlayback = (): void => {
+  browserPlaybackDetach?.();
+  browserPlaybackDetach = null;
   const source = browserPlaybackSource;
   browserPlaybackSource = null;
   if (source) {
@@ -1735,45 +1729,137 @@ const stopBrowserPlayback = (): void => {
     source.disconnect();
   }
 };
-const dispatchBrowserAudio = async (audio: BrowserAudioCommand): Promise<void> => {
+const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSignal): Promise<void> => {
   const generation = voiceDeliveryGeneration;
   if (!localVoiceSession || audio.channels < 1 || audio.channels > 2
     || audio.sample_rate_hz < 8000 || audio.sample_rate_hz > 48000
     || audio.pcm.length === 0 || audio.pcm.length > 960000
     || audio.pcm.length % (2 * audio.channels) !== 0) throw new Error("INVALID_BROWSER_AUDIO");
-  const context = browserPlaybackContext ??= createRuntimeAudioContext();
-  await context.resume();
-  if (generation !== voiceDeliveryGeneration || !localVoiceSession) return;
-  const bytes = Uint8Array.from(audio.pcm);
-  const view = new DataView(bytes.buffer);
-  const frames = bytes.length / (2 * audio.channels);
-  const buffer = context.createBuffer(audio.channels, frames, audio.sample_rate_hz);
-  for (let channel = 0; channel < audio.channels; channel++) {
-    const samples = buffer.getChannelData(channel);
-    for (let frame = 0; frame < frames; frame++) {
-      samples[frame] = view.getInt16((frame * audio.channels + channel) * 2, true) / 32768;
-    }
+  const context = browserPlaybackContext = ensureRuntimeAudioContext(browserPlaybackContext);
+  const retireOutput = () => {
+    if (browserPlaybackContext !== context) return;
+    browserPlaybackContext = null;
+    if (context.state !== "closed") void context.close().catch(() => undefined);
+  };
+  try {
+    if (!await resumeBrowserVoice(() => context.resume(), signal)
+        || generation !== voiceDeliveryGeneration || !localVoiceSession) return;
+    // A settled resume promise does not prove that the output unlocked.
+    // Do not announce a send or wait for an ended event on a silent graph.
+    if (context.state !== "running") throw new Error("BROWSER_AUDIO_OUTPUT_UNAVAILABLE");
+  } catch (error) {
+    // A timed-out output has not started an audible source. Retire only
+    // this graph so the next voice request cannot wait on the same device.
+    if (!signal.aborted && generation === voiceDeliveryGeneration) retireOutput();
+    throw error;
   }
-  const source = context.createBufferSource();
-  source.buffer = buffer;
-  source.connect(context.destination);
+  let source: AudioBufferSourceNode;
+  const duration = audio.pcm.length / (2 * audio.channels * audio.sample_rate_hz);
+  try {
+    const bytes = Uint8Array.from(audio.pcm);
+    const view = new DataView(bytes.buffer);
+    const frames = bytes.length / (2 * audio.channels);
+    const buffer = context.createBuffer(audio.channels, frames, audio.sample_rate_hz);
+    for (let channel = 0; channel < audio.channels; channel++) {
+      const samples = buffer.getChannelData(channel);
+      for (let frame = 0; frame < frames; frame++) {
+        samples[frame] = view.getInt16((frame * audio.channels + channel) * 2, true) / 32768;
+      }
+    }
+    source = context.createBufferSource();
+    source.buffer = buffer;
+  } catch (error) {
+    // Suspended or retired device graphs can refuse to allocate a source
+    // even after resume returned. Nothing was sent; isolate this output.
+    retireOutput();
+    throw error;
+  }
   browserPlaybackSource = source;
   const receipt = {
     expected_session_sequence: audio.expected_session_sequence,
     evidence_turn_sequence: audio.evidence_turn_sequence,
     evidence_output_sequence: audio.evidence_output_sequence,
   };
-  source.start();
-  const sent = api<{ ok: true }>("/api/avatar/client-delivery-sent", {
+  const isCurrent = () => browserPlaybackSource === source && generation === voiceDeliveryGeneration;
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
+  const cancelStall = () => {
+    if (stallTimer !== null) clearTimeout(stallTimer);
+    stallTimer = null;
+  };
+  const failOutput = (reason: string) => {
+    if (!isCurrent()) return;
+    const stopped = interruptAvatar(false);
+    retireOutput();
+    void stopped.then((confirmed) => {
+      if (confirmed && voiceDeliveryGeneration === generation + 1) setStatus(reason, "error");
+    });
+  };
+  const onOutputState = () => {
+    if (!isCurrent()) return;
+    if (context.state === "running") { cancelStall(); return; }
+    if (context.state === "closed") { failOutput("BROWSER_AUDIO_OUTPUT_CLOSED"); return; }
+    // A briefly suspended device may resume on its own. A sustained stall
+    // must release this turn without treating the unfinished source as played.
+    if (stallTimer === null) stallTimer = setTimeout(() => {
+      stallTimer = null;
+      if (context.state !== "running") failOutput("BROWSER_AUDIO_OUTPUT_STALLED");
+    }, 3_000);
+  };
+  let lastClock = context.currentTime, lastPoll = performance.now(), clockIdle = 0;
+  let clockPoll: ReturnType<typeof setInterval> | null = null;
+  context.onstatechange = onOutputState;
+  browserPlaybackDetach = () => {
+    cancelStall();
+    if (clockPoll !== null) clearInterval(clockPoll);
+    clockPoll = null;
+    if (context.onstatechange === onOutputState) context.onstatechange = null;
+  };
+  let sourceEndsAt = 0;
+  try {
+    source.connect(context.destination);
+    const sourceStartsAt = context.currentTime;
+    source.start(sourceStartsAt);
+    sourceEndsAt = sourceStartsAt + duration;
+  } catch (error) {
+    stopBrowserPlayback();
+    // A running context can still fail to route or start the source after device loss.
+    // The failed phrase was never sent; the next phrase may use a fresh graph.
+    retireOutput();
+    throw error;
+  }
+  // An output device can stop advancing the clock without a statechange.
+  // Count continuous foreground observations, not time the page was frozen.
+  clockPoll = setInterval(() => {
+    if (!isCurrent()) return;
+    const now = performance.now(), media = context.currentTime, elapsed = now - lastPoll;
+    clockIdle = context.state !== "running" || document.hidden || elapsed > 1_000 || media > lastClock
+      ? 0 : clockIdle + elapsed;
+    lastClock = media;
+    lastPoll = now;
+    if (clockIdle >= 3_000) failOutput("BROWSER_AUDIO_OUTPUT_STALLED");
+  }, 250);
+  const sent = awaitBrowserVoiceReceipt((receiptSignal) => api<{ ok: true }>("/api/avatar/client-delivery-sent", {
     evidence_turn_sequence: receipt.evidence_turn_sequence,
     evidence_output_sequence: receipt.evidence_output_sequence,
-  });
+  }, receiptSignal), signal);
   source.onended = () => {
+    if (!isCurrent()) return;
+    if (context.state === "closed") { onOutputState(); return; }
+    // A native ended event also fires for a stopped source. One render
+    // quantum of rounding is possible, but an unfinished phrase must never
+    // advance the canonical playback receipt.
+    if (context.currentTime + 128 / context.sampleRate < sourceEndsAt) {
+      failOutput("BROWSER_AUDIO_ENDED_EARLY");
+      return;
+    }
+    browserPlaybackDetach?.();
+    browserPlaybackDetach = null;
     void (async () => {
-      await sent;
-      if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration) return;
-      await api<{ ok: true }>("/api/avatar/browser-playback-ended", receipt);
-      if (browserPlaybackSource !== source || generation !== voiceDeliveryGeneration) return;
+      // A failure of the send receipt is handled once by the dispatch owner.
+      if (!await sent.catch(() => false) || !isCurrent()) return;
+      if (!await awaitBrowserVoiceReceipt(
+        (receiptSignal) => api<{ ok: true }>("/api/avatar/browser-playback-ended", receipt, receiptSignal), signal,
+      ) || !isCurrent()) return;
       browserPlaybackSource = null;
       source.disconnect();
       voiceCommandScheduler.playbackDone();
@@ -1792,7 +1878,7 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand): Promise<void> =
   await sent;
 };
 const voiceCommandScheduler = new PlaybackAwareCommandScheduler<ClientCommand | BrowserAudioCommand>(
-  (command) => "pcm" in command ? dispatchBrowserAudio(command) : dispatchClientCommand(command),
+  (command, signal) => "pcm" in command ? dispatchBrowserAudio(command, signal) : dispatchClientCommand(command),
 );
 
 const syncRt0PlaybackPending = (voice: ActiveVoiceEvidence | null): void => {
@@ -1927,7 +2013,7 @@ const clearRealtimeMedia = (): void => {
 const closePeerTransport = (): void => {
   localTextSession = false;
   localVoiceSession = false;
-  void browserPlaybackContext?.close();
+  if (browserPlaybackContext && browserPlaybackContext.state !== "closed") void browserPlaybackContext.close();
   browserPlaybackContext = null;
   clearInterruptedAnswer();
   voiceDeliveryGeneration += 1;
@@ -2805,6 +2891,7 @@ const finishMicrophoneTurn = async (): Promise<void> => {
         evidence_turn_sequence: segment.evidence_turn_sequence,
         evidence_output_sequence: segment.evidence_output_sequence,
       }).then(() => undefined).catch(async (error) => {
+        if (deliveryGeneration !== voiceDeliveryGeneration) return;
         await interruptAvatar(false);
         throw error;
       });
@@ -2849,6 +2936,7 @@ const finishMicrophoneTurn = async (): Promise<void> => {
         : voiceCommandScheduler.dispatch(command);
       const task = (async () => {
         const sent = await dispatch;
+        if (deliveryGeneration !== voiceDeliveryGeneration) return;
         if (!sent) {
           syncRt0PlaybackPending(activeVoiceEvidence);
           updateControls();
@@ -2868,6 +2956,7 @@ const finishMicrophoneTurn = async (): Promise<void> => {
           evidence_turn_sequence: segment.evidence_turn_sequence,
           evidence_output_sequence: segment.evidence_output_sequence,
         });
+        if (deliveryGeneration !== voiceDeliveryGeneration) return;
         if (nativeLiveKitQueue && resumeSourceRequest === requestSequence
             && authorizedDeliveredParts.size < 32) {
           const part = authorizedSpeakText(command as { route: { kind: "live_kit_text_topic"; topic: string }; payload: string });
@@ -2883,6 +2972,7 @@ const finishMicrophoneTurn = async (): Promise<void> => {
           else void evidence.catch(() => undefined);
         }
       })().catch(async (error: unknown) => {
+        if (deliveryGeneration !== voiceDeliveryGeneration) return;
         deliveryFailure = error instanceof Error ? error : new Error("CLIENT_TRANSPORT_UNAVAILABLE");
         if (commandSent) {
           const providerInterrupted = await interruptAvatar(false);
@@ -2896,7 +2986,7 @@ const finishMicrophoneTurn = async (): Promise<void> => {
   voiceCommandScheduler.interrupt();
           rt0PlaybackPending = false;
           updateControls();
-          await api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest()).catch(() => undefined);
+          await confirmCanonicalStop().catch(() => undefined);
         }
         if (activeVoiceEvidence?.requestSequence === requestSequence) {
           setStatus(deliveryFailure.message, "error");
@@ -3075,6 +3165,16 @@ const speak = async (): Promise<void> => {
   }
 };
 
+const confirmCanonicalStop = async (): Promise<void> => {
+  const acknowledgement = await api<unknown>("/api/avatar/interrupt", sessionEndRequest());
+  // A transport success or a JSON body from a fallback is not STOP proof.
+  // Leave the existing fail-closed revoke flow in charge of uncertain audio.
+  if (!acknowledgement || typeof acknowledgement !== "object"
+      || !("ok" in acknowledgement) || acknowledgement.ok !== true) {
+    throw new Error("CANONICAL_STOP_UNCONFIRMED");
+  }
+};
+
 const performInterruptAvatar = async (recordEvidence = true): Promise<boolean> => {
   const voice = activeVoiceEvidence;
   const requestSequenceForEvidence = recordEvidence && voice?.audioStarted && !voice.interrupted
@@ -3125,7 +3225,7 @@ const performInterruptAvatar = async (recordEvidence = true): Promise<boolean> =
     if (serverEchoStopAvailable()) {
       // Viewer cannot send did.interrupt. Use the private sender's epoch-fenced
       // server STOP even before voice events or after stale playback status.
-      await api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest());
+      await confirmCanonicalStop();
       rt0PlaybackPending = false;
       sessionState.setPlaybackId(null);
       greetingPlaybackPending = false;
@@ -3138,7 +3238,7 @@ const performInterruptAvatar = async (recordEvidence = true): Promise<boolean> =
       // Echo's viewer never publishes did.interrupt. An independent
       // server-owned STOP can run while STT/LLM holds the engine mutex.
       // A missing/failed server STOP throws and triggers fail-closed revoke.
-      await api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest());
+      await confirmCanonicalStop();
       rt0PlaybackPending = false;
       sessionState.setPlaybackId(null);
       observeConfirmedStop();
@@ -3147,7 +3247,7 @@ const performInterruptAvatar = async (recordEvidence = true): Promise<boolean> =
       return true;
     }
     const canonicalStop = voiceRequestInFlight
-      ? api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest())
+      ? confirmCanonicalStop()
       : null;
     // STOP and canonical cancellation run concurrently for interrupt latency.
     // If provider STOP rejects first, the pending cancellation promise still
@@ -3180,7 +3280,7 @@ const performInterruptAvatar = async (recordEvidence = true): Promise<boolean> =
       return true;
     }
     if (!voiceRequestInFlight) {
-      await api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest());
+      await confirmCanonicalStop();
       rt0PlaybackPending = false;
       observeConfirmedStop();
       updateControls();
@@ -3260,7 +3360,8 @@ const interruptAndOfferResume = async (): Promise<void> => {
   updateControls();
   try {
   const voice = activeVoiceEvidence;
-  const replaying = resumedSpeechStartedAt !== null;
+  const replayOffset = resumedSpeechOffset;
+  const replaying = replayOffset !== null;
   const eligible = sessionState.backend.session_state === "active" && !!liveKitRoom && (
     replaying || (voice?.responseComplete === true && voice.audioStarted
       && resumeSourceRequest === voice.requestSequence && completedAuthorizedReply !== null)
@@ -3268,15 +3369,12 @@ const interruptAndOfferResume = async (): Promise<void> => {
   const sentences = replaying
     ? interruptedAnswerSentences
     : resumeSentences(completedAuthorizedReply ? [completedAuthorizedReply] : []);
-  const elapsed = replaying
-    ? performance.now() - (resumedSpeechStartedAt ?? performance.now())
-    : voice?.audioStartedElapsed === null || voice?.audioStartedElapsed === undefined
-      ? 0
-      : voice.audibleDurationMillis;
-  const offset = replaying ? resumeFromIndex : 0;
+  const elapsed = voice?.audioStartedElapsed === null || voice?.audioStartedElapsed === undefined
+    ? 0
+    : voice.audibleDurationMillis;
   const interrupted = await interruptAvatar();
   if (interrupted) greetingPlaybackPending = false;
-  resumedSpeechStartedAt = null;
+  resumedSpeechOffset = null;
   if (interrupted && eligible && sentences.length > 0 && sessionState.backend.session_state === "active") {
     try {
       if (resumeSourceRequest === null) throw new Error("RESUME_SOURCE_UNAVAILABLE");
@@ -3287,7 +3385,7 @@ const interruptAndOfferResume = async (): Promise<void> => {
         expected_session_sequence: evidenceSessionSequence,
         request_sequence: resumeSourceRequest,
       });
-      offerInterruptedAnswer(sentences, elapsed, offset);
+      offerInterruptedAnswer(sentences, elapsed, replayOffset);
       setStatus(
         "Ответ остановлен. Можно продолжить сохранённый текст с выбранного предложения. "
           + "Точное слово остановки D-ID не сообщает.",
@@ -3370,8 +3468,7 @@ const resumeInterruptedAnswer = async (): Promise<void> => {
         evidence_output_sequence: prepared.evidence_output_sequence,
       });
     }
-    resumeFromIndex = index;
-    resumedSpeechStartedAt = performance.now();
+    resumedSpeechOffset = manualCursorOffset ?? resumeSentenceOffset(interruptedAnswerSentences, index);
     providerPlaybackInFlight = true;
     resumeAnswerRow.hidden = true;
     const preparationMillis = Math.round(performance.now() - resumeClickedAt);

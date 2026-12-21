@@ -3,7 +3,9 @@ import {
   authorizedSpeakText,
   replayTextFrom,
   resumeSentences,
+  resumeSentenceOffset,
   resumeWordOffset,
+  suggestedResumeBookmark,
   suggestedResumeSentence,
 } from "../src/interrupted-answer.js";
 
@@ -82,4 +84,19 @@ test("resume boundary remains stable for normalized multiline Russian speech", (
   expect(normalized).toBe("Первая строка. Вторая строка и 10.05.2026.");
   const target = normalized.indexOf("Вторая");
   expect(resumeWordOffset(normalized, target)).toBe(Array.from(normalized.slice(0, target)).length);
+});
+
+test("reinterrupting an authorized replay never resets to the start or guesses elapsed unread audio", () => {
+  const sentences = ["Сначала приветствие 😊.", "Дальше важная фраза.", "Затем следующий абзац."];
+  const reply = sentences.join(" ");
+  const laterWord = reply.indexOf("фраза");
+  const requested = resumeWordOffset(reply, laterWord);
+  expect(requested).not.toBeNull();
+  const manual = suggestedResumeBookmark(sentences, 40_000, requested);
+  expect(manual).toEqual({ sentenceIndex: 1, utf16Cursor: laterWord, characterOffset: requested });
+  expect(reply.slice(manual.utf16Cursor)).toBe("фраза. Затем следующий абзац.");
+  const fromSentence = resumeSentenceOffset(sentences, 2);
+  const automatic = suggestedResumeBookmark(sentences, 0, fromSentence);
+  expect(automatic.sentenceIndex).toBe(2);
+  expect(reply.slice(automatic.utf16Cursor)).toBe(sentences[2]);
 });

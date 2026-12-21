@@ -93,16 +93,33 @@ fn prepared_livekit_interrupt_bypasses_http_roundtrip_on_the_media_stop_path() {
             && APP.contains("if (interruptOperation) return interruptOperation"),
         "every STOP attempt must pass the same single-flight gate"
     );
-    for private_stop_marker in [
-        "if (serverEchoStopAvailable())",
-        "await api<{ ok: true }>(\"/api/avatar/interrupt\", sessionEndRequest());",
-        "observeConfirmedStop()",
-    ] {
-        assert!(
-            interrupt.contains(private_stop_marker),
-            "private Echo STOP must retain server authority and evidence fence: {private_stop_marker}"
-        );
-    }
+    let stop_confirmation = APP
+        .split_once("const confirmCanonicalStop")
+        .and_then(|(_, tail)| tail.split_once("const performInterruptAvatar"))
+        .map(|(confirmation, _)| confirmation)
+        .expect("canonical STOP proof helper must exist");
+    assert!(
+        stop_confirmation
+            .contains("await api<unknown>(\"/api/avatar/interrupt\", sessionEndRequest())")
+            && stop_confirmation.contains("acknowledgement.ok !== true")
+            && stop_confirmation.contains("throw new Error(\"CANONICAL_STOP_UNCONFIRMED\")"),
+        "HTTP success alone cannot serve as private Echo STOP acknowledgement"
+    );
+    let private_stop = interrupt
+        .split_once("if (serverEchoStopAvailable())")
+        .and_then(|(_, tail)| tail.split_once("if (providerStopRequired"))
+        .map(|(branch, _)| branch)
+        .expect("private Echo STOP must retain its dedicated server path");
+    let confirm = private_stop
+        .find("await confirmCanonicalStop();")
+        .expect("private Echo STOP must wait for affirmative server proof");
+    let observe = private_stop
+        .find("observeConfirmedStop();")
+        .expect("private Echo STOP must initiate observation after proof");
+    assert!(
+        confirm < observe,
+        "do not observe a confirmed STOP before the server"
+    );
     for marker in [
         "activeClientControl?.prepared_interrupt",
         "const fastProviderStop",
