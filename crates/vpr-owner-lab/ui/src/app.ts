@@ -1764,6 +1764,7 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
     throw error;
   }
   let source: AudioBufferSourceNode;
+  const duration = audio.pcm.length / (2 * audio.channels * audio.sample_rate_hz);
   try {
     const bytes = Uint8Array.from(audio.pcm);
     const view = new DataView(bytes.buffer);
@@ -1823,9 +1824,12 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
     clockPoll = null;
     if (context.onstatechange === onOutputState) context.onstatechange = null;
   };
+  let sourceEndsAt = 0;
   try {
     source.connect(context.destination);
-    source.start();
+    const sourceStartsAt = context.currentTime;
+    source.start(sourceStartsAt);
+    sourceEndsAt = sourceStartsAt + duration;
   } catch (error) {
     stopBrowserPlayback();
     // A running context can still fail to route or start the source after device loss.
@@ -1851,6 +1855,13 @@ const dispatchBrowserAudio = async (audio: BrowserAudioCommand, signal: AbortSig
   source.onended = () => {
     if (!isCurrent()) return;
     if (context.state === "closed") { onOutputState(); return; }
+    // A native ended event also fires for a stopped source. One render
+    // quantum of rounding is possible, but an unfinished phrase must never
+    // advance the canonical playback receipt.
+    if (context.currentTime + 128 / context.sampleRate < sourceEndsAt) {
+      failOutput("BROWSER_AUDIO_ENDED_EARLY");
+      return;
+    }
     browserPlaybackDetach?.();
     browserPlaybackDetach = null;
     void (async () => {

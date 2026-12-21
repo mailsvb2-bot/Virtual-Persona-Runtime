@@ -1380,6 +1380,7 @@ const dispatchBrowserAudio = async (audio, signal) => {
         throw error;
     }
     let source;
+    const duration = audio.pcm.length / (2 * audio.channels * audio.sample_rate_hz);
     try {
         const bytes = Uint8Array.from(audio.pcm);
         const view = new DataView(bytes.buffer);
@@ -1450,9 +1451,12 @@ const dispatchBrowserAudio = async (audio, signal) => {
         if (context.onstatechange === onOutputState)
             context.onstatechange = null;
     };
+    let sourceEndsAt = 0;
     try {
         source.connect(context.destination);
-        source.start();
+        const sourceStartsAt = context.currentTime;
+        source.start(sourceStartsAt);
+        sourceEndsAt = sourceStartsAt + duration;
     }
     catch (error) {
         stopBrowserPlayback();
@@ -1479,6 +1483,10 @@ const dispatchBrowserAudio = async (audio, signal) => {
             return;
         if (context.state === "closed") {
             onOutputState();
+            return;
+        }
+        if (context.currentTime + 128 / context.sampleRate < sourceEndsAt) {
+            failOutput("BROWSER_AUDIO_ENDED_EARLY");
             return;
         }
         browserPlaybackDetach?.();

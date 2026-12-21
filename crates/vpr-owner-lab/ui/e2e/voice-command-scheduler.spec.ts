@@ -310,7 +310,7 @@ test("browser retries with a fresh audio context after the output closes", async
   await expect(page).toHaveTitle("finished");
 });
 
-for (const mode of ["output closure", "output unlock timeout", "output unlock false success", "output start failure", "output routing failure", "output source failure", "output stall", "running clock stall", "brief output suspension", "delivery receipt stall", "finished receipt stall", "delivery receipt declined", "finished receipt declined"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
+for (const mode of ["output closure", "premature source end", "output unlock timeout", "output unlock false success", "output start failure", "output routing failure", "output source failure", "output stall", "running clock stall", "brief output suspension", "delivery receipt stall", "finished receipt stall", "delivery receipt declined", "finished receipt declined"] as const) test(`${mode} does not confirm unfinished browser playback and permits a fresh phrase`, async ({ page }) => {
   const built = readFileSync(new URL("../dist/app.js", import.meta.url), "utf8");
   const dispatcher = built.slice(built.indexOf("const stopBrowserPlayback"), built.indexOf("const voiceCommandScheduler"));
   await page.route("**/local-playback-fixture", route => route.fulfill({
@@ -398,6 +398,7 @@ for (const mode of ["output closure", "output unlock timeout", "output unlock fa
       document.querySelectorAll("button")[1].onclick = () => {
         if (${JSON.stringify(mode)} === "output unlock timeout") releaseFirstUnlock?.();
         else if (${JSON.stringify(mode)} === "output closure") void browserPlaybackContext.close();
+        else if (${JSON.stringify(mode)} === "premature source end") browserPlaybackSource.stop();
         else if (${JSON.stringify(mode)} === "running clock stall") {
           const last = browserPlaybackContext.currentTime;
           Object.defineProperty(browserPlaybackContext, "currentTime", { get: () => last });
@@ -439,6 +440,8 @@ for (const mode of ["output closure", "output unlock timeout", "output unlock fa
   }
   const interrupted = mode === "output closure"
     ? "client-delivery-sent:1 interrupted BROWSER_AUDIO_OUTPUT_CLOSED"
+    : mode === "premature source end"
+      ? "client-delivery-sent:1 interrupted BROWSER_AUDIO_ENDED_EARLY"
     : mode === "output stall" || mode === "running clock stall"
       ? "client-delivery-sent:1 interrupted BROWSER_AUDIO_OUTPUT_STALLED"
       : mode === "output unlock false success"
