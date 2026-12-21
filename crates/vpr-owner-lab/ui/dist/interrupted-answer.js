@@ -67,3 +67,27 @@ export const resumeWordOffset = (reply, utf16Cursor) => {
     }
     return Array.from(reply.slice(0, cursor)).length;
 };
+export const resumeSentenceOffset = (sentences, index) => index > 0 ? Array.from(sentences.slice(0, index).join(" ")).length + 1 : 0;
+export const suggestedResumeBookmark = (sentences, heardMillis, replayOffset) => {
+    const reply = sentences.join(" ");
+    const codepoints = Array.from(reply);
+    if (replayOffset !== null) {
+        const characterOffset = Math.min(Math.max(0, replayOffset), Math.max(0, codepoints.length - 1));
+        const utf16Cursor = codepoints.slice(0, characterOffset).join("").length;
+        let sentenceIndex = 0;
+        for (let i = 1; i < sentences.length; i += 1) {
+            if (resumeSentenceOffset(sentences, i) > characterOffset)
+                break;
+            sentenceIndex = i;
+        }
+        return { sentenceIndex, utf16Cursor, characterOffset };
+    }
+    const elapsed = Number.isFinite(heardMillis) ? heardMillis : 0;
+    const estimated = Math.min(Math.max(0, reply.length - 1), Math.max(0, Math.round(elapsed / 1000 * 11 - 10)));
+    const characterOffset = resumeWordOffset(reply, estimated) ?? 0;
+    return {
+        sentenceIndex: suggestedResumeSentence(sentences, elapsed),
+        utf16Cursor: codepoints.slice(0, characterOffset).join("").length,
+        characterOffset,
+    };
+};
