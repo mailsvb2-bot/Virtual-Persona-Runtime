@@ -1360,7 +1360,7 @@ const greetAfterFirstVideoFrame = async (): Promise<void> => {
   } catch {
     if (generation !== voiceDeliveryGeneration || evidenceSessionSequence !== sequence) return;
     // Even after a failed HTTP response, private Echo may have accepted audio.
-    const stopped = await api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest())
+    const stopped = await confirmCanonicalStop()
       .then(() => true, () => false);
     providerPlaybackInFlight = false;
     greetingPlaybackPending = false;
@@ -2996,7 +2996,7 @@ const finishMicrophoneTurn = async (): Promise<void> => {
   voiceCommandScheduler.interrupt();
           rt0PlaybackPending = false;
           updateControls();
-          await api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest()).catch(() => undefined);
+          await confirmCanonicalStop().catch(() => undefined);
         }
         if (activeVoiceEvidence?.requestSequence === requestSequence) {
           setStatus(deliveryFailure.message, "error");
@@ -3175,6 +3175,16 @@ const speak = async (): Promise<void> => {
   }
 };
 
+const confirmCanonicalStop = async (): Promise<void> => {
+  const acknowledgement = await api<unknown>("/api/avatar/interrupt", sessionEndRequest());
+  // A transport success or a JSON body from a fallback is not STOP proof.
+  // Leave the existing fail-closed revoke flow in charge of uncertain audio.
+  if (!acknowledgement || typeof acknowledgement !== "object"
+      || !("ok" in acknowledgement) || acknowledgement.ok !== true) {
+    throw new Error("CANONICAL_STOP_UNCONFIRMED");
+  }
+};
+
 const performInterruptAvatar = async (recordEvidence = true): Promise<boolean> => {
   const voice = activeVoiceEvidence;
   const requestSequenceForEvidence = recordEvidence && voice?.audioStarted && !voice.interrupted
@@ -3225,7 +3235,7 @@ const performInterruptAvatar = async (recordEvidence = true): Promise<boolean> =
     if (serverEchoStopAvailable()) {
       // Viewer cannot send did.interrupt. Use the private sender's epoch-fenced
       // server STOP even before voice events or after stale playback status.
-      await api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest());
+      await confirmCanonicalStop();
       rt0PlaybackPending = false;
       sessionState.setPlaybackId(null);
       greetingPlaybackPending = false;
@@ -3238,7 +3248,7 @@ const performInterruptAvatar = async (recordEvidence = true): Promise<boolean> =
       // Echo's viewer never publishes did.interrupt. An independent
       // server-owned STOP can run while STT/LLM holds the engine mutex.
       // A missing/failed server STOP throws and triggers fail-closed revoke.
-      await api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest());
+      await confirmCanonicalStop();
       rt0PlaybackPending = false;
       sessionState.setPlaybackId(null);
       observeConfirmedStop();
@@ -3247,7 +3257,7 @@ const performInterruptAvatar = async (recordEvidence = true): Promise<boolean> =
       return true;
     }
     const canonicalStop = voiceRequestInFlight
-      ? api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest())
+      ? confirmCanonicalStop()
       : null;
     // STOP and canonical cancellation run concurrently for interrupt latency.
     // If provider STOP rejects first, the pending cancellation promise still
@@ -3280,7 +3290,7 @@ const performInterruptAvatar = async (recordEvidence = true): Promise<boolean> =
       return true;
     }
     if (!voiceRequestInFlight) {
-      await api<{ ok: true }>("/api/avatar/interrupt", sessionEndRequest());
+      await confirmCanonicalStop();
       rt0PlaybackPending = false;
       observeConfirmedStop();
       updateControls();

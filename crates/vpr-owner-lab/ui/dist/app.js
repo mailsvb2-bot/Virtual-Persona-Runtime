@@ -1017,7 +1017,7 @@ const greetAfterFirstVideoFrame = async () => {
     catch {
         if (generation !== voiceDeliveryGeneration || evidenceSessionSequence !== sequence)
             return;
-        const stopped = await api("/api/avatar/interrupt", sessionEndRequest())
+        const stopped = await confirmCanonicalStop()
             .then(() => true, () => false);
         providerPlaybackInFlight = false;
         greetingPlaybackPending = false;
@@ -2532,7 +2532,7 @@ const finishMicrophoneTurn = async () => {
                     voiceCommandScheduler.interrupt();
                     rt0PlaybackPending = false;
                     updateControls();
-                    await api("/api/avatar/interrupt", sessionEndRequest()).catch(() => undefined);
+                    await confirmCanonicalStop().catch(() => undefined);
                 }
                 if (activeVoiceEvidence?.requestSequence === requestSequence) {
                     setStatus(deliveryFailure.message, "error");
@@ -2708,6 +2708,13 @@ const speak = async () => {
         }
     }
 };
+const confirmCanonicalStop = async () => {
+    const acknowledgement = await api("/api/avatar/interrupt", sessionEndRequest());
+    if (!acknowledgement || typeof acknowledgement !== "object"
+        || !("ok" in acknowledgement) || acknowledgement.ok !== true) {
+        throw new Error("CANONICAL_STOP_UNCONFIRMED");
+    }
+};
 const performInterruptAvatar = async (recordEvidence = true) => {
     const voice = activeVoiceEvidence;
     const requestSequenceForEvidence = recordEvidence && voice?.audioStarted && !voice.interrupted
@@ -2745,7 +2752,7 @@ const performInterruptAvatar = async (recordEvidence = true) => {
         : null;
     try {
         if (serverEchoStopAvailable()) {
-            await api("/api/avatar/interrupt", sessionEndRequest());
+            await confirmCanonicalStop();
             rt0PlaybackPending = false;
             sessionState.setPlaybackId(null);
             greetingPlaybackPending = false;
@@ -2755,7 +2762,7 @@ const performInterruptAvatar = async (recordEvidence = true) => {
             return true;
         }
         if (providerStopRequired && !clientReady) {
-            await api("/api/avatar/interrupt", sessionEndRequest());
+            await confirmCanonicalStop();
             rt0PlaybackPending = false;
             sessionState.setPlaybackId(null);
             observeConfirmedStop();
@@ -2764,7 +2771,7 @@ const performInterruptAvatar = async (recordEvidence = true) => {
             return true;
         }
         const canonicalStop = voiceRequestInFlight
-            ? api("/api/avatar/interrupt", sessionEndRequest())
+            ? confirmCanonicalStop()
             : null;
         void canonicalStop?.catch(() => undefined);
         if (fastProviderStop) {
@@ -2793,7 +2800,7 @@ const performInterruptAvatar = async (recordEvidence = true) => {
             return true;
         }
         if (!voiceRequestInFlight) {
-            await api("/api/avatar/interrupt", sessionEndRequest());
+            await confirmCanonicalStop();
             rt0PlaybackPending = false;
             observeConfirmedStop();
             updateControls();

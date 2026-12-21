@@ -454,3 +454,44 @@ for (const mode of ["output closure", "premature source end", "output unlock tim
   if (mode === "output unlock timeout") await control.click(); // old unlock resolves after interruption
   await expect(output).toHaveText(`${interrupted} client-delivery-sent:2 browser-playback-ended:2`);
 });
+
+test("owner STOP cannot offer continued use after a negative acknowledgement in an HTTP 200 response", async ({ page }) => {
+  const built = readFileSync(new URL("../dist/app.js", import.meta.url), "utf8");
+  const stop = built.slice(built.indexOf("const performInterruptAvatar"), built.indexOf("const interruptAvatar ="));
+  const helperStart = built.indexOf("const confirmCanonicalStop");
+  const helper = helperStart < 0 ? "" : built.slice(helperStart, built.indexOf("const performInterruptAvatar", helperStart));
+  await page.route("**/stop-ack-fixture", route => route.fulfill({
+    contentType: "text/html",
+    body: '<button>STOP</button><output></output><script type="module" src="/stop-ack-fixture.js"></script>',
+  }));
+  await page.route("**/stop-ack-fixture.js", route => route.fulfill({
+    contentType: "text/javascript",
+    body: `
+      const calls=[], out=document.querySelector("output");
+      const record=x=>{calls.push(x);out.textContent=calls.join(" ");};
+      let activeVoiceEvidence={audioStarted:true,requestSequence:1,interrupted:false},interruptEvidenceWatch=null,
+        providerPlaybackInFlight=true,voiceDeliveryGeneration=0,rt0PlaybackPending=true,greetingPlaybackPending=true,
+        textRequestInFlight=false,voiceRequestInFlight=false,activeClientControl=null;
+      const sessionState={backend:{session_state:"active"},realtime:{control:false},setPlaybackId:()=>{}};
+      const sessionEndRequest=()=>({expected_session_sequence:1});
+      const api=async path=>{
+        if(path==="/api/avatar/interrupt"){record("stop-200-negative");return {ok:false};}
+        if(path==="/api/session/revoke"){record("revoked");sessionState.backend.session_state="revoked";return {ok:true};}
+        throw Error(path);
+      };
+      const serverEchoStopAvailable=()=>true;
+      const setLocalAudioMuted=()=>record("silent"),stopBrowserPlayback=()=>{},refreshSessionEvidence=async()=>{},
+        updateControls=()=>{},syncStatus=async()=>{},setStatus=()=>{},broadcastSessionEgressFence=()=>record("fenced"),
+        closePeerTransport=()=>record("disconnected"), voiceCommandScheduler={hasPendingPlayback:true,interrupt(){}};
+      ${helper}
+      ${stop}
+      document.querySelector("button").onclick=async()=>{
+        record(await performInterruptAvatar()?"ready":"not-ready");
+        record(interruptEvidenceWatch?"evidence":"no-evidence");
+      };
+    `,
+  }));
+  await page.goto("/stop-ack-fixture");
+  await page.getByRole("button", { name: "STOP" }).click();
+  await expect(page.locator("output")).toHaveText("silent stop-200-negative fenced disconnected revoked not-ready no-evidence");
+});
