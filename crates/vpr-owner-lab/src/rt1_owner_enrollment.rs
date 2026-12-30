@@ -93,9 +93,24 @@ impl Rt1OwnerEnrollments {
     pub(crate) fn answer(
         &self,
         token: &str,
+        expected_question_claim_id: &str,
+        expected_answered_count: usize,
         answer: String,
     ) -> Result<OwnerCaptureSnapshot, String> {
         self.with_capture(token, |capture| {
+            // Correlate with the exact question the caller saw, while the
+            // canonical capture mutex is held. A second tab or delayed retry
+            // must not submit an answer to a different question.
+            let before = capture.snapshot();
+            if before.answered_count != expected_answered_count
+                || before
+                    .current_question
+                    .as_ref()
+                    .map(|question| question.claim_id.as_str())
+                    != Some(expected_question_claim_id)
+            {
+                return Err("RT1_CAPTURE_ANSWER_STALE".into());
+            }
             capture
                 .submit_answer(answer)
                 .map_err(|_| "RT1_CAPTURE_ANSWER_DENIED")?;
@@ -174,7 +189,12 @@ mod tests {
         assert!(enrollments.snapshot(&"0".repeat(64)).is_err());
         assert!(enrollments.snapshot("bad").is_err());
         let a_answered = enrollments
-            .answer(&a_token, "Owner A's personally reviewed answer".into())
+            .answer(
+                &a_token,
+                &a_start.current_question.as_ref().unwrap().claim_id,
+                a_start.answered_count,
+                "Owner A's personally reviewed answer".into(),
+            )
             .unwrap();
         assert_eq!(a_answered.answered_count, 1);
         let b_status = enrollments.snapshot(&b_token).unwrap();
@@ -182,6 +202,90 @@ mod tests {
         assert_eq!(enrollments.snapshot(&a_token).unwrap().answered_count, 1);
         assert!(enrollments.finish(&b_token).is_err());
         assert!(enrollments.approve(&b_token, "unknown-claim").is_err());
+    }
+
+    #[test]
+    fn same_question_in_two_tabs_must_not_advance_the_next_question() {
+        let enrollments = Rt1OwnerEnrollments::default();
+        let (token, start) = enrollments.begin("two-tab-owner".into()).unwrap();
+        let claim = start.current_question.as_ref().unwrap().claim_id.clone();
+        assert_eq!(enrollments.snapshot(&token).unwrap(), start);
+        let barrier = std::sync::Barrier::new(3);
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                barrier.wait();
+                enrollments.answer(
+                    &token,
+                    &claim,
+                    start.answered_count,
+                    "First tab answer".into(),
+                )
+            });
+            let b = scope.spawn(|| {
+                barrier.wait();
+                enrollments.answer(
+                    &token,
+                    &claim,
+                    start.answered_count,
+                    "Second tab answer".into(),
+                )
+            });
+            barrier.wait();
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let winner = match (a, b) {
+            (Ok(winner), Err(reason)) | (Err(reason), Ok(winner)) => {
+                assert_eq!(reason, "RT1_CAPTURE_ANSWER_STALE");
+                winner
+            }
+            _ => panic!("one and only one answer for a question must succeed"),
+        };
+        assert_eq!(winner.answered_count, 1);
+        assert_eq!(enrollments.snapshot(&token).unwrap(), winner);
+        assert_eq!(winner.claims.len(), 1);
+        assert_eq!(winner.claims[0].claim_id, claim);
+        assert!(matches!(
+            winner.claims[0].statement.as_str(),
+            "First tab answer" | "Second tab answer"
+        ));
+        let next = winner.current_question.as_ref().unwrap().claim_id.clone();
+        assert_ne!(next, claim);
+        assert!(
+            enrollments
+                .answer(&token, &claim, winner.answered_count, "Wrong claim".into())
+                .is_err()
+        );
+        assert!(
+            enrollments
+                .answer(&token, &next, 0, "Wrong count".into())
+                .is_err()
+        );
+        assert!(
+            enrollments
+                .answer(
+                    &"0".repeat(64),
+                    &next,
+                    winner.answered_count,
+                    "Foreign".into()
+                )
+                .is_err()
+        );
+        assert_eq!(enrollments.snapshot(&token).unwrap(), winner);
+        let second = enrollments
+            .answer(
+                &token,
+                &next,
+                winner.answered_count,
+                "Current second answer".into(),
+            )
+            .unwrap();
+        assert_eq!(second.answered_count, 2);
+        assert!(
+            enrollments
+                .answer(&token, &claim, 0, "Replay".into())
+                .is_err()
+        );
+        assert_eq!(enrollments.snapshot(&token).unwrap(), second);
     }
 
     #[test]
@@ -196,6 +300,8 @@ mod tests {
             enrollments
                 .answer(
                     &token,
+                    &question.claim_id,
+                    snapshot.answered_count,
                     format!("Owner-reviewed material for {}", question.claim_id),
                 )
                 .unwrap();

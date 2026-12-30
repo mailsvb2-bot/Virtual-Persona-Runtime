@@ -226,9 +226,16 @@ impl Rt1OwnerController {
     pub fn owner_registration_answer(
         &self,
         token: &str,
+        expected_question_claim_id: &str,
+        expected_answered_count: usize,
         answer: String,
     ) -> Result<crate::OwnerCaptureSnapshot, String> {
-        self.enrollments.answer(token, answer)
+        self.enrollments.answer(
+            token,
+            expected_question_claim_id,
+            expected_answered_count,
+            answer,
+        )
     }
 
     /// # Errors

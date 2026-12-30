@@ -245,6 +245,8 @@
     const explanation = {
       AUTH_REVOKED: "Доступ к разговору отозван. Подключитесь заново по действующему приглашению.",
       AUTH_EXPIRED: "Срок доступа истёк. Запросите новое приглашение.",
+      RT1_CAPTURE_ANSWER_STALE: "Вопрос уже изменился. Загрузите текущее состояние регистрации.",
+      RT1_CAPTURE_ANSWER_CONTEXT_REQUIRED: "Обновите страницу и загрузите текущее состояние регистрации.",
       AUTH_SCOPE_DENIED: "Для этого действия не хватает разрешений.",
       CONSENT_REQUIRED: "Для разговора необходимо согласие.",
       EGRESS_DENIED: "Отправка запроса этому провайдеру запрещена.",
@@ -495,7 +497,13 @@
   el("registration-submit").addEventListener("click", () => registrationMutation(async () => {
     const answer = el("registration-answer").value.trim();
     if (!answer) throw new Error("Ответ не может быть пустым.");
-    await mutateEnrollment("answer", { answer });
+    const claim = registrationSnapshot?.current_question?.claim_id;
+    const count = registrationSnapshot?.answered_count;
+    if (typeof claim !== "string" || !claim || !Number.isSafeInteger(count) || count < 0) {
+      throw new Error("Сначала загрузите текущий вопрос регистрации.");
+    }
+    await mutateEnrollment("answer", { answer, answer_contract_version: 1,
+      expected_question_claim_id: claim, expected_answered_count: count });
   }));
 
   el("registration-finish").addEventListener("click", () => registrationMutation(async () => {

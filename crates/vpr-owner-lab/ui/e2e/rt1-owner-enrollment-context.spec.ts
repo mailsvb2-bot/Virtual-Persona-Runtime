@@ -53,6 +53,8 @@ test("another answer is blocked after a lost response until canonical registrati
     return route.fulfill({ json: snapshot("owner-a", count) });
   });
   await page.route("**/api/rt1/owner/register/answer", route => {
+    expect(route.request().postDataJSON()).toEqual({ enrollment_token: A, answer: "answer one",
+      answer_contract_version: 1, expected_question_claim_id: first.claim_id, expected_answered_count: 0 });
     sent.push(route.request().postDataJSON().answer);
     count++;
     return route.fulfill({ status: 504, json: { code: "PROVIDER_TIMEOUT" } });
@@ -146,8 +148,11 @@ test("owner completes the existing enrollment API journey from begin through rev
   });
   let answers = 0;
   await page.route("**/api/rt1/owner/register/answer", route => {
-    expect(route.request().postDataJSON().enrollment_token).toBe(A);
-    actions.push(route.request().postDataJSON().answer);
+    const data = route.request().postDataJSON();
+    expect(data).toEqual({ enrollment_token: A, answer: answers === 0 ? "first answer" : "second answer",
+      answer_contract_version: 1, expected_question_claim_id: (answers === 0 ? first : second).claim_id,
+      expected_answered_count: answers });
+    actions.push(data.answer);
     answers++;
     return route.fulfill({ json: answers === 1 ? snapshot("owner-a", 1) : ownerCapture("answered") });
   });
@@ -189,4 +194,41 @@ test("owner completes the existing enrollment API journey from begin through rev
   await expect(page.locator("#owner-token")).toHaveValue(OWNER_TOKEN);
   await expect(page.locator("#owner-state")).toContainText("owner-a");
   expect(actions).toEqual(["begin", "first answer", "second answer", "finish", "approve", "complete", "owner-status"]);
+});
+
+
+test("stale question response requires an explicit current status before another answer", async ({ page }) => {
+  let count = 0;
+  let requests = 0;
+  await page.route("**/api/rt1/owner/register/status", route => route.fulfill({ json: snapshot("owner-a", count) }));
+  await page.route("**/api/rt1/owner/register/answer", route => {
+    const data = route.request().postDataJSON();
+    requests++;
+    if (requests === 1) {
+      expect(data).toEqual({ enrollment_token: A, answer: "old answer", answer_contract_version: 1,
+        expected_question_claim_id: first.claim_id, expected_answered_count: 0 });
+      count = 1; // Another tab advanced the canonical question before this request.
+      return route.fulfill({ status: 409, json: { code: "RT1_CAPTURE_ANSWER_STALE" } });
+    }
+    expect(data).toEqual({ enrollment_token: A, answer: "new answer", answer_contract_version: 1,
+      expected_question_claim_id: second.claim_id, expected_answered_count: 1 });
+    count = 2;
+    return route.fulfill({ json: {...snapshot("owner-a", 2), current_question: null} });
+  });
+  await open(page);
+  await page.locator("#registration-token").fill(A);
+  await page.locator("#registration-status").click();
+  await expect(page.locator("#registration-question")).toHaveText(first.prompt);
+  await page.locator("#registration-answer").fill("old answer");
+  await page.locator("#registration-submit").click();
+  await expect(page.locator("#registration-status")).toBeEnabled();
+  await expect(page.locator("#registration-submit")).toBeDisabled();
+  await expect(page.locator("#registration-answer")).toHaveValue("");
+  expect(requests).toBe(1);
+  await page.locator("#registration-status").click();
+  await expect(page.locator("#registration-question")).toHaveText(second.prompt);
+  await page.locator("#registration-answer").fill("new answer");
+  await page.locator("#registration-submit").click();
+  await expect(page.locator("#registration-finish")).toBeEnabled();
+  expect(requests).toBe(2);
 });
