@@ -35,9 +35,18 @@ async function join(context: BrowserContext, invite: string, key?: string) {
   await page.goto(base + "/rt1", {waitUntil:"domcontentloaded",timeout:30_000});
   await page.locator("#visitor-token").fill(invite);
   await page.locator("#consent").check();
-  if (key) await page.locator("#memory-token").fill(key);
+  if (key) {
+    await expect(page.locator("#memory-panel")).toBeVisible();
+    await expect(page.locator("#memory-token")).toBeEnabled();
+    await page.locator("#memory-token").fill(key);
+  }
+  const startedRequest = page.waitForRequest(request =>
+    request.method() === "POST" && new URL(request.url()).pathname === "/api/rt1/visitor/start",
+    {timeout:30_000});
   const started = page.waitForResponse(response => new URL(response.url()).pathname === "/api/rt1/visitor/start", {timeout:30_000});
   await page.locator("#join").click();
+  // Compare as a boolean so even synthetic keys are not emitted in assertions.
+  expect((await startedRequest).postDataJSON().memory_token === key).toBe(true);
   const response = await started;
   expect(response.ok()).toBeTruthy();
   const id = String((await response.json()).session_id);

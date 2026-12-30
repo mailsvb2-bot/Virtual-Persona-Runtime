@@ -54,6 +54,8 @@
     el("copy-invite").disabled = true;
   }
   let csrf = "";
+  let bootstrapRequest = null;
+  let memoryConfigured = false;
   let peer = null;
   let liveKitRoom = null;
   let liveKitAudioTrack = null;
@@ -262,16 +264,43 @@
     return explanation[code] ? explanation[code] + " (" + code + ")" : code;
   }
 
-  async function api(path, data, signal) {
-    if (!csrf) {
-      const boot = await fetch(visitorOnly ? "/api/rt1/visitor/bootstrap" : "/api/bootstrap", { cache: "no-store" });
+  // The same scope-specific bootstrap owns CSRF and the optional memory
+  // capability for both the initial page and every subsequent API call.
+  // Never create a sender before a visitor has seen the confirmed controls.
+  function ensureBootstrap() {
+    if (csrf) return Promise.resolve();
+    if (bootstrapRequest) return bootstrapRequest;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    bootstrapRequest = (async () => {
+      const boot = await fetch(visitorOnly ? "/api/rt1/visitor/bootstrap" : "/api/bootstrap", {
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal
+      });
       if (!boot.ok) throw new Error("Не удалось получить защиту сессии.");
       const payload = await boot.json();
+      if (typeof payload?.csrf_token !== "string" || !payload.csrf_token.trim() || pageHidden || controller.signal.aborted) {
+        throw new Error("Не удалось получить защиту сессии.");
+      }
       csrf = payload.csrf_token;
-      const configured = payload.rt1_memory_configured === true;
-      el("memory-panel").hidden = !configured;
-      el("memory-admin-refresh").hidden = !configured;
-    }
+      memoryConfigured = payload.rt1_memory_configured === true;
+      el("memory-panel").hidden = !memoryConfigured;
+      el("memory-admin-refresh").hidden = !memoryConfigured || visitorOnly;
+    })().catch(() => {
+      // Fixed safe error, never echo a response or private request details.
+      throw new Error("Не удалось проверить настройки разговора. Повторите проверку.");
+    }).finally(() => {
+      clearTimeout(timeout);
+      bootstrapRequest = null;
+      renderVisitorActions();
+    });
+    renderVisitorActions();
+    return bootstrapRequest;
+  }
+
+  async function api(path, data, signal) {
+    await ensureBootstrap();
     const response = await fetch(path, {
       method: "POST",
       cache: "no-store",
@@ -303,7 +332,7 @@
   }
 
   function renderVisitorActions() {
-    el("join").disabled = ownerBusy || stopping || Boolean(sessionId) || pageHidden;
+    el("join").disabled = ownerBusy || stopping || Boolean(sessionId) || pageHidden || Boolean(bootstrapRequest);
     // Local terminal intent is never serialized behind an unrelated owner or memory HTTP response.
     el("leave").disabled = !sessionId || stopping || pageHidden;
     el("speak").disabled = ownerBusy || !sessionId || stopping || pageHidden || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
@@ -1349,14 +1378,22 @@
   }
 
   el("join").addEventListener("click", () => busy(async () => {
-    if (sessionId) return;
+    if (sessionId || pageHidden) return;
+    if (!csrf) {
+      // A retry only refreshes capability. The visitor must deliberately
+      // start again after seeing whether a personal memory key is available.
+      await ensureBootstrap();
+      if (!pageHidden) message("Настройки проверены. При необходимости введите личный ключ и начните разговор.");
+      return;
+    }
     if (!el("consent").checked) throw new Error("Необходимо согласие на сессию.");
     const visitor_token = el("visitor-token").value.trim();
     if (!visitor_token) throw new Error("Введите код приглашения.");
     invalidateMemorySession();
     clearAudioUnlock();
     message("Устанавливается защищённое медиасоединение…");
-    const start = await api("/api/rt1/visitor/start", { visitor_token, consent: true, memory_token: el("memory-token").value.trim() || undefined });
+    const memory_token = memoryConfigured ? el("memory-token").value.trim() || undefined : undefined;
+    const start = await api("/api/rt1/visitor/start", { visitor_token, consent: true, memory_token });
     const joinedId = start.session_id;
     sessionId = joinedId;
     // The tab may have left while CREATE was still in flight and no session
@@ -1555,6 +1592,7 @@
     read?.abort();
   }
   function memoryContext(privacy = false) {
+    if (!memoryConfigured) throw new Error("Память в этом интерфейсе недоступна.");
     if (!sessionId || stopping || pageHidden || (!privacy && turnDeliveryUncertain)) {
       throw new Error("Сначала подключитесь к аватару.");
     }
@@ -1740,6 +1778,7 @@
 
   // Owner-authorized, aggregate-only memory status; no visitor secrets exposed.
   el("memory-admin-refresh").addEventListener("click", () => busy(async () => {
+    if (!memoryConfigured || visitorOnly) throw new Error("Память в этом интерфейсе недоступна.");
     const owner_token = el("owner-token").value.trim();
     if (!owner_token) throw new Error("Введите ключ владельца.");
     const data = await api("/api/rt1/owner/memory/admin", { owner_token });
@@ -1750,9 +1789,11 @@
   // All handlers above must be installed before the UI is actionable.
   // This is a readiness receipt for the existing single RT1 script, NOT
   // provider/media admission and not permission to reopen a revoked sender.
-  for (const id of ["join", "unlock-audio"]) {
-    el(id).disabled = false;
-  }
+  el("unlock-audio").disabled = false;
   renderOwnerControls();
+  renderVisitorActions();
   status.dataset.rt1Ready = "true";
+  void ensureBootstrap().catch(error => {
+    if (!pageHidden && !ownerBusy) message(error.message, true);
+  });
 })();

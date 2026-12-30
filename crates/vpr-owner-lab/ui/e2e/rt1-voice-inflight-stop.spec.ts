@@ -1228,3 +1228,98 @@ test("memory STOP priority bounds hung rotate without claiming key success or re
     expect(rotates).toBe(1);expect(closes).toBe(1);
   }finally{release();}
 });
+
+// Fresh-page capability admission uses the actual browser script. These
+// mocked transports only prove the UI/START request; actual PostgreSQL and
+// dual-track sender acceptance remains the real memory journey.
+test("RT1 waits for positive memory capability before first START", async ({ page }) => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let bootstraps = 0;
+  let starts = 0;
+  let submittedKey = false;
+  const key = "a".repeat(64);
+  await page.route("**/api/bootstrap", async route => {
+    bootstraps++;
+    await gate;
+    await route.fulfill({ json: { csrf_token: "test", rt1_memory_configured: true } });
+  });
+  await page.route("**/api/rt1/visitor/start", route => {
+    starts++;
+    submittedKey = route.request().postDataJSON().memory_token === key;
+    return route.fulfill({ status: 403, json: { code: "RT1_VISITOR_START_DENIED" } });
+  });
+  await page.goto("/rt1");
+  await expect(page.locator("#status")).toHaveAttribute("data-rt1-ready", "true");
+  await expect.poll(() => bootstraps).toBe(1);
+  await expect(page.locator("#join")).toBeDisabled();
+  await expect(page.locator("#memory-panel")).toBeHidden();
+  expect(starts).toBe(0);
+  release();
+  await expect(page.locator("#memory-panel")).toBeVisible();
+  await expect(page.locator("#memory-token")).toBeEnabled();
+  await page.locator("#memory-token").fill(key);
+  await page.locator("#visitor-token").fill("fixture-invite");
+  await page.locator("#consent").check();
+  await page.locator("#join").click();
+  await expect.poll(() => starts).toBe(1);
+  expect(submittedKey).toBe(true);
+  expect(bootstraps).toBe(1);
+});
+
+test("RT1 unavailable memory never sends a stale hidden credential", async ({ page }) => {
+  let starts = 0;
+  let omittedKey = false;
+  await page.route("**/api/bootstrap", route =>
+    route.fulfill({ json: { csrf_token: "test", rt1_memory_configured: false } }));
+  await page.route("**/api/rt1/visitor/start", route => {
+    starts++;
+    omittedKey = !Object.hasOwn(route.request().postDataJSON(), "memory_token");
+    return route.fulfill({ status: 403, json: { code: "RT1_VISITOR_START_DENIED" } });
+  });
+  await page.goto("/rt1");
+  await expect(page.locator("#status")).toHaveAttribute("data-rt1-ready", "true");
+  await expect(page.locator("#join")).toBeEnabled();
+  await expect(page.locator("#memory-panel")).toBeHidden();
+  // Defensive test only: browser state may retain a value without capability.
+  await page.locator("#memory-token").evaluate((input: HTMLInputElement) => {
+    input.value = "b".repeat(64);
+  });
+  await page.locator("#visitor-token").fill("fixture-invite");
+  await page.locator("#consent").check();
+  await page.locator("#join").click();
+  await expect.poll(() => starts).toBe(1);
+  expect(omittedKey).toBe(true);
+});
+
+test("RT1 retry verifies capability without automatically starting media", async ({ page }) => {
+  let bootstraps = 0;
+  let starts = 0;
+  let submittedKey = false;
+  const key = "c".repeat(64);
+  await page.route("**/api/bootstrap", route => {
+    bootstraps++;
+    return route.fulfill({ json: bootstraps === 1 ?
+      { csrf_token: "", rt1_memory_configured: true } :
+      { csrf_token: "test", rt1_memory_configured: true } });
+  });
+  await page.route("**/api/rt1/visitor/start", route => {
+    starts++;
+    submittedKey = route.request().postDataJSON().memory_token === key;
+    return route.fulfill({ status: 403, json: { code: "RT1_VISITOR_START_DENIED" } });
+  });
+  await page.goto("/rt1");
+  await expect(page.locator("#status")).toContainText("Повторите проверку");
+  await expect(page.locator("#memory-panel")).toBeHidden();
+  await page.locator("#visitor-token").fill("fixture-invite");
+  await page.locator("#consent").check();
+  await page.locator("#join").click();
+  await expect(page.locator("#status")).toContainText("Настройки проверены");
+  await expect(page.locator("#memory-panel")).toBeVisible();
+  expect(bootstraps).toBe(2);
+  expect(starts).toBe(0);
+  await page.locator("#memory-token").fill(key);
+  await page.locator("#join").click();
+  await expect.poll(() => starts).toBe(1);
+  expect(submittedKey).toBe(true);
+});
