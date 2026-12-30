@@ -901,3 +901,68 @@ test("cancelled voice transport evidence cannot accept a successful response or 
     await page.unroute("**" + endpoint);
   }
 });
+
+for (const mode of ["rejected", "invalid receipt", "lost reply"] as const) test(`visitor ${mode} interrupt keeps both turn types fenced until canonical close`, async ({ page }) => {
+  await stubVisitorMicrophone(page);
+  if (mode === "lost reply") await page.clock.install();
+  await page.route("**/api/bootstrap", route => route.fulfill({ json: { csrf_token: "test" } }));
+  let joins = 0;
+  await page.route("**/api/rt1/visitor/start", route => route.fulfill({ json: {
+    session_id: "visitor-" + ++joins, voice_enabled: true,
+    signal: { transport: { kind: "live_kit", server_url: "wss://example.test", token: "scoped" } },
+  } }));
+  await page.route("**/api/rt1/visitor/status", route => route.fulfill({ json: { active: true } }));
+  let interruptCalls = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/rt1/visitor/interrupt", async route => {
+    interruptCalls++;
+    if (mode === "rejected") return route.fulfill({ status: 502, json: { code: "RT1_VISITOR_INTERRUPT_STOP_UNCONFIRMED" } });
+    if (mode === "invalid receipt") return route.fulfill({ json: { ok: false, remote_video_stop_confirmed: true } });
+    await pending;
+    await route.fulfill({ json: { ok: true, remote_video_stop_confirmed: false } }).catch(() => {});
+  });
+  const closeIDs: string[] = [];
+  await page.route("**/api/rt1/visitor/close", route => {
+    closeIDs.push(route.request().postDataJSON().session_id);
+    return route.fulfill({ json: { active: false, remote_stop_confirmed: true } });
+  });
+  let textCalls = 0;
+  await page.route("**/api/rt1/visitor/text", route => {
+    textCalls++;
+    return route.fulfill({ json: { reply: "Новый ответ" } });
+  });
+  const status = page.locator("#status"), join = page.locator("#join"), leave = page.locator("#leave");
+  try {
+    await page.goto("/rt1");
+    await page.locator("#visitor-token").fill("invite");
+    await page.locator("#consent").check();
+    await join.click();
+    await expect(page.locator("#speak")).toBeEnabled();
+    await expect(page.locator("#send-text")).toBeEnabled();
+    await page.locator("#interrupt").click();
+    await expect.poll(() => interruptCalls).toBe(1);
+    if (mode === "lost reply") await page.clock.fastForward(30_001);
+    await expect(leave).toBeEnabled();
+    await expect(page.locator("#speak")).toBeDisabled();
+    await expect(page.locator("#send-text")).toBeDisabled();
+    await expect(join).toBeDisabled();
+    await expect(status).toContainText("Остановка не подтверждена");
+    await expect(status).not.toContainText("Удалённая остановка аудио и видео подтверждена");
+    await page.locator("#visitor-text").fill("Запрос до подтверждения STOP");
+    // Check the handler's own fence as well as button enablement.
+    await page.locator("#send-text").dispatchEvent("click");
+    expect(textCalls).toBe(0);
+    await leave.click();
+    await expect(status).toContainText("Звонок завершён");
+    expect(closeIDs).toEqual(["visitor-1"]);
+    await join.click();
+    await expect(page.locator("#send-text")).toBeEnabled();
+    await page.locator("#visitor-text").fill("Новый вопрос");
+    await page.locator("#send-text").click();
+    await expect(page.locator("#speech-result")).toContainText("Новый ответ");
+    expect(textCalls).toBe(1);
+    release();
+    await expect(status).not.toContainText("Ответ прерван");
+  } finally { release(); }
+});

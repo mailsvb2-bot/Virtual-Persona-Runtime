@@ -60,6 +60,7 @@
   let liveKitVideoTrack = null;
   let sessionId = null;
   let stopping = false;
+  const STOP_REPLY_TIMEOUT_MS = 30_000;
   let checking = null;
   let microphone = null;
   let voiceEnabled = false;
@@ -1093,15 +1094,28 @@
     voiceRequestEpoch += 1;
     disconnectMicrophone();
     let stopped;
+    // Match the existing close receipt deadline. Aborting only this HTTP
+    // wait is not evidence that the remote sender has stopped.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), STOP_REPLY_TIMEOUT_MS);
     try {
-      stopped = await api("/api/rt1/visitor/interrupt", { session_id: id });
+      stopped = await api("/api/rt1/visitor/interrupt", { session_id: id }, controller.signal);
+      if (stopped?.ok !== true || typeof stopped.remote_video_stop_confirmed !== "boolean") {
+        throw new Error("RT1_VISITOR_INTERRUPT_RECEIPT_INVALID");
+      }
     } catch (error) {
-      // A failed STOP cannot authorize another microphone upload.
-      voiceEnabled = false;
-      el("speak").disabled = true;
-      throw error;
+      // A late result must not alter an already closed or superseded session.
+      if (sessionId !== id || stopping || pageHidden) return;
+      // An uncertain interrupt is a terminal local media fence, exactly as
+      // an uncertain close. Neither typed nor microphone turns may resume
+      // until the canonical close route confirms the same remote session.
+      fenceVisitorTurnsForClose();
+      const detail = controller.signal.aborted ? "" : " " + String(error.message || error);
+      throw new Error("Остановка не подтверждена. Нажмите «Завершить разговор», чтобы проверить остановку аудио и видео." + detail);
+    } finally {
+      clearTimeout(timer);
     }
-    if (sessionId === id && !stopping) {
+    if (sessionId === id && !stopping && !pageHidden) {
       if (stopped.remote_video_stop_confirmed === true) {
         // This STOP closes the whole worker session. Keep its identity for
         // close, but do not allow either typed or microphone turns.
@@ -1219,7 +1233,7 @@
     const controller = new AbortController();
     // A lost response is not a remote STOP receipt. Bound the browser's
     // wait, retain the exact retry identity and never reopen the old session.
-    const timer = setTimeout(() => controller.abort(), 30_000);
+    const timer = setTimeout(() => controller.abort(), STOP_REPLY_TIMEOUT_MS);
     try {
       const receipt = await api("/api/rt1/visitor/close", { session_id: id }, controller.signal);
       if (receipt?.remote_stop_confirmed !== true || receipt.active === true) {
