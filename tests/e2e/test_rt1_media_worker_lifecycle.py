@@ -1,5 +1,5 @@
 """Deterministic worker lifecycle races; no claim of actual RTP playback."""
-import importlib.util
+import sys
 import tempfile
 import threading
 import time
@@ -8,13 +8,14 @@ from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location(
-    "rt1_media_worker_lifecycle", ROOT / "scripts" / "rt1_media_worker_lifecycle.py"
-)
-mod = importlib.util.module_from_spec(SPEC)
-import sys
-sys.modules[SPEC.name] = mod
-SPEC.loader.exec_module(mod)
+sys.path.insert(0, str(ROOT / "scripts"))
+
+# Import the canonical module instead of exec-ing a second copy under the same
+# name: replacing sys.modules[...] gives other tests that share this process a
+# different StopReceipt/MediaLifecycle class than the one the worker backend
+# imported, and dataclass equality between the two copies is always False.
+from rt1_aiortc_backend import StopReceipt as SenderStopReceipt
+import rt1_media_worker_lifecycle as mod
 
 
 class Sender:
@@ -50,6 +51,9 @@ class Sender:
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_worker_and_sender_share_canonical_stop_receipt(self):
+        self.assertIs(SenderStopReceipt, mod.StopReceipt)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "media.sqlite"

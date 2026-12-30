@@ -163,4 +163,42 @@ test("RT1 owner cannot publish a D-ID fixture invitation without confirmed remot
   });
   expect(blockedB.status).toBe(503);
   expect(blockedB.body).not.toHaveProperty("visitor_token");
+
+  // Two tabs may hold the same authenticated enrollment and question.
+  // The actual server must consume that question at most once, even when
+  // the two requests race; invalid and legacy uncorrelated bodies cannot
+  // attach an answer to a later claim.
+  const concurrent = await call("/api/rt1/owner/register/begin", { persona_id: "canonical-e2e-two-tabs" });
+  expect(concurrent.status).toBe(201);
+  const enrollment_token = String(concurrent.body.enrollment_token);
+  const initial = concurrent.body.capture;
+  const context = { enrollment_token, answer_contract_version: 1,
+    expected_question_claim_id: initial.current_question.claim_id,
+    expected_answered_count: initial.answered_count };
+  const results = await Promise.all(["First tab answer", "Second tab answer"].map(answer =>
+    call("/api/rt1/owner/register/answer", { ...context, answer })));
+  expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  expect(results.find(r => r.status === 409)?.body.code).toBe("RT1_CAPTURE_ANSWER_STALE");
+  const readEnrollment = () => call("/api/rt1/owner/register/status", { enrollment_token });
+  const winner = (await readEnrollment()).body;
+  expect(winner).toEqual(results.find(r => r.status === 200)?.body);
+  expect(winner.answered_count).toBe(1);
+  expect(winner.claims).toHaveLength(1);
+  expect(winner.claims[0].claim_id).toBe(context.expected_question_claim_id);
+  expect(["First tab answer", "Second tab answer"]).toContain(winner.claims[0].statement);
+  const current = { ...context, expected_question_claim_id: winner.current_question.claim_id, expected_answered_count: 1 };
+  for(const payload of [
+    { ...context, answer: "stale replay" },
+    { ...current, expected_question_claim_id: context.expected_question_claim_id, answer: "wrong claim" },
+    { ...current, expected_answered_count: 0, answer: "wrong count" },
+    { ...current, answer_contract_version: 0, answer: "old protocol" },
+    { enrollment_token, answer: "uncorrelated legacy" },
+  ]) {
+    const denied = await call("/api/rt1/owner/register/answer", payload);
+    expect([400,409]).toContain(denied.status);
+    expect((await readEnrollment()).body).toEqual(winner);
+  }
+  const next = await call("/api/rt1/owner/register/answer", { ...current, answer: "Current second answer" });
+  expect(next.status).toBe(200);
+  expect(next.body.answered_count).toBe(2);
 });

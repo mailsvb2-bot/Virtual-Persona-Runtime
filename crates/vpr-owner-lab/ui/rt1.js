@@ -54,26 +54,31 @@
     el("copy-invite").disabled = true;
   }
   let csrf = "";
+  let bootstrapRequest = null;
+  let memoryConfigured = false;
   let peer = null;
   let liveKitRoom = null;
   let liveKitAudioTrack = null;
   let liveKitVideoTrack = null;
   let sessionId = null;
   let stopping = false;
+  const STOP_REPLY_TIMEOUT_MS = 30_000;
   let checking = null;
   let microphone = null;
   let voiceEnabled = false;
-  let voiceInFlight = false;
+  let voiceController = null;
+  const voiceInFlight = () => voiceController !== null;
   let textInFlight = false;
   // A timed-out HTTP request is not evidence that server-side TTS/PCM stopped.
   // Keep the session closed to new turns until explicit remote STOP/close.
-  let textDeliveryUncertain = false;
+  let turnDeliveryUncertain = false;
   let textController = null;
   let textRequestEpoch = 0;
   let microphonePending = false;
   let microphoneRequest = 0;
   let voiceRequestEpoch = 0;
   let pageHidden = false;
+  let audioUnlockRequest = null;
   // A status response is only valid for the exact owner key that requested it.
   // This is a read-only projection of the ONE canonical workspace, not a
   // browser-side authority or a second PersonaVersion.
@@ -208,6 +213,7 @@
       // No raw media, token, or cached readiness is persisted in the browser.
       if (snapshot.publication_status !== "published") clearOwnerInvite();
       renderOwnerControls();
+      return { token, epoch, snapshot };
     } catch (error) {
       if (epoch !== ownerStatusEpoch || el("owner-token").value.trim() !== token) return;
       ownerSnapshot = null;
@@ -242,6 +248,8 @@
     const explanation = {
       AUTH_REVOKED: "Доступ к разговору отозван. Подключитесь заново по действующему приглашению.",
       AUTH_EXPIRED: "Срок доступа истёк. Запросите новое приглашение.",
+      RT1_CAPTURE_ANSWER_STALE: "Вопрос уже изменился. Загрузите текущее состояние регистрации.",
+      RT1_CAPTURE_ANSWER_CONTEXT_REQUIRED: "Обновите страницу и загрузите текущее состояние регистрации.",
       AUTH_SCOPE_DENIED: "Для этого действия не хватает разрешений.",
       CONSENT_REQUIRED: "Для разговора необходимо согласие.",
       EGRESS_DENIED: "Отправка запроса этому провайдеру запрещена.",
@@ -257,16 +265,43 @@
     return explanation[code] ? explanation[code] + " (" + code + ")" : code;
   }
 
-  async function api(path, data, signal) {
-    if (!csrf) {
-      const boot = await fetch(visitorOnly ? "/api/rt1/visitor/bootstrap" : "/api/bootstrap", { cache: "no-store" });
+  // The same scope-specific bootstrap owns CSRF and the optional memory
+  // capability for both the initial page and every subsequent API call.
+  // Never create a sender before a visitor has seen the confirmed controls.
+  function ensureBootstrap() {
+    if (csrf) return Promise.resolve();
+    if (bootstrapRequest) return bootstrapRequest;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    bootstrapRequest = (async () => {
+      const boot = await fetch(visitorOnly ? "/api/rt1/visitor/bootstrap" : "/api/bootstrap", {
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal
+      });
       if (!boot.ok) throw new Error("Не удалось получить защиту сессии.");
       const payload = await boot.json();
+      if (typeof payload?.csrf_token !== "string" || !payload.csrf_token.trim() || pageHidden || controller.signal.aborted) {
+        throw new Error("Не удалось получить защиту сессии.");
+      }
       csrf = payload.csrf_token;
-      const configured = payload.rt1_memory_configured === true;
-      el("memory-panel").hidden = !configured;
-      el("memory-admin-refresh").hidden = !configured;
-    }
+      memoryConfigured = payload.rt1_memory_configured === true;
+      el("memory-panel").hidden = !memoryConfigured;
+      el("memory-admin-refresh").hidden = !memoryConfigured || visitorOnly;
+    })().catch(() => {
+      // Fixed safe error, never echo a response or private request details.
+      throw new Error("Не удалось проверить настройки разговора. Повторите проверку.");
+    }).finally(() => {
+      clearTimeout(timeout);
+      bootstrapRequest = null;
+      renderVisitorActions();
+    });
+    renderVisitorActions();
+    return bootstrapRequest;
+  }
+
+  async function api(path, data, signal) {
+    await ensureBootstrap();
     const response = await fetch(path, {
       method: "POST",
       cache: "no-store",
@@ -276,7 +311,11 @@
       signal
     });
     const payload = await response.json();
-    if (!response.ok) throw new Error(userError(payload.code || "Ошибка сервера"));
+    if (!response.ok) {
+      const error = new Error(userError(payload.code || "Ошибка сервера"));
+      error.httpStatus = response.status;
+      throw error;
+    }
     return payload;
   }
 
@@ -293,10 +332,20 @@
     }).catch(() => {});
   }
 
+  function renderVisitorActions() {
+    el("join").disabled = ownerBusy || stopping || Boolean(sessionId) || pageHidden || Boolean(bootstrapRequest);
+    // Local terminal intent is never serialized behind an unrelated owner or memory HTTP response.
+    el("leave").disabled = !sessionId || stopping || pageHidden;
+    el("speak").disabled = ownerBusy || !sessionId || stopping || pageHidden || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
+    el("interrupt").disabled = ownerBusy || !sessionId || stopping || pageHidden || (!voiceEnabled && !textInFlight) || microphonePending;
+    el("send-text").disabled = ownerBusy || !sessionId || stopping || pageHidden || textInFlight || voiceInFlight() || turnDeliveryUncertain;
+  }
+
   async function busy(task) {
     if (ownerBusy) return;
     ownerBusy = true;
     buttons.forEach((id) => { el(id).disabled = true; });
+    renderVisitorActions();
     if (!visitorOnly) {
       ["registration-begin", "registration-status", "registration-submit",
        "registration-finish", "registration-complete"].forEach((id) => { el(id).disabled = true; });
@@ -317,12 +366,7 @@
       el("copy-invite").disabled = visitorOnly || !el("invite-link").value ||
         !ownerSnapshot || ownerSnapshotToken !== el("owner-token").value.trim() ||
         ownerSnapshot.publication_status !== "published";
-      el("join").disabled = Boolean(sessionId);
-      el("leave").disabled = !sessionId;
-      // A concurrent owner action must not re-enable capture while a voice turn is pending.
-      el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight || microphonePending || textDeliveryUncertain;
-      el("interrupt").disabled = !sessionId || stopping || pageHidden || (!voiceEnabled && !textInFlight) || microphonePending;
-      el("send-text").disabled = !sessionId || stopping || pageHidden || textInFlight || voiceInFlight || textDeliveryUncertain;
+      renderVisitorActions();
     }
   }
 
@@ -336,6 +380,60 @@
   // No localStorage, second account registry, or public media permissions.
   if (visitorOnly) el("owner-registration").hidden = true;
   let registrationSnapshot = null;
+  let registrationSnapshotToken = "";
+  let registrationEpoch = 0;
+
+  function enrollmentContext() {
+    return { token: enrollmentToken(), epoch: registrationEpoch };
+  }
+  function enrollmentIsCurrent(context) {
+    return context.epoch === registrationEpoch &&
+      context.token === el("registration-token").value.trim();
+  }
+  function clearRegistration() {
+    registrationEpoch += 1;
+    el("registration-answer").value = "";
+    renderRegistration(null);
+  }
+
+  // Mutating interview steps carry a single-use answer/claim/version and the
+  // final response contains a one-time owner credential. Keep the identity
+  // and draft stable until that request finishes; read-only status may be
+  // superseded by manual entry of another enrollment bearer.
+  function registrationMutation(task, protectOwner = false) {
+    return busy(async () => {
+      const ids = ["registration-token", "registration-persona-id",
+        "registration-detailed-behavior", "registration-answer"];
+      if (protectOwner) ids.push("owner-token");
+      const previous = ids.map(id => [id, el(id).disabled]);
+      previous.forEach(([id]) => { el(id).disabled = true; });
+      try { await task(); }
+      finally { previous.forEach(([id, disabled]) => { el(id).disabled = disabled; }); }
+    });
+  }
+
+  // The canonical enrollment owner may consume a mutation before its reply
+  // reaches this browser. Never offer the previous question for retransmission
+  // until the user has obtained the authoritative status again.
+  async function mutateEnrollment(path, fields = {}) {
+    const context = enrollmentContext();
+    if (!registrationSnapshot || registrationSnapshotToken !== context.token) {
+      throw new Error("Сначала загрузите состояние регистрации.");
+    }
+    try {
+      const snapshot = await api("/api/rt1/owner/register/" + path, {
+        enrollment_token: context.token, ...fields
+      });
+      if (!enrollmentIsCurrent(context)) return false;
+      el("registration-answer").value = "";
+      renderRegistration(snapshot, context.token);
+      return true;
+    } catch (error) {
+      if (!enrollmentIsCurrent(context)) return false;
+      clearRegistration();
+      throw new Error("Действие не подтверждено. Продолжите регистрацию после проверки состояния. " + String(error.message || error));
+    }
+  }
 
   function enrollmentToken() {
     const token = el("registration-token").value.trim();
@@ -345,16 +443,22 @@
     return token;
   }
 
-  function renderRegistration(snapshot) {
+  function renderRegistration(snapshot, token = registrationSnapshotToken) {
+    const currentToken = el("registration-token").value.trim();
+    if (!snapshot || !token || currentToken !== token) {
+      snapshot = null;
+      token = "";
+    }
     registrationSnapshot = snapshot;
-    const hasToken = /^[a-fA-F0-9]{64}$/.test(el("registration-token").value.trim());
+    registrationSnapshotToken = token;
+    const hasToken = Boolean(snapshot && /^[a-fA-F0-9]{64}$/.test(currentToken));
     const current = snapshot && snapshot.current_question;
     const claims = Array.isArray(snapshot?.claims) ? snapshot.claims : [];
     const reviewed = snapshot?.capture_state === "reviewed";
     el("registration-question-label").hidden = !current;
     el("registration-question").textContent = current ? current.prompt : "";
     el("registration-submit").disabled = !current || !hasToken || ownerBusy;
-    el("registration-finish").disabled = !snapshot || Boolean(current) || reviewed || ownerBusy;
+    el("registration-finish").disabled = !hasToken || Boolean(current) || reviewed || ownerBusy;
     const canComplete = !current && claims.length > 0 &&
       claims.every((claim) => claim.owner_reviewed === true) &&
       snapshot.answered_count === snapshot.question_count;
@@ -376,64 +480,103 @@
       button.type = "button";
       button.textContent = claim.owner_reviewed ? "Подтверждено" : "Подтвердить";
       button.disabled = claim.owner_reviewed || ownerBusy;
-      button.addEventListener("click", () => busy(async () => {
-        const next = await api("/api/rt1/owner/register/approve", {
-          enrollment_token: enrollmentToken(), claim_id: claim.claim_id
-        });
-        renderRegistration(next);
+      button.addEventListener("click", () => registrationMutation(async () => {
+        if (registrationSnapshot !== snapshot || registrationSnapshotToken !== token) return;
+        await mutateEnrollment("approve", { claim_id: claim.claim_id });
       }));
       item.appendChild(button);
       container.appendChild(item);
     }
   }
 
-  el("registration-token").addEventListener("input", () => renderRegistration(null));
-  el("registration-begin").addEventListener("click", () => busy(async () => {
+  el("registration-token").addEventListener("input", clearRegistration);
+  el("registration-begin").addEventListener("click", () => registrationMutation(async () => {
     const id = el("registration-persona-id").value.trim();
     if (!id) throw new Error("Укажите название вашей Persona.");
+    const epoch = registrationEpoch;
     const result = await api("/api/rt1/owner/register/begin", { persona_id: id, detailed_behavior: el("registration-detailed-behavior").checked });
+    if (epoch !== registrationEpoch) return;
     el("registration-token").value = result.enrollment_token;
-    el("registration-answer").value = "";
-    renderRegistration(result.capture);
+    clearRegistration();
+    renderRegistration(result.capture, result.enrollment_token);
     message("Интервью создано. Сохраните секрет регистрации.");
   }));
 
   el("registration-status").addEventListener("click", () => busy(async () => {
-    const capture = await api("/api/rt1/owner/register/status", {
-      enrollment_token: enrollmentToken()
-    });
-    renderRegistration(capture);
+    const context = enrollmentContext();
+    const previous = registrationSnapshotToken === context.token ? registrationSnapshot : null;
+    // While readback is pending, the current question is not authoritative.
+    renderRegistration(null);
+    try {
+      const capture = await api("/api/rt1/owner/register/status", {
+        enrollment_token: context.token
+      });
+      if (!enrollmentIsCurrent(context)) return;
+      // A routine refresh of the same unanswered question may preserve the
+      // draft. A different question, enrollment or unknown prior mutation
+      // must never inherit the draft of a previous step.
+      if (!previous?.current_question ||
+          previous.persona_id !== capture.persona_id ||
+          previous.answered_count !== capture.answered_count ||
+          previous.current_question.claim_id !== capture.current_question?.claim_id) {
+        el("registration-answer").value = "";
+      }
+      renderRegistration(capture, context.token);
+    } catch (error) {
+      if (!enrollmentIsCurrent(context)) return;
+      clearRegistration();
+      throw error;
+    }
   }));
 
-  el("registration-submit").addEventListener("click", () => busy(async () => {
+  el("registration-submit").addEventListener("click", () => registrationMutation(async () => {
     const answer = el("registration-answer").value.trim();
     if (!answer) throw new Error("Ответ не может быть пустым.");
-    const snapshot = await api("/api/rt1/owner/register/answer", {
-      enrollment_token: enrollmentToken(), answer
-    });
-    el("registration-answer").value = "";
-    renderRegistration(snapshot);
+    const claim = registrationSnapshot?.current_question?.claim_id;
+    const count = registrationSnapshot?.answered_count;
+    if (typeof claim !== "string" || !claim || !Number.isSafeInteger(count) || count < 0) {
+      throw new Error("Сначала загрузите текущий вопрос регистрации.");
+    }
+    await mutateEnrollment("answer", { answer, answer_contract_version: 1,
+      expected_question_claim_id: claim, expected_answered_count: count });
   }));
 
-  el("registration-finish").addEventListener("click", () => busy(async () => {
-    const snapshot = await api("/api/rt1/owner/register/finish", {
-      enrollment_token: enrollmentToken()
-    });
-    renderRegistration(snapshot);
-    message("Проверьте и подтвердите каждое утверждение Persona.");
+  el("registration-finish").addEventListener("click", () => registrationMutation(async () => {
+    if (await mutateEnrollment("finish")) message("Проверьте и подтвердите каждое утверждение Persona.");
   }));
 
-  el("registration-complete").addEventListener("click", () => busy(async () => {
-    const account = await api("/api/rt1/owner/register/complete", {
-      enrollment_token: enrollmentToken()
-    });
-    // Clear the one-time enrollment bearer. No secret is persisted in browser storage.
+  el("registration-complete").addEventListener("click", () => registrationMutation(async () => {
+    const context = enrollmentContext();
+    if (!registrationSnapshot || registrationSnapshotToken !== context.token) {
+      throw new Error("Сначала загрузите состояние регистрации.");
+    }
+    let account;
+    try {
+      account = await api("/api/rt1/owner/register/complete", {
+        enrollment_token: context.token
+      });
+      // Match the exact canonical owner credential contract. A successful
+      // HTTP status without a credential is not a usable completed account.
+      if (typeof account?.owner_id !== "string" || !/^[a-f0-9]{32}$/.test(account.owner_id) ||
+          typeof account.owner_token !== "string" || !/^[a-f0-9]{64}$/.test(account.owner_token) ||
+          account.publication_status !== "private") {
+        throw new Error("Сервер не подтвердил выдачу ключа владельца.");
+      }
+    } catch (error) {
+      if (!enrollmentIsCurrent(context)) return;
+      clearRegistration();
+      throw new Error("Создание кабинета не подтверждено. Проверьте состояние регистрации, не создавайте новый кабинет вслепую. " + String(error.message || error));
+    }
+    if (!enrollmentIsCurrent(context)) return;
+    // Clear the one-time enrollment bearer and stale prior owner projection.
+    // No secret is persisted in browser storage.
     el("registration-token").value = "";
-    renderRegistration(null);
+    clearRegistration();
+    clearOwnerInvite();
     el("owner-token").value = account.owner_token;
     await refreshOwnerStatus();
     message("Кабинет и отдельная Persona созданы. Сохраните ключ владельца.");
-  }));
+  }, true));
 
   el("provision").addEventListener("click", () => busy(async () => {
     const owner = await api("/api/rt1/owner/provision", {});
@@ -729,16 +872,53 @@
     }
   });
 
+  function turnReplyIsUnconfirmed(error) {
+    return error?.name === "AbortError" || error instanceof TypeError ||
+      error instanceof SyntaxError || [502, 504].includes(error?.httpStatus);
+  }
+
+  function fenceUnconfirmedTurn() {
+    // Network/readback loss does not prove that the worker rejected a turn.
+    // Keep the session available for its existing STOP, not a second turn.
+    turnDeliveryUncertain = true;
+    message("Ответ не подтверждён: удалённая речь могла начаться. Нажмите «Завершить разговор», прежде чем начать новый.", true);
+  }
+
   function invalidatePendingText() {
     textRequestEpoch += 1;
     if (textController) textController.abort();
   }
 
   async function ownerRevoke(path) {
-    invalidatePendingText();
-    await api(path, { owner_token: ownerToken() });
+    const token = ownerToken();
+    const epoch = ownerStatusEpoch;
+    const target = path.endsWith("/unpublish") ? "unpublished" : "paused";
+    if (!ownerSnapshot || ownerSnapshotToken !== token) {
+      throw new Error("Сначала подтвердите ключ владельца и загрузите состояние.");
+    }
+    const current = () => epoch === ownerStatusEpoch &&
+      ownerSnapshotToken === token && el("owner-token").value.trim() === token;
+    let receipt;
+    try {
+      receipt = await api(path, { owner_token: token });
+    } catch (error) {
+      if (!current()) return;
+      throw error;
+    }
+    if (!current()) return;
+    if (receipt?.ok !== true || receipt.publication_revoked !== true ||
+        receipt.remote_stop_confirmed !== false) {
+      throw new Error("Сервер не подтвердил отзыв публикации. Проверьте текущее состояние.");
+    }
     clearOwnerInvite();
-    await refreshOwnerStatus();
+    const readback = await refreshOwnerStatus();
+    if (!readback || readback.token !== token || readback.epoch !== ownerStatusEpoch ||
+        el("owner-token").value.trim() !== token) return;
+    if (readback.snapshot.publication_status !== target) {
+      throw new Error("Текущее состояние публикации не подтверждает отзыв. Проверьте состояние.");
+    }
+    // Owner publication withdrawal is not an authenticated visitor STOP.
+    // The local visitor, if any, can belong to a different publication.
     message("Публикация отозвана. Удалённая остановка должна подтверждаться отдельно.");
   }
 
@@ -851,7 +1031,7 @@
   }
 
   async function beginMicrophone() {
-    if (!sessionId || stopping || microphone || microphonePending || !voiceEnabled || voiceInFlight || textInFlight || textDeliveryUncertain) return;
+    if (!sessionId || stopping || microphone || microphonePending || !voiceEnabled || voiceInFlight() || textInFlight || turnDeliveryUncertain) return;
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error("Микрофон доступен только в защищённом браузере.");
     }
@@ -869,7 +1049,7 @@
       });
       // The permission prompt can outlive an unsuccessful remote STOP.
       // Session identity alone is not sufficient: a failed close retains it.
-      if (request !== microphoneRequest || sessionId !== id || stopping || !voiceEnabled || voiceInFlight) return;
+      if (request !== microphoneRequest || sessionId !== id || stopping || !voiceEnabled || voiceInFlight()) return;
       // Reuse the canonical RT0 AudioWorklet rather than UI-thread audio capture.
       context = new (window.AudioContext || window.webkitAudioContext)({
         sampleRate: 16000,
@@ -886,7 +1066,7 @@
       await context.audioWorklet.addModule("/mic-worklet.js");
       // Recheck after another async boundary, including failed STOP and pagehide.
       if (microphone !== capture || request !== microphoneRequest ||
-          sessionId !== id || stopping || !voiceEnabled || voiceInFlight) {
+          sessionId !== id || stopping || !voiceEnabled || voiceInFlight()) {
         if (microphone === capture) disconnectMicrophone();
         return;
       }
@@ -894,7 +1074,7 @@
       capture.processor = processor;
       processor.port.onmessage = (event) => {
         if (microphone !== capture || request !== microphoneRequest ||
-            sessionId !== id || stopping || !voiceEnabled || voiceInFlight) return;
+            sessionId !== id || stopping || !voiceEnabled || voiceInFlight()) return;
         const input = new Float32Array(event.data);
         for (let index = 0; index < input.length && pcm.length < maxBytes; index += 1) {
           const value = Math.max(-1, Math.min(1, input[index]));
@@ -921,7 +1101,7 @@
       // A stale permission request must not unlock a newer session's controls.
       if (request === microphoneRequest) {
         microphonePending = false;
-        el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight || microphonePending || textDeliveryUncertain;
+        el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
       }
     }
   }
@@ -933,35 +1113,41 @@
       message("Микрофон не получил аудиоданных.", true);
       return;
     }
-    if (voiceInFlight) return;
-    voiceInFlight = true;
+    if (voiceInFlight()) return;
+    const controller = new AbortController();
+    voiceController = controller;
     const epoch = voiceRequestEpoch;
     el("speak").disabled = true;
     el("send-text").disabled = true;
     message("Persona обрабатывает голосовой запрос…");
+    const currentTurn = () => voiceController === controller && sessionId === capture.id &&
+      !stopping && !pageHidden && voiceEnabled && epoch === voiceRequestEpoch;
     try {
       const result = await api("/api/rt1/visitor/voice", {
         session_id: capture.id,
         pcm: capture.pcm
-      });
-      if (sessionId !== capture.id || stopping) return;
-      if (epoch !== voiceRequestEpoch) return;
+      }, controller.signal);
+      if (!currentTurn()) return;
+      if (typeof result?.transcript !== "string" || typeof result?.reply !== "string") {
+        throw new SyntaxError("RT1_VISITOR_VOICE_RECEIPT_INVALID");
+      }
       el("speech-result").textContent =
         "Вы: " + result.transcript + " · Persona: " + result.reply;
       message("Ответ Persona отправлен действующему аватару.");
     } catch (error) {
       // Closing the session wins over any late voice-provider failure.
       // Do not replace a STOP warning or successful close with a stale error.
-      if (sessionId === capture.id && !stopping && voiceEnabled) {
-        if (epoch === voiceRequestEpoch) {
-          message("Голос недоступен для выбранного провайдера или сессии: " +
-            String(error.message || error), true);
-        }
+      if (currentTurn()) {
+        if (turnReplyIsUnconfirmed(error)) fenceUnconfirmedTurn();
+        else message("Голос недоступен для выбранного провайдера или сессии: " +
+          String(error.message || error), true);
       }
     } finally {
-      voiceInFlight = false;
-      el("speak").disabled = !sessionId || stopping || !voiceEnabled || textInFlight || textDeliveryUncertain;
-      el("send-text").disabled = !sessionId || stopping || pageHidden || textInFlight || microphonePending || Boolean(microphone) || textDeliveryUncertain;
+      if (voiceController === controller) {
+        voiceController = null;
+        el("speak").disabled = !sessionId || stopping || pageHidden || !voiceEnabled || textInFlight || turnDeliveryUncertain;
+        el("send-text").disabled = !sessionId || stopping || pageHidden || textInFlight || microphonePending || Boolean(microphone) || turnDeliveryUncertain;
+      }
     }
   }
 
@@ -976,20 +1162,32 @@
     voiceRequestEpoch += 1;
     disconnectMicrophone();
     let stopped;
+    // Match the existing close receipt deadline. Aborting only this HTTP
+    // wait is not evidence that the remote sender has stopped.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), STOP_REPLY_TIMEOUT_MS);
     try {
-      stopped = await api("/api/rt1/visitor/interrupt", { session_id: id });
+      stopped = await api("/api/rt1/visitor/interrupt", { session_id: id }, controller.signal);
+      if (stopped?.ok !== true || typeof stopped.remote_video_stop_confirmed !== "boolean") {
+        throw new Error("RT1_VISITOR_INTERRUPT_RECEIPT_INVALID");
+      }
     } catch (error) {
-      // A failed STOP cannot authorize another microphone upload.
-      voiceEnabled = false;
-      el("speak").disabled = true;
-      throw error;
+      // A late result must not alter an already closed or superseded session.
+      if (sessionId !== id || stopping || pageHidden) return;
+      // An uncertain interrupt is a terminal local media fence, exactly as
+      // an uncertain close. Neither typed nor microphone turns may resume
+      // until the canonical close route confirms the same remote session.
+      fenceVisitorTurnsForClose();
+      const detail = controller.signal.aborted ? "" : " " + String(error.message || error);
+      throw new Error("Остановка не подтверждена. Нажмите «Завершить разговор», чтобы проверить остановку аудио и видео." + detail);
+    } finally {
+      clearTimeout(timer);
     }
-    if (sessionId === id && !stopping) {
+    if (sessionId === id && !stopping && !pageHidden) {
       if (stopped.remote_video_stop_confirmed === true) {
-        textDeliveryUncertain = false;
-        // This STOP closes the whole worker session; never resume its mic.
-        voiceEnabled = false;
-        el("speak").disabled = true;
+        // This STOP closes the whole worker session. Keep its identity for
+        // close, but do not allow either typed or microphone turns.
+        fenceVisitorTurnsForClose();
         message("Удалённая остановка аудио и видео подтверждена. Завершите сессию.");
       } else {
         message("Ответ прерван. Удалённая остановка видео этим не подтверждается.");
@@ -1003,7 +1201,7 @@
   });
 
   el("send-text").addEventListener("click", async () => {
-    if (!sessionId || stopping || pageHidden || textInFlight || voiceInFlight || microphonePending || microphone || textDeliveryUncertain) return;
+    if (!sessionId || stopping || pageHidden || textInFlight || voiceInFlight() || microphonePending || microphone || turnDeliveryUncertain) return;
     const text = el("visitor-text").value.trim();
     if (!text || text.length > 8192) {
       message("Введите вопрос до 8192 символов.", true);
@@ -1024,36 +1222,42 @@
     try {
       const result = await api("/api/rt1/visitor/text", { session_id: id, text }, controller.signal);
       if (sessionId !== id || stopping || pageHidden || epoch !== textRequestEpoch) return;
+      if (typeof result?.reply !== "string") throw new SyntaxError("RT1_VISITOR_TEXT_RECEIPT_INVALID");
       el("speech-result").textContent = "Вы: " + text + " · Persona: " + result.reply;
       el("visitor-text").value = "";
       message("Текстовый ответ передан каноническому голосовому медиатракту Persona.");
     } catch (error) {
       if (sessionId === id && !stopping && !pageHidden && epoch === textRequestEpoch) {
-        if (error.name === "AbortError") {
-          // Browser cancellation never authorizes the next turn. The remote
-          // worker may still be playing PCM; require explicit STOP/close.
-          textDeliveryUncertain = true;
-          message("Ожидание ответа истекло; удалённая остановка не подтверждена. Нажмите «Прервать» или завершите сессию.", true);
-        } else {
-          message(String(error.message || error), true);
-        }
+        if (turnReplyIsUnconfirmed(error)) fenceUnconfirmedTurn();
+        else message(String(error.message || error), true);
       }
     } finally {
       clearTimeout(timeout);
       if (textController === controller) {
         textController = null;
         textInFlight = false;
-        el("send-text").disabled = !sessionId || stopping || pageHidden || voiceInFlight || microphonePending || Boolean(microphone) || textDeliveryUncertain;
-        el("speak").disabled = !sessionId || stopping || pageHidden || !voiceEnabled || voiceInFlight || microphonePending || textDeliveryUncertain;
+        el("send-text").disabled = !sessionId || stopping || pageHidden || voiceInFlight() || microphonePending || Boolean(microphone) || turnDeliveryUncertain;
+        el("speak").disabled = !sessionId || stopping || pageHidden || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
         el("interrupt").disabled = !sessionId || stopping || pageHidden || (!voiceEnabled && !textInFlight) || microphonePending;
       }
     }
   });
 
+  function clearAudioUnlock() {
+    audioUnlockRequest = null;
+    el("unlock-audio").disabled = pageHidden;
+  }
+
   function cleanupLocal() {
+    clearAudioUnlock();
     // Invalidate pending browser permission prompts even if STOP is unconfirmed.
     microphoneRequest += 1;
     voiceRequestEpoch += 1;
+    // End local ownership before aborting: a late response from this turn
+    // must not keep a new session locked or clear its pending request.
+    const pendingVoice = voiceController;
+    voiceController = null;
+    pendingVoice?.abort();
     microphonePending = false;
     disconnectMicrophone();
     if (checking) {
@@ -1077,40 +1281,72 @@
     el("audio").srcObject = null;
   }
 
+  // A requested close is terminal for local media and new turns, even
+  // when the remote receipt is still missing. Keep only the retry identity.
+  function fenceVisitorTurnsForClose() {
+    invalidateMemorySession();
+    invalidatePendingText();
+    voiceEnabled = false;
+    turnDeliveryUncertain = true;
+    cleanupLocal();
+    el("send-text").disabled = true;
+    el("speak").disabled = true;
+    el("interrupt").disabled = true;
+  }
+
   async function leave() {
     if (!sessionId || stopping) return;
-    invalidatePendingText();
     stopping = true;
-    // A failed remote STOP must remain retryable, but cannot authorize new speech.
-    voiceEnabled = false;
-    el("interrupt").disabled = true;
     const id = sessionId;
-    el("send-text").disabled = true;
-    cleanupLocal();
+    fenceVisitorTurnsForClose();
+    renderVisitorActions();
+    const controller = new AbortController();
+    // A lost response is not a remote STOP receipt. Bound the browser's
+    // wait, retain the exact retry identity and never reopen the old session.
+    const timer = setTimeout(() => controller.abort(), STOP_REPLY_TIMEOUT_MS);
     try {
-      const receipt = await api("/api/rt1/visitor/close", { session_id: id });
-      if (!receipt.remote_stop_confirmed) {
+      const receipt = await api("/api/rt1/visitor/close", { session_id: id }, controller.signal);
+      if (receipt?.remote_stop_confirmed !== true || receipt.active === true) {
         throw new Error("Удалённый STOP ещё не подтверждён.");
       }
-      sessionId = null;
-      voiceEnabled = false;
-      el("speak").disabled = true;
-      message("Звонок завершён, остановка аудио и видео подтверждена.");
+      if (sessionId === id || sessionId === null) {
+        sessionId = null;
+        voiceEnabled = false;
+        message("Звонок завершён, остановка аудио и видео подтверждена.");
+      }
+    } catch (error) {
+      // A concurrent verified privacy STOP may already have retired exactly this session.
+      if (sessionId !== id) return;
+      if (controller.signal.aborted) {
+        throw new Error("Подтверждение остановки не получено. Нажмите «Завершить разговор» ещё раз.");
+      }
+      throw error;
     } finally {
+      clearTimeout(timer);
       stopping = false;
-      el("join").disabled = Boolean(sessionId);
-      el("leave").disabled = !sessionId;
-      el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight || microphonePending || textDeliveryUncertain;
+      renderVisitorActions();
     }
   }
 
-  el("unlock-audio").addEventListener("click", () => busy(async () => {
-    if (liveKitRoom && typeof liveKitRoom.startAudio === "function") {
-      await liveKitRoom.startAudio();
+  // Browser media permission can remain pending indefinitely. It must not
+  // take the owner/STOP lock or restart playback on a replacement session.
+  el("unlock-audio").addEventListener("click", async () => {
+    if (ownerBusy || audioUnlockRequest || stopping || pageHidden) return;
+    const request = audioUnlockRequest = { session: sessionId, room: liveKitRoom };
+    const current = () => audioUnlockRequest === request && sessionId === request.session &&
+      liveKitRoom === request.room && !stopping && !pageHidden;
+    el("unlock-audio").disabled = true;
+    try {
+      if (typeof request.room?.startAudio === "function") await request.room.startAudio();
+      if (!current()) return;
+      await el("audio").play();
+      if (current()) message("Воспроизведение звука разрешено.");
+    } catch (error) {
+      if (current()) message(String(error.message || error), true);
+    } finally {
+      if (audioUnlockRequest === request) clearAudioUnlock();
     }
-    await el("audio").play();
-    message("Воспроизведение звука разрешено.");
-  }));
+  });
 
   // Browsers may block muted/unmuted video autoplay even after SDP/RTP is
   // connected. The ontrack message already tells the visitor to tap video;
@@ -1131,7 +1367,7 @@
     }
   });
 
-  el("leave").addEventListener("click", () => busy(leave));
+  el("leave").addEventListener("click", () => { void leave().catch(error => message(String(error.message || error), true)); });
 
   function waitForIceGathering(connection, timeoutMs = 15000) {
     // A failed/closed peer cannot produce a usable browser SDP answer.
@@ -1168,12 +1404,22 @@
   }
 
   el("join").addEventListener("click", () => busy(async () => {
-    if (sessionId) return;
+    if (sessionId || pageHidden) return;
+    if (!csrf) {
+      // A retry only refreshes capability. The visitor must deliberately
+      // start again after seeing whether a personal memory key is available.
+      await ensureBootstrap();
+      if (!pageHidden) message("Настройки проверены. При необходимости введите личный ключ и начните разговор.");
+      return;
+    }
     if (!el("consent").checked) throw new Error("Необходимо согласие на сессию.");
     const visitor_token = el("visitor-token").value.trim();
     if (!visitor_token) throw new Error("Введите код приглашения.");
+    invalidateMemorySession();
+    clearAudioUnlock();
     message("Устанавливается защищённое медиасоединение…");
-    const start = await api("/api/rt1/visitor/start", { visitor_token, consent: true, memory_token: el("memory-token").value.trim() || undefined });
+    const memory_token = memoryConfigured ? el("memory-token").value.trim() || undefined : undefined;
+    const start = await api("/api/rt1/visitor/start", { visitor_token, consent: true, memory_token });
     const joinedId = start.session_id;
     sessionId = joinedId;
     // The tab may have left while CREATE was still in flight and no session
@@ -1292,9 +1538,9 @@
       }, 2000);
       assertCurrent();
       // A fresh verified session, not a timed-out request, resets the fence.
-      textDeliveryUncertain = false;
+      turnDeliveryUncertain = false;
       voiceEnabled = advertisedVoice;
-      el("speak").disabled = !voiceEnabled || voiceInFlight || microphonePending || textDeliveryUncertain;
+      el("speak").disabled = !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
       el("interrupt").disabled = !voiceEnabled;
       el("send-text").disabled = false;
       if (transport.kind === "web_rtc") message("Ожидаем аудио и видео от Persona…");
@@ -1309,10 +1555,12 @@
   }));
 
   window.addEventListener("pagehide", () => {
+    invalidateMemorySession();
     invalidatePendingText();
     // Invalidate *pending* START as well: its session ID may arrive only
     // after this callback, when no earlier STOP request could name it.
     pageHidden = true;
+    clearAudioUnlock();
     if (sessionId) {
       voiceEnabled = false;
       stopping = true;
@@ -1329,85 +1577,152 @@
   // Memory controls share RT1's canonical CSRF-protected API client and
   // the actual server-owned visitor session. Never use invitation code
   // as a personal identity, or store the memory secret in localStorage.
-  const memoryButtonIds = ["memory-enroll", "memory-connect", "memory-enable",
-    "memory-disable", "memory-save", "memory-list", "memory-receipt", "memory-forget",
-    "memory-erase", "memory-revoke", "memory-rotate"];
+  let memoryTokenEpoch = 0, memorySessionEpoch = 0, memorySummaryDraft = null;
+  let activeMemoryRead = null;
+  const memoryReadIds = new Set(["memory-list", "memory-receipt", "memory-contradictions", "memory-summary-draft", "memory-summary-list"]);
+  let observedMemoryToken = el("memory-token").value.trim();
+  const memoryScopeChanged = Symbol("memory-scope-changed");
   function memoryToken() { return el("memory-token").value.trim(); }
-  function requireMemorySession() {
-    if (!sessionId || stopping || pageHidden) throw new Error("Сначала подключитесь к аватару.");
-    return { session_id: sessionId };
-  }
   function memoryPrint(message) { el("memory-output").textContent = message; }
-  function memoryAction(id, fn) {
+  function clearMemoryDraft() {
+    memorySummaryDraft = null;
+    el("memory-summary-content").value = "";
+    el("memory-summary-key").value = "my-summary";
+  }
+  function clearMemoryProjection() {
+    clearMemoryDraft();
+    for (const id of ["memory-key", "memory-content", "memory-valid-from", "memory-valid-until"]) el(id).value = "";
+    memoryPrint("");
+  }
+  function memoryTokenChanged() {
+    const next = memoryToken();
+    if (observedMemoryToken === next) return;
+    observedMemoryToken = next;
+    memoryTokenEpoch += 1;
+    clearMemoryProjection();
+    const read = activeMemoryRead;
+    activeMemoryRead = null;
+    read?.abort();
+  }
+  el("memory-token").addEventListener("input", memoryTokenChanged);
+  el("memory-token").addEventListener("change", memoryTokenChanged);
+  function replaceMemoryToken(value) {
+    el("memory-token").value = value;
+    memoryTokenChanged();
+  }
+  function invalidateMemorySession() {
+    memorySessionEpoch += 1;
+    clearMemoryProjection();
+    const read = activeMemoryRead;
+    activeMemoryRead = null;
+    read?.abort();
+  }
+  function memoryContext(privacy = false) {
+    if (!memoryConfigured) throw new Error("Память в этом интерфейсе недоступна.");
+    if (!sessionId || stopping || pageHidden || (!privacy && turnDeliveryUncertain)) {
+      throw new Error("Сначала подключитесь к аватару.");
+    }
+    memoryTokenChanged();
+    return Object.freeze({ sessionId, token: memoryToken(), tokenEpoch: memoryTokenEpoch, sessionEpoch: memorySessionEpoch });
+  }
+  function memoryCredentialCurrent(ctx) {
+    return !pageHidden && ctx.tokenEpoch === memoryTokenEpoch && ctx.token === memoryToken();
+  }
+  function memoryContextCurrent(ctx) {
+    return memoryCredentialCurrent(ctx) && ctx.sessionEpoch === memorySessionEpoch &&
+      sessionId === ctx.sessionId && !stopping && !turnDeliveryUncertain;
+  }
+  function privacyMemoryContextCurrent(ctx) {
+    return memoryCredentialCurrent(ctx) && (sessionId === ctx.sessionId || sessionId === null);
+  }
+  async function memoryRequest(ctx, path, data = {}, includeToken = true) {
+    if (!memoryContextCurrent(ctx)) throw memoryScopeChanged;
+    const result = await api(path, { session_id:ctx.sessionId, ...(includeToken ? { memory_token:ctx.token } : {}), ...data }, ctx.signal);
+    if (!memoryContextCurrent(ctx)) throw memoryScopeChanged;
+    return result;
+  }
+  function memoryAction(id, fn, { privacy = false, lockKey = false, credentialMutation = false } = {}) {
     el(id).addEventListener("click", () => busy(async () => {
-      try { await fn(); } catch (error) {
-        memoryPrint("Ошибка: " + String(error.message || error));
-        throw error;
+      let ctx, timer;
+      const readOnly = memoryReadIds.has(id);
+      const controller = new AbortController();
+      const keyInput = el("memory-token");
+      const wasDisabled = keyInput.disabled;
+      try {
+        ctx = Object.freeze({ ...memoryContext(privacy), signal:controller.signal });
+        if (lockKey) keyInput.disabled = true;
+        if (readOnly) activeMemoryRead = controller;
+        timer = setTimeout(() => controller.abort(), readOnly ? 15_000 : STOP_REPLY_TIMEOUT_MS);
+        await fn(ctx);
+      } catch (error) {
+        const terminal = privacy || credentialMutation;
+        if (error === memoryScopeChanged || (ctx && !(terminal ? privacyMemoryContextCurrent(ctx) : memoryContextCurrent(ctx)))) return;
+        const text = controller.signal.aborted ?
+          (credentialMutation ? "Результат операции с личным ключом не подтверждён. Не повторяйте её автоматически." :
+            "Результат запроса памяти не подтверждён. Не повторяйте изменение автоматически.") :
+          String(error.message || error);
+        memoryPrint("Ошибка: " + text);
+        // A late memory result cannot overwrite a separately confirmed call STOP.
+        if (sessionId !== null) throw new Error(text);
+      } finally {
+        clearTimeout(timer);
+        if (activeMemoryRead === controller) activeMemoryRead = null;
+        if (lockKey) keyInput.disabled = wasDisabled;
       }
     }));
   }
-  memoryAction("memory-enroll", async () => {
-    const response = await api("/api/rt1/visitor/memory/enroll", requireMemorySession());
-    el("memory-token").value = response.memory_token;
+  memoryAction("memory-enroll", async (ctx) => {
+    if (!memoryContextCurrent(ctx)) throw memoryScopeChanged;
+    const response = await api("/api/rt1/visitor/memory/enroll", {session_id:ctx.sessionId}, ctx.signal);
+    if (!privacyMemoryContextCurrent(ctx)) throw memoryScopeChanged;
+    if (typeof response.memory_token !== "string" || response.memory_token.length !== 64) throw new Error("Сервер не подтвердил личный ключ.");
+    replaceMemoryToken(response.memory_token);
     memoryPrint("Личный ключ создан. Сохраните его в менеджере паролей. Теперь нажмите «Разрешить память». ");
+  }, { lockKey:true, credentialMutation:true });
+  memoryAction("memory-connect", async (ctx) => {
+    const response = await memoryRequest(ctx, "/api/rt1/visitor/memory/connect");
+    if (response.ok !== true || response.memory_connected !== true) throw new Error("Сервер не подтвердил подключение памяти.");
+    memoryPrint("Память подключена к этой беседе.");
   });
-  memoryAction("memory-connect", async () => {
-    const response = await api("/api/rt1/visitor/memory/connect", {
-      ...requireMemorySession(), memory_token: memoryToken() });
-    memoryPrint(response.memory_connected ? "Память подключена к этой беседе." : "Не удалось подключить память.");
-  });
-  memoryAction("memory-enable", async () => {
-    await api("/api/rt1/visitor/memory/consent", {
-      ...requireMemorySession(), memory_token: memoryToken(), enabled: true });
-    await api("/api/rt1/visitor/memory/connect", {
-      ...requireMemorySession(), memory_token: memoryToken() });
+  memoryAction("memory-enable", async (ctx) => {
+    const consent = await memoryRequest(ctx, "/api/rt1/visitor/memory/consent", { enabled:true });
+    if (consent.ok !== true || consent.consent !== true || !Number.isSafeInteger(consent.revision)) throw new Error("Сервер не подтвердил согласие на память.");
+    const connected = await memoryRequest(ctx, "/api/rt1/visitor/memory/connect");
+    if (connected.ok !== true || connected.memory_connected !== true) throw new Error("Сервер не подтвердил подключение памяти.");
     memoryPrint("Память разрешена и подключена к этой беседе.");
   });
-  // Privacy operations can revoke the canonical visitor while STOP is still
-  // uncertain. Never drop its session ID on an HTTP error: retain /close retry
-  // authority, but fence microphone, text, and all local media immediately.
-  async function privacyStopAction(path, data) {
-    const identity = requireMemorySession();
-    invalidatePendingText();
-    voiceEnabled = false;
-    textDeliveryUncertain = true;
-    cleanupLocal();
-    el("send-text").disabled = true;
-    el("speak").disabled = true;
-    el("interrupt").disabled = true;
-    const receipt = await api(path, { ...identity, memory_token: memoryToken(), ...data });
-    if (receipt.session_stopped !== true) {
-      throw new Error("RT1_MEMORY_REMOTE_STOP_UNCONFIRMED");
-    }
-    // Only the canonical server STOP receipt permits dropping retry identity.
-    if (sessionId === identity.session_id) {
+  // Privacy operations can revoke the canonical visitor while STOP remains
+  // uncertain. Keep its exact retry identity until the canonical STOP receipt.
+  async function privacyStopAction(ctx, path, data) {
+    if (!privacyMemoryContextCurrent(ctx) || sessionId !== ctx.sessionId) throw memoryScopeChanged;
+    fenceVisitorTurnsForClose();
+    const receipt = await api(path, { session_id:ctx.sessionId, memory_token:ctx.token, ...data }, ctx.signal);
+    if (receipt.ok !== true || receipt.session_stopped !== true) throw new Error("RT1_MEMORY_REMOTE_STOP_UNCONFIRMED");
+    if (sessionId === ctx.sessionId) {
       sessionId = null;
-      textDeliveryUncertain = false;
+      turnDeliveryUncertain = false;
     }
+    if (!privacyMemoryContextCurrent(ctx)) throw memoryScopeChanged;
     return receipt;
   }
 
-  memoryAction("memory-disable", async () => {
-    await privacyStopAction("/api/rt1/visitor/memory/consent", { enabled: false });
+  memoryAction("memory-disable", async (ctx) => {
+    await privacyStopAction(ctx, "/api/rt1/visitor/memory/consent", { enabled:false });
     memoryPrint("Память отключена и заметки удалены. Разговор остановлен.");
-  });
-  memoryAction("memory-save", async () => {
+  }, { privacy:true, lockKey:true });
+  memoryAction("memory-save", async (ctx) => {
     const content = el("memory-content").value.trim();
     const key = el("memory-key").value.trim();
     const operation_id = crypto.randomUUID();
-    const result = await api("/api/rt1/visitor/memory/remember", {
-      ...requireMemorySession(), memory_token: memoryToken(), key, content, operation_id });
-    if (result.saved !== true || result.ok !== true) {
-      throw new Error("Сохранение не подтверждено сервером.");
-    }
+    const result = await memoryRequest(ctx, "/api/rt1/visitor/memory/remember", { key, content, operation_id });
+    if (result.saved !== true || result.ok !== true) throw new Error("Сохранение не подтверждено сервером.");
     memoryPrint("Сервер подтвердил сохранение заметки: " + key);
   });
-  memoryAction("memory-list", async () => {
+  memoryAction("memory-list", async (ctx) => {
     const facts = [];
     let cursor = null;
     for (let page = 0; page < 6; page++) {
-      const data = await api("/api/rt1/visitor/memory/list", {
-        ...requireMemorySession(), memory_token: memoryToken(), cursor });
+      const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/list", { cursor });
       facts.push(...data.facts);
       if (!data.next_cursor) { cursor = null; break; }
       if (data.next_cursor === cursor) throw new Error("Повторяющийся курсор памяти.");
@@ -1416,72 +1731,80 @@
     if (cursor) throw new Error("Не удалось получить всю память.");
     memoryPrint(facts.length ? facts.map(f => `${f.key}: ${f.content}`).join("\n") : "Память пуста.");
   });
-  memoryAction("memory-receipt", async () => {
-    const data = await api("/api/rt1/visitor/memory/receipt", {
-      ...requireMemorySession(), memory_token: memoryToken() });
+  memoryAction("memory-receipt", async (ctx) => {
+    const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/receipt");
     memoryPrint(data.last_explicit_note || "Нет подтверждения запоминания в текущей беседе.");
   });
-  memoryAction("memory-forget", async () => {
+  memoryAction("memory-forget", async (ctx) => {
     const key = el("memory-key").value.trim();
-    await api("/api/rt1/visitor/memory/forget", {
-      ...requireMemorySession(), memory_token: memoryToken(), key, operation_id: crypto.randomUUID() });
+    const result = await memoryRequest(ctx, "/api/rt1/visitor/memory/forget", { key, operation_id:crypto.randomUUID() });
+    if (result.ok !== true || result.forgotten !== true) throw new Error("Сервер не подтвердил удаление заметки.");
     memoryPrint("Сервер подтвердил удаление заметки: " + key);
   });
-  memoryAction("memory-erase", async () => {
+  memoryAction("memory-erase", async (ctx) => {
     if (!window.confirm("Удалить все воспоминания?")) return;
-    await privacyStopAction("/api/rt1/visitor/memory/erase", {});
+    await privacyStopAction(ctx, "/api/rt1/visitor/memory/erase", {});
     memoryPrint("Память удалена и разговор остановлен. Для продолжения подключитесь повторно.");
-  });
-  memoryAction("memory-revoke", async () => {
+  }, { privacy:true, lockKey:true });
+  memoryAction("memory-revoke", async (ctx) => {
     if (!window.confirm("Удалить все воспоминания и навсегда отозвать личный ключ?")) return;
-    await privacyStopAction("/api/rt1/visitor/memory/revoke", {});
-    el("memory-token").value = "";
+    await privacyStopAction(ctx, "/api/rt1/visitor/memory/revoke", {});
+    replaceMemoryToken("");
     memoryPrint("Ключ отозван, память удалена и разговор остановлен. Создайте новую память для следующего сеанса.");
-  });
-  memoryAction("memory-rotate", async () => {
+  }, { privacy:true, lockKey:true });
+  memoryAction("memory-rotate", async (ctx) => {
     if (!window.confirm("Заменить личный ключ? Старый ключ немедленно перестанет работать.")) return;
-    const data = await privacyStopAction("/api/rt1/visitor/memory/rotate", {});
-    el("memory-token").value = data.memory_token;
+    const data = await privacyStopAction(ctx, "/api/rt1/visitor/memory/rotate", {});
+    if (typeof data.memory_token !== "string" || data.memory_token.length !== 64) throw new Error("Сервер не подтвердил новый личный ключ.");
+    replaceMemoryToken(data.memory_token);
     memoryPrint("Ключ заменён. Сохраните его в менеджере паролей и начните новый разговор; старый разговор остановлен.");
-  });
+  }, { privacy:true, lockKey:true, credentialMutation:true });
 
-  let memorySummaryDigest = null;
-  memoryAction("memory-contradictions", async () => {
-    const data = await api("/api/rt1/visitor/memory/contradictions", {
-      ...requireMemorySession(), memory_token: memoryToken(), content: el("memory-content").value.trim() });
+  memoryAction("memory-contradictions", async (ctx) => {
+    const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/contradictions", { content:el("memory-content").value.trim() });
     memoryPrint(data.candidates.length ? data.candidates.map(f => `${f.key}: ${f.content}`).join("\n") : "Противоречия не найдены. Автоматическая перезапись запрещена.");
   });
-  memoryAction("memory-validity", async () => {
+  memoryAction("memory-validity", async (ctx) => {
     const parseOptional = id => el(id).value.trim() ? Number(el(id).value) : null;
-    await api("/api/rt1/visitor/memory/validity", { ...requireMemorySession(),
-      memory_token: memoryToken(), key: el("memory-key").value.trim(),
-      valid_from: parseOptional("memory-valid-from"), valid_until: parseOptional("memory-valid-until") });
+    const result = await memoryRequest(ctx, "/api/rt1/visitor/memory/validity", { key:el("memory-key").value.trim(),
+      valid_from:parseOptional("memory-valid-from"), valid_until:parseOptional("memory-valid-until") });
+    if (result.ok !== true || result.validity_updated !== true) throw new Error("Сервер не подтвердил сроки актуальности.");
     memoryPrint("Сроки актуальности изменены.");
   });
-  memoryAction("memory-summary-draft", async () => {
-    const data=await api("/api/rt1/visitor/memory/summary/draft", {
-      ...requireMemorySession(),memory_token:memoryToken() });
-    memorySummaryDigest=data.source_digest;
-    el("memory-summary-content").value=data.text;
+  memoryAction("memory-summary-draft", async (ctx) => {
+    clearMemoryDraft();
+    const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/summary/draft");
+    if (typeof data.source_digest !== "string" || !data.source_digest || typeof data.text !== "string") {
+      throw new Error("Сервер не подтвердил проект резюме.");
+    }
+    memorySummaryDraft = { ctx, digest:data.source_digest };
+    el("memory-summary-content").value = data.text;
     memoryPrint("Проверьте текст и подтвердите его явно. Автоматического одобрения нет.");
   });
-  memoryAction("memory-summary-approve", async () => {
-    if (!memorySummaryDigest) throw new Error("Сначала подготовьте проект резюме.");
-    await api("/api/rt1/visitor/memory/summary/approve", {
-      ...requireMemorySession(),memory_token:memoryToken(),
-      source_digest:memorySummaryDigest,
-      key:el("memory-summary-key").value.trim(),
-      content:el("memory-summary-content").value.trim() });
+  memoryAction("memory-summary-approve", async (ctx) => {
+    if (!memorySummaryDraft || !memoryContextCurrent(memorySummaryDraft.ctx)) {
+      clearMemoryDraft();
+      throw new Error("Сначала подготовьте проект резюме.");
+    }
+    try {
+      const result = await memoryRequest(ctx, "/api/rt1/visitor/memory/summary/approve", { source_digest:memorySummaryDraft.digest,
+        key:el("memory-summary-key").value.trim(), content:el("memory-summary-content").value.trim() });
+      if (result.ok !== true || result.approved !== true) throw new Error("Сервер не подтвердил сохранение резюме.");
+    } catch (error) {
+      if (error?.httpStatus === 409 && memoryContextCurrent(ctx)) clearMemoryDraft();
+      throw error;
+    }
+    clearMemoryDraft();
     memoryPrint("Резюме подтверждено и записано.");
   });
-  memoryAction("memory-summary-list", async () => {
-    const data=await api("/api/rt1/visitor/memory/summary/list",{
-      ...requireMemorySession(),memory_token:memoryToken() });
+  memoryAction("memory-summary-list", async (ctx) => {
+    const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/summary/list");
     memoryPrint(data.summaries.length ? data.summaries.map(([key,value])=>`${key}: ${value}`).join("\n") : "Резюме пока нет.");
   });
 
   // Owner-authorized, aggregate-only memory status; no visitor secrets exposed.
   el("memory-admin-refresh").addEventListener("click", () => busy(async () => {
+    if (!memoryConfigured || visitorOnly) throw new Error("Память в этом интерфейсе недоступна.");
     const owner_token = el("owner-token").value.trim();
     if (!owner_token) throw new Error("Введите ключ владельца.");
     const data = await api("/api/rt1/owner/memory/admin", { owner_token });
@@ -1492,9 +1815,11 @@
   // All handlers above must be installed before the UI is actionable.
   // This is a readiness receipt for the existing single RT1 script, NOT
   // provider/media admission and not permission to reopen a revoked sender.
-  for (const id of ["join", "unlock-audio"]) {
-    el(id).disabled = false;
-  }
+  el("unlock-audio").disabled = false;
   renderOwnerControls();
+  renderVisitorActions();
   status.dataset.rt1Ready = "true";
+  void ensureBootstrap().catch(error => {
+    if (!pageHidden && !ownerBusy) message(error.message, true);
+  });
 })();

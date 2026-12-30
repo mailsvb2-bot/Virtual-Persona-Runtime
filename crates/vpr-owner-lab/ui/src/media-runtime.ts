@@ -27,6 +27,9 @@ export const createRuntimeAudioContext = (options?: AudioContextOptions): AudioC
   return new Constructor(options);
 };
 
+export const ensureRuntimeAudioContext = (context: AudioContext | null): AudioContext =>
+  context && context.state !== "closed" ? context : createRuntimeAudioContext();
+
 export const createRuntimeAudioWorkletNode = (
   context: BaseAudioContext,
   name: string,

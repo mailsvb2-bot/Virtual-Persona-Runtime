@@ -31,7 +31,16 @@ class Rt1StartupDispatchFenceTests(unittest.TestCase):
         self.assertIn("owner_provider_binding_for_owner(owner_token)", http)
         self.assertIn("register_visitor(", start)
         self.assertLess(start.index("register_visitor("), start.index("conversation.supports_private_voice()"))
-        self.assertIn("finalize_registered_stop(", start)
+        self.assertIn(".finalize_visitor_stop(", start)
+        http_owner = source("http_rt1_cleanup.rs")
+        finalizer = http_owner.split("fn finalize_visitor_stop(", 1)[1].split("fn completed_stop(", 1)[0]
+        self.assertIn("finalize_registered_stop(", finalizer)
+        self.assertIn("conversation.remote_media_stop_confirmed()", finalizer)
+        self.assertIn("conversation.has_remote_video_stop_receipt_path()", finalizer)
+        common = http_owner.split("fn finalize_registered_stop<T>(", 1)[1].split("fn remember_completed_stop(", 1)[0]
+        self.assertIn("if !remote_video_receipt_path || !actual_remote_stop", common)
+        self.assertLess(common.index("remember_completed_stop(&mut completed, session_id)"),
+                        common.index("active.remove(session_id)"))
         self.assertIn("RT1_REMOTE_MEDIA_STOP_UNCONFIRMED", start)
 
     def test_canonical_visitor_registers_revoke_before_engine_start(self):

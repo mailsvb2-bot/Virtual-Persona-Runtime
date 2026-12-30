@@ -18,10 +18,7 @@ from pathlib import Path
 import time
 import wave
 
-AUDITION_TEXT = (
-    "Здравствуйте! Рада вас слышать. "
-    "Давайте спокойно разберёмся, что произошло, и найдём решение."
-)
+AUDITION_TEXT = Path(__file__).with_name("rt0_voice_audition_text.txt").read_text(encoding="utf-8").strip()
 TEST_REFERENCE_SHA256 = "63546f12cab0b91685927ed92f621b70bb76bb8e600c8eb3fbdf11634de7be70"
 TEST_REFERENCE_TEXT = (
     "Здравствуйте! Меня зовут Екатерина. Я рада вас слышать. "

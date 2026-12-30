@@ -22,9 +22,12 @@ struct EnrollmentToken {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Answer {
+struct InterviewTurnInput {
     enrollment_token: String,
     answer: String,
+    answer_contract_version: u8,
+    expected_question_claim_id: String,
+    expected_answered_count: usize,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +35,31 @@ struct Answer {
 struct Approve {
     enrollment_token: String,
     claim_id: String,
+}
+
+fn accept_answer(controller: &Rt1OwnerController, request: &mut Request) -> Rt1HttpResult {
+    let body: InterviewTurnInput = parse_json(request)?;
+    if body.answer_contract_version != 1 {
+        return Err(error_response(409, "RT1_CAPTURE_ANSWER_CONTEXT_REQUIRED"));
+    }
+    controller
+        .owner_registration_answer(
+            &body.enrollment_token,
+            &body.expected_question_claim_id,
+            body.expected_answered_count,
+            body.answer,
+        )
+        .map(|capture| json_response(200, &capture))
+        .map_err(|reason| {
+            error_response(
+                409,
+                if reason == "RT1_CAPTURE_ANSWER_STALE" {
+                    "RT1_CAPTURE_ANSWER_STALE"
+                } else {
+                    "RT1_CAPTURE_ANSWER_DENIED"
+                },
+            )
+        })
 }
 
 pub(super) fn route(path: &str, request: &mut Request) -> Option<Rt1HttpResult> {
@@ -65,16 +93,7 @@ pub(super) fn route(path: &str, request: &mut Request) -> Option<Rt1HttpResult> 
                 .map(|capture| json_response(200, &capture))
                 .map_err(|_| error_response(403, "RT1_REGISTRATION_DENIED"))
         }
-        "answer" => {
-            let body: Answer = match parse_json(request) {
-                Ok(body) => body,
-                Err(response) => return Some(Err(response)),
-            };
-            controller
-                .owner_registration_answer(&body.enrollment_token, body.answer)
-                .map(|capture| json_response(200, &capture))
-                .map_err(|_| error_response(409, "RT1_CAPTURE_ANSWER_DENIED"))
-        }
+        "answer" => accept_answer(&controller, request),
         "finish" => {
             let body: EnrollmentToken = match parse_json(request) {
                 Ok(body) => body,

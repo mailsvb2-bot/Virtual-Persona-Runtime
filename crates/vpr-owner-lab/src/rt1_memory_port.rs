@@ -1,5 +1,5 @@
 //! Canonical RT1 visitor memory adapter; no second LLM/STT/TTS executor.
-use super::{HttpResponse, egress_for_token, error_response};
+use super::{HttpResponse, MemoryAdmission, error_response};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 use vpr_owner_lab::{LabError, MemoryContextPort};
@@ -25,11 +25,12 @@ impl VisitorMemoryPort {
         db: &Arc<TextMemory>,
         principal: StablePrincipal,
         token: &str,
+        admission: &MemoryAdmission<'_>,
     ) -> Result<Self, HttpResponse> {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes)
             .map_err(|_| error_response(503, "RT1_MEMORY_ENTROPY_UNAVAILABLE"))?;
-        let egress = egress_for_token(token)?;
+        let egress = admission.fence(token)?;
         Ok(Self {
             db: Arc::clone(db),
             principal,
@@ -89,6 +90,9 @@ impl MemoryContextPort for VisitorMemoryPort {
     fn authorize_provider_egress(&self) -> Result<Option<Box<dyn Send>>, LabError> {
         self.authorize_current_key()
             .map_err(|_| LabError::ConsentRequired)?;
+        if self.egress.is_revoked() {
+            return Err(LabError::ConsentRequired);
+        }
         let prepared = self.prepared.lock().map_err(|_| LabError::Internal)?.take();
         let Some(prepared) = prepared else {
             return Ok(None);

@@ -43,6 +43,8 @@ struct LiveVisitorInterrupt {
     backend_stop: Mutex<Option<RealtimeAvatarStopHandle>>,
     stop_in_flight: Arc<AtomicBool>,
     stop_confirmed: Arc<AtomicBool>,
+    // Exact local engine completion; independent of any remote receipt.
+    local_stop_confirmed: AtomicBool,
 }
 
 impl LiveVisitorInterrupt {
@@ -522,7 +524,11 @@ impl Rt1VisitorConversation {
         {
             // Acquire the SAME atomic STOP ownership as the revoke callback.
             // A read-only check allows a second STOP to race after it returns.
-            interrupt_stop::stop_engine_serialized(&self.interrupt, &self.engine)
+            interrupt_stop::stop_engine_join(
+                &self.interrupt,
+                &self.engine,
+                Duration::from_millis(500),
+            )
         } else {
             // Do not wait on an engine mutex held by a stalled provider and
             // do not claim confirmed close. The HTTP registry retains this

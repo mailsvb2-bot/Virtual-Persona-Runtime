@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { assertStoppedVoiceTransport } from "./rt1-voice-transport-contract.js";
 
 const ownerLabUrl = "http://127.0.0.1:18787";
 const providerUrl = "http://127.0.0.1:18790";
@@ -174,11 +175,14 @@ async function submitMicrophone(page: Page) {
   await expect(page.locator("#speak")).toBeEnabled();
   await page.locator("#speak").click();
   await expect(page.locator("#speak")).toHaveText("Отправить речь", { timeout: 15_000 });
-  const responsePromise = page.waitForResponse((response) =>
-    response.url().endsWith("/api/rt1/visitor/voice") && response.request().method() === "POST",
+  // Correlate the specific upload when it is sent. A confirmed local STOP can
+  // abort this fetch before an HTTP response exists; waitForResponse alone
+  // would then wait until the entire test times out even with a valid STOP.
+  const requestPromise = page.waitForRequest((request) =>
+    request.url().endsWith("/api/rt1/visitor/voice") && request.method() === "POST",
   );
   await page.locator("#speak").click();
-  return responsePromise;
+  return requestPromise;
 }
 
 async function waitForBothTrackReceipt(request: APIRequestContext, operationId: string) {
@@ -229,7 +233,9 @@ test.describe.serial("RT1 verified worker visitor voice journey (synthetic local
     expect((await providerRecords(request)).filter((item) => item.kind === "stt").length)
       .toBe(sttBeforeTyped);
 
-    const voiceResponse = await submitMicrophone(page);
+    const voiceRequest = await submitMicrophone(page);
+    const voiceResponse = await voiceRequest.response();
+    if (!voiceResponse) throw new Error("normal visitor voice has no HTTP response");
     expect(voiceResponse.status()).toBe(200);
     const voice = await voiceResponse.json();
     expect(voice.transcript).toBe("Привет из браузера");
@@ -253,7 +259,7 @@ test.describe.serial("RT1 verified worker visitor voice journey (synthetic local
     const ttsBeforeInterrupt = providers.filter((item) => item.kind === "tts").length;
     const pcmBeforeInterrupt = activeWorker.pcm_pushes;
     const llmBeforeInterrupt = providers.filter((item) => item.kind === "llm").length;
-    const interruptedVoice = submitMicrophone(page);
+    const interruptedVoice = await submitMicrophone(page);
     await expect.poll(
       async () => (await providerRecords(request)).filter((item) => item.kind === "llm").length,
       { timeout: 20_000 },
@@ -273,8 +279,7 @@ test.describe.serial("RT1 verified worker visitor voice journey (synthetic local
     expect((await interruptResponse.json()).remote_video_stop_confirmed).toBe(true);
     await expect(page.locator("#speak")).toBeDisabled();
 
-    const interruptedResponse = await interruptedVoice;
-    expect(interruptedResponse.status()).toBe(409);
+    await assertStoppedVoiceTransport(interruptedVoice);
     if (await page.locator("#leave").isEnabled()) {
       await page.locator("#leave").click({ timeout: 2_000 }).catch(() => {});
     }
@@ -306,7 +311,7 @@ test.describe.serial("RT1 verified worker visitor voice journey (synthetic local
     const ttsBefore = providersBefore.filter((item) => item.kind === "tts").length;
     const workerBefore = await workerState(request);
     const pcmBefore = workerBefore.pcm_pushes;
-    const inFlightVoice = submitMicrophone(page);
+    const inFlightVoice = await submitMicrophone(page);
     await expect.poll(
       async () => (await providerRecords(request)).filter((item) => item.kind === "llm").length,
       { timeout: 20_000 },
@@ -326,8 +331,7 @@ test.describe.serial("RT1 verified worker visitor voice journey (synthetic local
     expect(closeResponse.status()).toBe(200);
     expect((await closeResponse.json()).remote_stop_confirmed).toBe(true);
 
-    const voiceResponse = await inFlightVoice;
-    expect(voiceResponse.status()).toBe(409);
+    await assertStoppedVoiceTransport(inFlightVoice);
     await page.waitForTimeout(4_500);
     const providersAfter = await providerRecords(request);
     const workerAfter = await workerState(request);

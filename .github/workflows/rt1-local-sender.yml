@@ -5,14 +5,12 @@ on:
     paths:
       - 'scripts/rt1-rtp-ci-requirements.txt'
       - 'scripts/rt1_aiortc_backend.py'
-      - 'scripts/rt1_musetalk_renderer.py'
-      - 'scripts/rt1_musetalk_offline_preflight.py'
-      - 'scripts/rt1_musetalk_environment.py'
-      - 'scripts/rt1_musetalk_gpu_acceptance.py'
-      - 'scripts/rt1_musetalk_wheelhouse.py'
-      - 'scripts/rt1_musetalk_clean_install.py'
       - 'scripts/rt1_musetalk_hardware_acceptance.sh'
       - 'scripts/rt1_media_worker_*.py'
+      - 'scripts/rt1_flashhead_*.py'
+      - 'scripts/rt1_musetalk_*.py'
+      - 'scripts/rt1_model_video_track.py'
+      - 'scripts/rt1_video_model_connector.py'
       - 'tests/e2e/test_rt1_*.py'
       # RT1 conversation/egress changes must re-run the actual worker lifecycle,
       # cancellation, durable STOP reconciliation and dual-track RTP probe.
@@ -57,17 +55,20 @@ jobs:
           test "$code" -eq 2
           grep -q 'GPU acceptance BLOCKED: missing RT1_VIDEO_RENDERER' /tmp/rt1-gpu-no-setup.log
           test ! -e /tmp/never-accepted.json
+      - name: Worker lifecycle and aiortc STOP receipts in one process
+        run: |
+          python -m unittest -v \
+            tests/e2e/test_rt1_aiortc_backend_timeout.py \
+            tests/e2e/test_rt1_media_worker_lifecycle.py
       - name: Worker lifecycle, cancellation, STOP and HTTP tests
         run: |
           for test in \
-            test_rt1_media_worker_lifecycle.py \
             test_rt1_media_worker_http.py \
             test_rt1_worker_http_shutdown.py \
             test_rt1_media_signaling_http.py \
             test_rt1_bounded_create.py \
             test_rt1_stop_reconciler.py \
             test_rt1_ice_configuration.py \
-            test_rt1_aiortc_backend_timeout.py \
             test_rt1_musetalk_renderer.py \
             test_rt1_musetalk_asset_digest.py \
             test_rt1_musetalk_models_digest.py \
@@ -78,4 +79,25 @@ jobs:
             test_rt1_musetalk_clean_install.py \
             test_rt1_webrtc_rtp_revoke.py; do
             python "tests/e2e/$test" -v
+          done
+      - name: Video-model, MuseTalk and FlashHead preparation, revocation and connector tests
+        run: |
+          set -euo pipefail
+          # These files define unittest classes without a __main__ guard, so
+          # `python tests/e2e/<file>` would run zero tests and still exit 0. Python 3.12
+          # makes `python -m unittest` exit non-zero when no test runs.
+          for test in \
+            test_rt1_flashhead_preparation.py \
+            test_rt1_flashhead_renderer.py \
+            test_rt1_model_video_track.py \
+            test_rt1_musetalk_anatomy_appearance.py \
+            test_rt1_musetalk_atlas_extract.py \
+            test_rt1_musetalk_mesh_motion.py \
+            test_rt1_musetalk_multiview.py \
+            test_rt1_musetalk_preparation_worker.py \
+            test_rt1_musetalk_prepare.py \
+            test_rt1_musetalk_revocation.py \
+            test_rt1_musetalk_textured_surface.py \
+            test_rt1_video_model_connector.py; do
+            python -m unittest "tests/e2e/$test" -v
           done

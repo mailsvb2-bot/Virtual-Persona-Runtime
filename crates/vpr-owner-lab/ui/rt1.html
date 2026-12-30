@@ -70,7 +70,7 @@
 <label>Ссылка для посетителя <input id="invite-link" readonly placeholder="Появится после публикации"></label>
 <button id="copy-invite" type="button" disabled>Скопировать ссылку для посетителя</button>
 <p>Ссылка работает только на том же локальном адресе Owner Lab. Это не публичная публикация и не доступ с другого устройства.</p>
-<button id="memory-admin-refresh" type="button">Статус памяти</button>
+<button id="memory-admin-refresh" type="button" hidden>Статус памяти</button>
 <p id="memory-admin-status" role="status"></p>
 </section>
 <section id="visitor-panel">
@@ -93,7 +93,7 @@
 <button id="send-text" type="button" disabled>Отправить вопрос</button>
 <p id="speech-result" aria-live="polite"></p>
 </section>
-<section id="memory-panel" aria-label="Память собеседника">
+<section id="memory-panel" aria-label="Память собеседника" hidden>
 <h2>Моя память</h2>
 <p>Память хранит только текстовые заметки. Ключ личный: это не код приглашения. Не делитесь им и сохраните в защищённом менеджере паролей. Без ключа память нельзя восстановить.</p>
 <label>Личный ключ памяти <input id="memory-token" type="password" autocomplete="off" maxlength="64" placeholder="Личный ключ (64 символа)"></label>

@@ -12,6 +12,7 @@ export default defineConfig({
     "rt1-late-microphone-revoke.spec.ts",
     "rt1-late-livekit-connect.spec.ts",
     "rt1-voice-inflight-stop.spec.ts",
+    "rt1-owner-enrollment-context.spec.ts",
     "rt1-livekit-provider-lifecycle.spec.ts",
     "rt1-canonical-provider.spec.ts",
     // This journey owns its authenticated worker/provider fixtures and runs
@@ -19,6 +20,8 @@ export default defineConfig({
     "rt1-worker-voice-journey.spec.ts",
     // This real-worker journey has its own three-service harness and must not run against the static UI server.
     "rt1-worker-owner-visitor-isolation.spec.ts",
+    // Dedicated actual TLS PostgreSQL + RTP harness in the memory workflow.
+    "rt1-worker-memory-privacy.spec.ts",
   ],
   timeout: 30_000,
   fullyParallel: false,
