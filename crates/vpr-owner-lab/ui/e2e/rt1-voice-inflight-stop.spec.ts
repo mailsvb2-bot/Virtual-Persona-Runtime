@@ -1,5 +1,6 @@
 // Selected from #324: browser lifecycle regression, not provider STOP proof.
 import { expect, test, type Page } from "@playwright/test";
+import { assertStoppedVoiceTransport } from "./rt1-voice-transport-contract.js";
 
 async function stubVisitorMicrophone(page: Page) {
   await page.addInitScript(() => {
@@ -175,9 +176,17 @@ test("confirmed STOP releases a hung voice request without reopening its old ses
   await page.locator("#visitor-token").fill("invite");
   await page.locator("#consent").check();
   await join.click();
+  const oldVoiceRequest = page.waitForRequest(request =>
+    request.url().endsWith("/api/rt1/visitor/voice") && request.method() === "POST",
+  );
   await send();
+  const submittedVoice = await oldVoiceRequest;
   await expect.poll(() => voiceSessions.slice()).toEqual(["visitor-1"]);
   await leave.click();
+  // The pending browser fetch is really cancelled even though the provider
+  // response remains intentionally hung. No HTTP 409 can reach this caller.
+  expect(await submittedVoice.response()).toBeNull();
+  await assertStoppedVoiceTransport(submittedVoice);
   await expect(status).toContainText("RT1_REMOTE_STOP_UNCONFIRMED");
   await expect(leave).toBeEnabled();
   await expect(join).toBeDisabled();
@@ -875,3 +884,20 @@ for (const failure of ["network", "gateway"] as const) {
     expect(turns).toBe(2);
   });
 }
+
+test("cancelled voice transport evidence cannot accept a successful response or unrelated network failure", async ({ page }) => {
+  await page.route("**/api/bootstrap", route => route.fulfill({ json: { csrf_token: "test" } }));
+  await page.goto("/rt1");
+  const endpoint = "/api/rt1/visitor/voice";
+  for (const mode of ["rejected", "success", "network-error"] as const) {
+    await page.route("**" + endpoint, route => mode === "network-error"
+      ? route.abort("failed")
+      : route.fulfill({ status: mode === "rejected" ? 409 : 200, json: {} }));
+    const request = page.waitForRequest(item => item.url().endsWith(endpoint) && item.method() === "POST");
+    await page.evaluate(async path => { await fetch(path, { method: "POST" }).catch(() => {}); }, endpoint);
+    const correlated = await request;
+    if (mode === "rejected") await assertStoppedVoiceTransport(correlated);
+    else await expect(assertStoppedVoiceTransport(correlated)).rejects.toThrow();
+    await page.unroute("**" + endpoint);
+  }
+});

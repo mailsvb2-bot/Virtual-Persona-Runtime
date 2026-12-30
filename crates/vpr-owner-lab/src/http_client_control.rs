@@ -241,7 +241,7 @@ fn confirm_interruption(
     if reply.request_sequence != body.request_sequence {
         return Err(super::error_response(409, "INVALID_STATE_TRANSITION"));
     }
-    with_engine_result(state, |engine| {
+    let response = with_engine_result(state, |engine| {
         if engine.status().session_state != "active" {
             return Err(vpr_owner_lab::LabError::InvalidState);
         }
@@ -249,7 +249,7 @@ fn confirm_interruption(
     })?;
     reject_if_session_ending(state)?;
     reply.interrupted = true;
-    Ok(super::json_response(200, &serde_json::json!({"ok": true})))
+    Ok(response)
 }
 
 fn greeting_response(
