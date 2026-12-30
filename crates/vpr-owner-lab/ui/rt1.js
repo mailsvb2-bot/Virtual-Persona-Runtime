@@ -213,6 +213,7 @@
       // No raw media, token, or cached readiness is persisted in the browser.
       if (snapshot.publication_status !== "published") clearOwnerInvite();
       renderOwnerControls();
+      return { token, epoch, snapshot };
     } catch (error) {
       if (epoch !== ownerStatusEpoch || el("owner-token").value.trim() !== token) return;
       ownerSnapshot = null;
@@ -889,10 +890,35 @@
   }
 
   async function ownerRevoke(path) {
-    invalidatePendingText();
-    await api(path, { owner_token: ownerToken() });
+    const token = ownerToken();
+    const epoch = ownerStatusEpoch;
+    const target = path.endsWith("/unpublish") ? "unpublished" : "paused";
+    if (!ownerSnapshot || ownerSnapshotToken !== token) {
+      throw new Error("Сначала подтвердите ключ владельца и загрузите состояние.");
+    }
+    const current = () => epoch === ownerStatusEpoch &&
+      ownerSnapshotToken === token && el("owner-token").value.trim() === token;
+    let receipt;
+    try {
+      receipt = await api(path, { owner_token: token });
+    } catch (error) {
+      if (!current()) return;
+      throw error;
+    }
+    if (!current()) return;
+    if (receipt?.ok !== true || receipt.publication_revoked !== true ||
+        receipt.remote_stop_confirmed !== false) {
+      throw new Error("Сервер не подтвердил отзыв публикации. Проверьте текущее состояние.");
+    }
     clearOwnerInvite();
-    await refreshOwnerStatus();
+    const readback = await refreshOwnerStatus();
+    if (!readback || readback.token !== token || readback.epoch !== ownerStatusEpoch ||
+        el("owner-token").value.trim() !== token) return;
+    if (readback.snapshot.publication_status !== target) {
+      throw new Error("Текущее состояние публикации не подтверждает отзыв. Проверьте состояние.");
+    }
+    // Owner publication withdrawal is not an authenticated visitor STOP.
+    // The local visitor, if any, can belong to a different publication.
     message("Публикация отозвана. Удалённая остановка должна подтверждаться отдельно.");
   }
 

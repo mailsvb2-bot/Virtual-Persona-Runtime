@@ -385,7 +385,7 @@ test("pagehide while START is pending attempts late sender STOP without connecti
 });
 
 
-test("RT1 text validation and late-response fence survive owner revoke", async ({ page }) => {
+test("RT1 text validation and late-response fence survive exact visitor STOP", async ({ page }) => {
   await page.addInitScript(() => {
     const win = window as typeof window & { LivekitClient?: unknown };
     class FakeRoom {
@@ -406,15 +406,6 @@ test("RT1 text validation and late-response fence survive owner revoke", async (
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ active: true }) }));
   await page.route("**/api/rt1/visitor/close", route =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ remote_stop_confirmed: true }) }));
-  // Owner controls are driven by the authenticated canonical status route,
-  // never enabled merely because a key was typed into the browser.
-  await page.route("**/api/rt1/owner/status", route =>
-    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
-      owner_id: "test-owner", persona_id: "test-persona", persona_version: 2,
-      publication_status: "published",
-    }) }));
-  await page.route("**/api/rt1/owner/pause", route =>
-    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) }));
   let releaseReply: (() => void) | null = null;
   let textRequests = 0;
   await page.route("**/api/rt1/visitor/text", async route => {
@@ -454,13 +445,13 @@ test("RT1 text validation and late-response fence survive owner revoke", async (
   await page.locator("#send-text").click();
   await expect.poll(() => textRequests).toBe(1);
   await expect(page.locator("#send-text")).toBeDisabled();
-  await page.locator("#owner-token").fill("owner-key");
-  await page.locator("#owner-refresh").click();
-  await expect(page.locator("#pause")).toBeEnabled();
-  await page.locator("#pause").click();
-  await expect(page.locator("#status")).toContainText("Публикация отозвана");
+  // The pending response belongs to this exact visitor session. A confirmed
+  // visitor STOP is the authoritative local fence, not unrelated owner pause.
+  await page.locator("#leave").click();
+  await expect(page.locator("#status")).toContainText("Звонок завершён");
   (releaseReply as (() => void) | null)?.();
-  await expect(page.locator("#status")).toContainText("Публикация отозвана");
+  await expect(page.locator("#status")).toContainText("Звонок завершён");
+  await expect(page.locator("#send-text")).toBeDisabled();
   await expect(page.locator("#speech-result")).not.toContainText("stale reply");
   expect(pageErrors).toEqual([]);
 });
@@ -1322,4 +1313,114 @@ test("RT1 retry verifies capability without automatically starting media", async
   await page.locator("#join").click();
   await expect.poll(() => starts).toBe(1);
   expect(submittedKey).toBe(true);
+});
+
+for (const mode of ["scope-switch", "scope-switch-error", "readback-failed", "contradictory", "malformed", "positive-pause", "positive-unpublish"] as const) {
+  test("owner publication acknowledgement stays in exact context: " + mode, async ({ page }) => {
+    const ownerA = "synthetic-owner-a", ownerB = "synthetic-owner-b";
+    let actionStarted = false, actionFinished = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const target = mode === "positive-unpublish" ? "unpublished" : "paused";
+    const action = mode === "positive-unpublish" ? "unpublish" : "pause";
+    await page.route("**/api/bootstrap", route => route.fulfill({ json: { csrf_token: "test" } }));
+    await page.route("**/api/rt1/owner/status", route => {
+      const token = route.request().postDataJSON().owner_token;
+      if (mode === "readback-failed" && actionFinished) return route.fulfill({ status: 503, json: { code: "SYNTHETIC_UNAVAILABLE" } });
+      const publication = token === ownerA && actionFinished && mode.startsWith("positive") ? target : "published";
+      return route.fulfill({ json: { persona_id: token === ownerA ? "Persona-A" : "Persona-B",
+        persona_version: 2, publication_status: publication, references: [], preparation: [] } });
+    });
+    await page.route("**/api/rt1/owner/" + action, async route => {
+      expect(route.request().postDataJSON().owner_token === ownerA).toBe(true);
+      actionStarted = true;
+      await gate;
+      actionFinished = true;
+      if (mode === "scope-switch-error") return route.fulfill({ status: 503, json: { code: "SYNTHETIC_LATE_FAILURE" } });
+      return route.fulfill({ json: { ok: true, publication_revoked: mode !== "malformed", remote_stop_confirmed: false } });
+    });
+    await page.goto("/rt1");
+    await page.locator("#owner-token").fill(ownerA);
+    await page.locator("#owner-token").press("Tab");
+    await expect(page.locator("#owner-state")).toContainText("Persona-A");
+    await page.locator("#" + action).click();
+    try {
+      await expect.poll(() => actionStarted).toBe(true);
+      if (mode.startsWith("scope-switch")) {
+        await page.locator("#owner-token").fill(ownerB);
+        await page.locator("#owner-token").press("Tab");
+        await expect(page.locator("#owner-state")).toContainText("Persona-B");
+      }
+    } finally { release(); }
+    const status = page.locator("#status");
+    if (mode.startsWith("scope-switch")) {
+      await expect(page.locator("#pause")).toBeEnabled();
+      await expect(page.locator("#owner-state")).toContainText("Persona-B");
+      await expect(page.locator("#owner-state")).toContainText("опубликована");
+      await expect(status).not.toContainText("SYNTHETIC_LATE_FAILURE");
+      await expect(status).not.toContainText("Публикация отозвана");
+    } else if (mode === "readback-failed") {
+      await expect(status).toContainText("Не удалось подтвердить ключ владельца");
+      await expect(status).not.toContainText("Публикация отозвана");
+    } else if (mode === "contradictory") {
+      await expect(status).toContainText("Текущее состояние публикации не подтверждает отзыв");
+      await expect(status).not.toContainText("Публикация отозвана");
+    } else if (mode === "malformed") {
+      await expect(status).toContainText("Сервер не подтвердил отзыв публикации");
+      await expect(status).not.toContainText("Публикация отозвана");
+    } else {
+      await expect(page.locator("#owner-state")).toContainText(action === "pause" ? "приостановлена" : "снята с публикации");
+      await expect(status).toContainText("Публикация отозвана");
+      await expect(status).toContainText("Удалённая остановка должна подтверждаться отдельно");
+    }
+  });
+}
+
+test("owner pause does not abort an unrelated pending visitor text turn", async ({ page }) => {
+  await stubVisitorMicrophone(page);
+  let textStarted = false, textFailed = false, paused = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  page.on("requestfailed", request => {
+    if (new URL(request.url()).pathname === "/api/rt1/visitor/text") textFailed = true;
+  });
+  await page.route("**/api/bootstrap", route => route.fulfill({ json: { csrf_token: "test" } }));
+  await page.route("**/api/rt1/visitor/start", route => route.fulfill({ json: {
+    session_id: "unrelated-visitor-session", voice_enabled: true,
+    signal: { transport: { kind: "live_kit", server_url: "wss://example.test", token: "scoped" } }
+  } }));
+  await page.route("**/api/rt1/visitor/status", route => route.fulfill({ json: { active: true } }));
+  await page.route("**/api/rt1/visitor/text", async route => {
+    expect(route.request().postDataJSON().session_id).toBe("unrelated-visitor-session");
+    textStarted = true;
+    await gate;
+    await route.fulfill({ json: { reply: "SYNTHETIC_REPLY" } });
+  });
+  await page.route("**/api/rt1/owner/status", route => route.fulfill({ json: {
+    persona_id: "SyntheticOwnerA", persona_version: 2, publication_status: paused ? "paused" : "published"
+  } }));
+  await page.route("**/api/rt1/owner/pause", route => {
+    paused = true;
+    return route.fulfill({ json: { ok: true, publication_revoked: true, remote_stop_confirmed: false } });
+  });
+  await page.goto("/rt1");
+  await page.locator("#visitor-token").fill("fixture-unrelated-invite");
+  await page.locator("#consent").check();
+  await page.locator("#join").click();
+  await expect(page.locator("#send-text")).toBeEnabled();
+  await page.locator("#visitor-text").fill("Synthetic question");
+  await page.locator("#send-text").click();
+  try {
+    await expect.poll(() => textStarted).toBe(true);
+    await page.locator("#owner-token").fill("synthetic-owner-a");
+    await page.locator("#owner-token").press("Tab");
+    await expect(page.locator("#owner-state")).toContainText("SyntheticOwnerA");
+    await page.locator("#pause").click();
+    await expect(page.locator("#status")).toContainText("Публикация отозвана");
+    await expect(page.locator("#send-text")).toBeDisabled();
+    expect(textFailed).toBe(false);
+  } finally { release(); }
+  await expect(page.locator("#speech-result")).toContainText("SYNTHETIC_REPLY");
+  expect(textFailed).toBe(false);
+  await expect(page.locator("#send-text")).toBeEnabled();
 });
