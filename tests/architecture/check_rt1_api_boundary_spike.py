@@ -140,11 +140,33 @@ local_lab_files = {
     Path("crates/vpr-owner-lab/ui/e2e/rt1-late-microphone-revoke.spec.ts"),
     Path("crates/vpr-owner-lab/ui/e2e/rt1-late-livekit-connect.spec.ts"),
     Path("crates/vpr-owner-lab/ui/e2e/rt1-voice-inflight-stop.spec.ts"),
+    # Browser-only owner registration response correlation; uses fake local API replies.
+    Path("crates/vpr-owner-lab/ui/e2e/rt1-owner-enrollment-context.spec.ts"),
     # Test-only caller of the explicitly gated local worker experiment.
     Path("crates/vpr-owner-lab/ui/e2e/rt1-worker-voice-journey.spec.ts"),
     # This end-to-end spec calls the local, opt-in worker API; it is not a shipped public API surface.
     Path("crates/vpr-owner-lab/ui/e2e/rt1-worker-owner-visitor-isolation.spec.ts"),
 }
+# The enrollment regression is explicitly exempted only as a test-only caller.
+# Keep it in the RT1 canary's real-loopback suite and out of the RT0 static
+# fixture (which cannot serve /rt1); configuring testMatch alone is insufficient
+# because the CI canary selects explicit filenames.
+ui = ROOT / "crates/vpr-owner-lab/ui"
+enrollment_spec = "rt1-owner-enrollment-context.spec.ts"
+static_config = (ui / "playwright.config.ts").read_text(encoding="utf-8")
+rt1_voice_config = (ui / "playwright.rt1.voice.config.ts").read_text(encoding="utf-8")
+canary_ci = (ROOT / ".github/workflows/rt1-owner-visitor-canary.yml").read_text(encoding="utf-8")
+if (
+    f'"{enrollment_spec}"' not in static_config.partition("testIgnore: [")[2].partition("]")[0]
+    or f'"{enrollment_spec}"' not in rt1_voice_config.partition("testMatch: [")[2].partition("]")[0]
+    or not any(
+        "npx playwright test --config playwright.rt1.voice.config.ts" in line
+        and f"e2e/{enrollment_spec}" in line
+        for line in canary_ci.splitlines()
+    )
+):
+    raise SystemExit("RT1 enrollment regression must run in its loopback canary, not the static RT0 fixture")
+
 # The staged PostgreSQL memory routes may only extend the localhost-only RT1
 # experiment under an opt-in Cargo feature; they must never be default-on.
 owner_manifest = (ROOT / "crates/vpr-owner-lab/Cargo.toml").read_text(encoding="utf-8")

@@ -12,6 +12,7 @@ export default defineConfig({
     "rt1-late-microphone-revoke.spec.ts",
     "rt1-late-livekit-connect.spec.ts",
     "rt1-voice-inflight-stop.spec.ts",
+    "rt1-owner-enrollment-context.spec.ts",
     "rt1-livekit-provider-lifecycle.spec.ts",
     "rt1-canonical-provider.spec.ts",
     // This journey owns its authenticated worker/provider fixtures and runs
