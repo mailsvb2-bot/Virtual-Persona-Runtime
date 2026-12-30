@@ -15,7 +15,7 @@ vpr-rt1-text-memory-postgres = { path = "../../staging/rt1-memory-postgres", opt
 fs2 = "0.4"
 getrandom = "0.3"
 parking_lot = "0.12"
-rpassword = "7.4"
+rpassword = "8.0"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
