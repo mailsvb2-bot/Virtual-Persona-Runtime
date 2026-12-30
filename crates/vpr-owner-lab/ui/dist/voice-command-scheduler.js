@@ -1,7 +1,58 @@
+export async function resumeBrowserVoice(resume, signal) {
+    if (signal.aborted)
+        return false;
+    let cancel;
+    const aborted = new Promise((resolve) => { cancel = () => resolve(false); });
+    signal.addEventListener("abort", cancel, { once: true });
+    let timeout;
+    const expired = new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("BROWSER_AUDIO_OUTPUT_RESUME_TIMEOUT")), 3_000);
+    });
+    try {
+        return await Promise.race([resume().then(() => !signal.aborted), aborted, expired]);
+    }
+    finally {
+        clearTimeout(timeout);
+        signal.removeEventListener("abort", cancel);
+    }
+}
+export async function awaitBrowserVoiceReceipt(request, signal) {
+    if (signal.aborted)
+        return false;
+    const transport = new AbortController();
+    let cancel;
+    const aborted = new Promise((resolve) => {
+        cancel = () => { resolve(false); transport.abort(); };
+    });
+    signal.addEventListener("abort", cancel, { once: true });
+    let timeout;
+    const expired = new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+            reject(new Error("BROWSER_AUDIO_RECEIPT_TIMEOUT"));
+            transport.abort();
+        }, 5_000);
+    });
+    try {
+        const received = request(transport.signal).then((receipt) => {
+            if (signal.aborted)
+                return false;
+            if (!receipt || typeof receipt !== "object" || !("ok" in receipt) || receipt.ok !== true) {
+                throw new Error("BROWSER_AUDIO_RECEIPT_UNCONFIRMED");
+            }
+            return true;
+        });
+        return await Promise.race([received, aborted, expired]);
+    }
+    finally {
+        clearTimeout(timeout);
+        signal.removeEventListener("abort", cancel);
+    }
+}
 export class PlaybackAwareCommandScheduler {
     send;
     currentPlayback = null;
     generation = 0;
+    cancellation = new AbortController();
     pendingCommands = 0;
     queueTail = Promise.resolve();
     constructor(send) {
@@ -16,6 +67,7 @@ export class PlaybackAwareCommandScheduler {
     dispatch(command) {
         this.pendingCommands += 1;
         const generation = this.generation;
+        const signal = this.cancellation.signal;
         let resolveResult;
         let rejectResult;
         const result = new Promise((resolve, reject) => {
@@ -36,7 +88,7 @@ export class PlaybackAwareCommandScheduler {
             };
             this.currentPlayback = barrier;
             try {
-                await this.send(command);
+                await this.send(command, signal);
                 if (generation !== this.generation) {
                     if (this.currentPlayback === barrier) {
                         this.currentPlayback = null;
@@ -49,12 +101,16 @@ export class PlaybackAwareCommandScheduler {
                 await barrier.promise;
             }
             catch (error) {
+                if (generation !== this.generation) {
+                    resolveResult(false);
+                    return;
+                }
                 if (this.currentPlayback === barrier) {
                     this.currentPlayback = null;
                     barrier.resolve();
-                }
-                if (generation === this.generation && this.pendingCommands > 0) {
-                    this.pendingCommands -= 1;
+                    if (this.pendingCommands > 0) {
+                        this.pendingCommands -= 1;
+                    }
                 }
                 rejectResult(error);
             }
@@ -74,6 +130,8 @@ export class PlaybackAwareCommandScheduler {
     }
     interrupt() {
         this.generation += 1;
+        this.cancellation.abort();
+        this.cancellation = new AbortController();
         this.pendingCommands = 0;
         const barrier = this.currentPlayback;
         this.currentPlayback = null;

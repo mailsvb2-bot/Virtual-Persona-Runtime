@@ -49,6 +49,43 @@ class BlindVoiceAcceptanceTests(unittest.TestCase):
                 json.dumps(metadata), encoding="utf-8"
             )
 
+    def test_openai_candidate_uses_same_blind_browser_and_rejects_mismatched_identity(self):
+        from rt0_openai_voice_audition import generate
+        pcm = struct.pack("<24000h", *(int(8000 * math.sin(2 * math.pi * 220 * i / 24000))
+                                      for i in range(24000)))
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "fixture-only"}):
+            with patch("rt0_openai_voice_audition.subprocess.run") as run:
+                with self.assertRaisesRegex(ValueError, "explicit paid-request consent"):
+                    generate("marin", self.source, False)
+                run.assert_not_called()
+                run.return_value.returncode = 0
+                run.return_value.stdout = pcm
+                metadata = generate("marin", self.source, True)
+                self.assertEqual(metadata["model"], "gpt-4o-mini-tts")
+                self.assertIsNone(metadata["provider_charge_microunits"])
+                self.assertFalse(metadata["canonical_playback_proven"])
+                self.assertEqual(run.call_args.args[0][-2:], ["--allow-paid-request", "marin"])
+                with self.assertRaisesRegex(ValueError, "overwrite"):
+                    generate("marin", self.source, True)
+                self.assertEqual(run.call_count, 1)
+        self.assertEqual(self.prepare()["candidates"], 3)
+        manifest = blind.read_json(self.private)
+        self.assertIn("openai-marin", [item["engine"] for item in manifest["candidates"]])
+        self.assertNotIn("openai-marin", (self.package / "index.html").read_text(encoding="utf-8"))
+        metadata["voice"] = "cedar"
+        with self.assertRaisesRegex(ValueError, "voice identity mismatch"):
+            blind.valid_preview(self.source / "openai-marin.wav", metadata, "openai-marin")
+
+    def test_openai_failed_synthesis_does_not_create_evidence(self):
+        from rt0_openai_voice_audition import generate
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "fixture-only"}):
+            with patch("rt0_openai_voice_audition.subprocess.run") as run:
+                run.return_value.returncode = 1
+                with self.assertRaisesRegex(ValueError, "audition failed"):
+                    generate("coral", self.source, True)
+        self.assertFalse((self.source / "openai-coral.wav").exists())
+        self.assertFalse((self.source / "openai-coral.json").exists())
+
     def prepare(self):
         return blind.prepare(self.source, self.package, self.private)
 
