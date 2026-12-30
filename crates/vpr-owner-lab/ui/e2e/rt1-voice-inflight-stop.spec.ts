@@ -966,3 +966,179 @@ for (const mode of ["rejected", "invalid receipt", "lost reply"] as const) test(
     await expect(status).not.toContainText("Ответ прерван");
   } finally { release(); }
 });
+
+async function memoryContextFixture(page: Page) {
+  await stubVisitorMicrophone(page);
+  await page.route("**/api/bootstrap", route => route.fulfill({ json: { csrf_token:"test",rt1_memory_configured:true } }));
+  let joins = 0;
+  await page.route("**/api/rt1/visitor/start", route => route.fulfill({json:{
+    session_id:"memory-scope-"+ ++joins,voice_enabled:true,
+    signal:{transport:{kind:"live_kit",server_url:"wss://example.test",token:"scoped"}}
+  }}));
+  await page.route("**/api/rt1/visitor/status", route=>route.fulfill({json:{active:true}}));
+  await page.route("**/api/rt1/visitor/close", route=>route.fulfill({json:{active:false,remote_stop_confirmed:true}}));
+  await page.goto("/rt1");
+  await page.locator("#visitor-token").fill("invite");
+  await page.locator("#consent").check();
+  await page.locator("#join").click();
+  await expect(page.locator("#leave")).toBeEnabled();
+  await expect(page.locator("#memory-panel")).toBeVisible();
+  return {joins:()=>joins};
+}
+
+test("memory context discards a late draft after key switch and never approves old text", async ({page})=>{
+  await memoryContextFixture(page);
+  const a="a".repeat(64),b="b".repeat(64);
+  const draftKeys:string[]=[];let approvals=0;
+  let release!:()=>void; const gate=new Promise<void>(r=>{release=r;});
+  await page.route("**/api/rt1/visitor/memory/summary/draft",async route=>{
+    draftKeys.push(route.request().postDataJSON().memory_token);
+    await gate;
+    await route.fulfill({json:{text:"SYNTHETIC_OLD_DRAFT",source_digest:"fixture-digest"}});
+  });
+  await page.route("**/api/rt1/visitor/memory/summary/approve",route=>{approvals++;return route.fulfill({json:{ok:true,approved:true}});});
+  await page.locator("#memory-token").fill(a);
+  await page.locator("#memory-summary-draft").click();
+  await expect.poll(()=>draftKeys.length).toBe(1);
+  await page.locator("#memory-token").fill(b);
+  release();
+  await expect(page.locator("#leave")).toBeEnabled();
+  await expect(page.locator("#memory-summary-content")).toHaveValue("");
+  await expect(page.locator("#memory-output")).toHaveText("");
+  await page.locator("#memory-summary-approve").click();
+  expect(approvals).toBe(0);
+  expect(draftKeys).toEqual([a]);
+});
+
+test("memory context never reconnects with a different key after delayed consent",async({page})=>{
+  await memoryContextFixture(page);
+  const a="a".repeat(64),b="b".repeat(64),consentKeys:string[]=[],connectKeys:string[]=[];
+  let release!:()=>void;const gate=new Promise<void>(r=>{release=r;});
+  await page.route("**/api/rt1/visitor/memory/consent",async route=>{
+    consentKeys.push(route.request().postDataJSON().memory_token);
+    await gate;
+    await route.fulfill({json:{ok:true,consent:true,revision:1}});
+  });
+  await page.route("**/api/rt1/visitor/memory/connect",route=>{
+    connectKeys.push(route.request().postDataJSON().memory_token);
+    return route.fulfill({json:{ok:true,memory_connected:true}});
+  });
+  await page.locator("#memory-token").fill(a);
+  await page.locator("#memory-enable").click();
+  await expect.poll(()=>consentKeys.length).toBe(1);
+  await page.locator("#memory-token").fill(b);
+  release();
+  await expect(page.locator("#leave")).toBeEnabled();
+  expect(connectKeys).toEqual([]);
+  await expect(page.locator("#memory-output")).toHaveText("");
+  await page.locator("#memory-enable").click();
+  await expect(page.locator("#memory-output")).toContainText("Память разрешена и подключена");
+  expect(consentKeys).toEqual([a,b]);
+  expect(connectKeys).toEqual([b]);
+});
+
+test("memory context clears the prior session draft and note inputs on confirmed close and new join",async({page})=>{
+  const fixture=await memoryContextFixture(page);
+  await page.locator("#memory-token").fill("a".repeat(64));
+  let approvals=0;
+  await page.route("**/api/rt1/visitor/memory/summary/draft",route=>route.fulfill({json:{text:"SYNTHETIC_SESSION_DRAFT",source_digest:"fixture-digest"}}));
+  await page.route("**/api/rt1/visitor/memory/summary/approve",route=>{approvals++;return route.fulfill({json:{ok:true,approved:true}});});
+  await page.locator("#memory-summary-draft").click();
+  await expect(page.locator("#memory-summary-content")).toHaveValue("SYNTHETIC_SESSION_DRAFT");
+  await page.locator("#memory-content").fill("SYNTHETIC_NOTE");
+  await page.locator("#memory-key").fill("fixture-note");
+  await page.locator("#leave").click();
+  await expect(page.locator("#join")).toBeEnabled();
+  await page.locator("#join").click();
+  await expect(page.locator("#leave")).toBeEnabled();
+  expect(fixture.joins()).toBe(2);
+  await expect(page.locator("#memory-summary-content")).toHaveValue("");
+  await expect(page.locator("#memory-content")).toHaveValue("");
+  await expect(page.locator("#memory-key")).toHaveValue("");
+  await expect(page.locator("#memory-output")).toHaveText("");
+  await page.locator("#memory-summary-approve").click();
+  expect(approvals).toBe(0);
+});
+
+test("memory context confirms rotate only with the exact current key and preserves new credential for later session",async({page})=>{
+  const fixture=await memoryContextFixture(page);
+  const a="a".repeat(64),b="b".repeat(64);
+  await page.locator("#memory-token").fill(a);
+  await page.locator("#memory-content").fill("SYNTHETIC_OLD_NOTE");
+  let release!:()=>void; const gate=new Promise<void>(r=>{release=r;});
+  let rotating=0;
+  await page.route("**/api/rt1/visitor/memory/rotate",async route=>{
+    rotating++;
+    expect(route.request().postDataJSON()).toEqual({session_id:"memory-scope-1",memory_token:a});
+    await gate;
+    await route.fulfill({json:{ok:true,session_stopped:true,memory_token:b}});
+  });
+  page.on("dialog", dialog=>{void dialog.accept();});
+  await page.locator("#memory-rotate").click();
+  await expect.poll(()=>rotating).toBe(1);
+  await expect(page.locator("#memory-token")).toBeDisabled();
+  release();
+  await expect(page.locator("#memory-output")).toContainText("Ключ заменён");
+  await expect(page.locator("#memory-token")).toHaveValue(b);
+  await expect(page.locator("#memory-token")).toBeEnabled();
+  await expect(page.locator("#memory-content")).toHaveValue("");
+  await expect(page.locator("#join")).toBeEnabled();
+  await page.locator("#join").click();
+  await expect(page.locator("#leave")).toBeEnabled();
+  expect(fixture.joins()).toBe(2);
+  await expect(page.locator("#memory-token")).toHaveValue(b);
+  await expect(page.locator("#memory-output")).toHaveText("");
+});
+
+test("memory context requires an exact approval receipt and clears a stale digest before another request", async({page})=>{
+  await memoryContextFixture(page);
+  await page.locator("#memory-token").fill("a".repeat(64));
+  let drafts=0,approvals=0;
+  await page.route("**/api/rt1/visitor/memory/summary/draft",route=>route.fulfill({json:{text:"SYNTHETIC_DRAFT",source_digest:"fixture-"+ ++drafts,approved:false}}));
+  await page.route("**/api/rt1/visitor/memory/summary/approve",route=>{
+    approvals++;
+    expect(route.request().postDataJSON().source_digest).toBe("fixture-"+drafts);
+    if(approvals===1)return route.fulfill({status:409,json:{code:"RT1_MEMORY_SUMMARY_STALE"}});
+    if(approvals===2)return route.fulfill({json:{ok:true,approved:false}});
+    return route.fulfill({json:{ok:true,approved:true}});
+  });
+  await page.locator("#memory-summary-draft").click();
+  await expect(page.locator("#memory-summary-content")).toHaveValue("SYNTHETIC_DRAFT");
+  await page.locator("#memory-summary-approve").click();
+  await expect(page.locator("#memory-output")).toContainText("RT1_MEMORY_SUMMARY_STALE");
+  await expect(page.locator("#memory-summary-content")).toHaveValue("");
+  await page.locator("#memory-summary-approve").click();
+  expect(approvals).toBe(1);
+  await page.locator("#memory-summary-draft").click();
+  await page.locator("#memory-summary-approve").click();
+  await expect(page.locator("#memory-output")).toContainText("Сервер не подтвердил сохранение резюме");
+  await page.locator("#memory-summary-approve").click();
+  await expect(page.locator("#memory-output")).toContainText("Резюме подтверждено и записано");
+  expect(approvals).toBe(3);
+  await expect(page.locator("#memory-summary-content")).toHaveValue("");
+});
+
+test("memory context rejects an ABA key switch during paginated reads without restoring old notes",async({page})=>{
+  await memoryContextFixture(page);
+  const a="a".repeat(64),b="b".repeat(64);
+  const requests:Array<{key:string,cursor:string|null}>=[];
+  let release!:()=>void; const gate=new Promise<void>(r=>{release=r;});
+  await page.route("**/api/rt1/visitor/memory/list",async route=>{
+    const body=route.request().postDataJSON();
+    requests.push({key:body.memory_token,cursor:body.cursor});
+    if(requests.length===1){await gate;return route.fulfill({json:{facts:[{key:"old",content:"SYNTHETIC_OLD_NOTE"}],next_cursor:"next"}});}
+    return route.fulfill({json:{facts:[{key:"current",content:"SYNTHETIC_CURRENT_NOTE"}],next_cursor:null}});
+  });
+  await page.locator("#memory-token").fill(a);
+  await page.locator("#memory-list").click();
+  await expect.poll(()=>requests.length).toBe(1);
+  await page.locator("#memory-token").fill(b);
+  await page.locator("#memory-token").fill(a);
+  release();
+  await expect(page.locator("#leave")).toBeEnabled();
+  expect(requests).toEqual([{key:a,cursor:null}]);
+  await expect(page.locator("#memory-output")).toHaveText("");
+  await page.locator("#memory-list").click();
+  await expect(page.locator("#memory-output")).toContainText("SYNTHETIC_CURRENT_NOTE");
+  expect(requests).toEqual([{key:a,cursor:null},{key:a,cursor:null}]);
+});

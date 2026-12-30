@@ -77,30 +77,41 @@ impl TextMemory {
         let mut tx = conn.transaction().map_err(super::db)?;
         super::advisory_scope_lock(&mut tx, p)?;
         super::ensure_consent(&mut tx, p)?;
-        let rows = tx
-            .query(
-                "SELECT fact_key,content,revision FROM vpr_memory.facts \
-             WHERE workspace_id=$1 AND visitor_id=$2 AND persona_id=$3 \
-               AND expires_at>now() AND ($4::text IS NULL OR fact_key > $4) \
-             ORDER BY fact_key LIMIT $5",
-                &[
-                    &p.workspace_id,
-                    &p.visitor_id,
-                    &p.persona_id,
-                    &cursor,
-                    &limit,
-                ],
-            )
-            .map_err(super::db)?;
-        let result = rows
-            .into_iter()
-            .map(|r| Fact {
-                key: r.get(0),
-                content: r.get(1),
-                revision: r.get(2),
-            })
-            .collect();
+        let result = list_facts_in_tx(&mut tx, p, cursor, limit)?;
         tx.commit().map_err(super::db)?;
         Ok(result)
     }
+}
+
+// Internal projection: caller must hold the scope advisory lock and validate consent.
+pub(super) fn list_facts_in_tx(
+    tx: &mut postgres::Transaction<'_>,
+    p: &StablePrincipal,
+    cursor: Option<&str>,
+    limit: i64,
+) -> Result<Vec<Fact>, MemoryError> {
+    let rows = tx
+        .query(
+            "SELECT fact_key,content,revision FROM vpr_memory.facts \
+             WHERE workspace_id=$1 AND visitor_id=$2 AND persona_id=$3 \
+               AND expires_at>now() AND ($4::text IS NULL OR fact_key > $4) \
+             ORDER BY fact_key LIMIT $5",
+            &[
+                &p.workspace_id,
+                &p.visitor_id,
+                &p.persona_id,
+                &cursor,
+                &limit,
+            ],
+        )
+        .map_err(super::db)?;
+    let result = rows
+        .into_iter()
+        .map(|r| Fact {
+            key: r.get(0),
+            content: r.get(1),
+            revision: r.get(2),
+        })
+        .collect();
+    Ok(result)
 }

@@ -267,7 +267,11 @@ impl TextMemory {
         let mut conn = self.conn()?;
         let mut tx = conn.transaction().map_err(db)?;
         advisory_scope_lock(&mut tx, p)?;
-        ensure_consent(&mut tx, p)?;
+        let consent_revision = ensure_consent(&mut tx, p)?;
+        let (_, current_digest) = draft_summary_in_tx(&mut tx, p, consent_revision)?;
+        if source_digest != current_digest {
+            return Err(MemoryError::Conflict);
+        }
         tx.execute("INSERT INTO vpr_memory.summaries AS s(workspace_id,visitor_id,persona_id,summary_key,content,source_digest)
           VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(workspace_id,visitor_id,persona_id,summary_key)
           DO UPDATE SET content=EXCLUDED.content,source_digest=EXCLUDED.source_digest,updated_at=now()",
@@ -279,25 +283,13 @@ impl TextMemory {
     /// creates neither a second LLM call nor new inferred biographical claims.
     /// The approved summary can be saved separately via save_approved_summary.
     pub fn draft_fact_summary(&self, p: &StablePrincipal) -> Result<(String, String), MemoryError> {
-        let mut all = self.list_facts(p, None, 50)?;
-        all.truncate(16);
-        let mut summary = String::from("Подтверждённые пользователем сведения:\n");
-        let mut source = String::new();
-        for item in &all {
-            let Ok(quoted) = serde_json::to_string(&item.content) else {
-                continue;
-            };
-            let line = format!("- {quoted}\n");
-            if summary.len() + line.len() > 3800 {
-                break;
-            }
-            summary.push_str(&line);
-            source.push_str(&item.key);
-            source.push(':');
-            source.push_str(&item.revision.to_string());
-            source.push(';');
-        }
-        Ok((summary, super::hex_sha256(&source)))
+        let mut conn = self.conn()?;
+        let mut tx = conn.transaction().map_err(db)?;
+        advisory_scope_lock(&mut tx, p)?;
+        let consent_revision = ensure_consent(&mut tx, p)?;
+        let result = draft_summary_in_tx(&mut tx, p, consent_revision)?;
+        tx.commit().map_err(db)?;
+        Ok(result)
     }
     pub fn list_summaries(
         &self,
@@ -312,4 +304,37 @@ impl TextMemory {
         tx.commit().map_err(db)?;
         Ok(items)
     }
+}
+
+// Called only inside the existing authenticated scope/consent transaction.
+// Bind the opaque digest to the exact included facts and grant/credential;
+// a digest from another visitor, earlier grant, or rotated key is stale.
+fn draft_summary_in_tx(
+    tx: &mut postgres::Transaction<'_>,
+    p: &StablePrincipal,
+    consent_revision: i64,
+) -> Result<(String, String), MemoryError> {
+    let all = super::controls::list_facts_in_tx(tx, p, None, 50)?;
+    let mut summary = String::from("Подтверждённые пользователем сведения:\n");
+    let mut included = Vec::new();
+    for item in all.iter().take(16) {
+        let quoted = serde_json::to_string(&item.content).map_err(|_| MemoryError::Unavailable)?;
+        let line = format!("- {quoted}\n");
+        if summary.len() + line.len() > 3800 {
+            break;
+        }
+        summary.push_str(&line);
+        included.push(item);
+    }
+    let source = serde_json::to_string(&(
+        "vpr-memory-summary-source-v2",
+        &p.workspace_id,
+        &p.visitor_id,
+        &p.persona_id,
+        &p.credential_hash,
+        consent_revision,
+        &included,
+    ))
+    .map_err(|_| MemoryError::Unavailable)?;
+    Ok((summary, format!("v2_{}", hex_sha256(&source))))
 }

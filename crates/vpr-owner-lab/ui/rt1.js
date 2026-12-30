@@ -1224,6 +1224,7 @@
   // A requested close is terminal for local media and new turns, even
   // when the remote receipt is still missing. Keep only the retry identity.
   function fenceVisitorTurnsForClose() {
+    invalidateMemorySession();
     invalidatePendingText();
     voiceEnabled = false;
     turnDeliveryUncertain = true;
@@ -1345,6 +1346,7 @@
     if (!el("consent").checked) throw new Error("Необходимо согласие на сессию.");
     const visitor_token = el("visitor-token").value.trim();
     if (!visitor_token) throw new Error("Введите код приглашения.");
+    invalidateMemorySession();
     clearAudioUnlock();
     message("Устанавливается защищённое медиасоединение…");
     const start = await api("/api/rt1/visitor/start", { visitor_token, consent: true, memory_token: el("memory-token").value.trim() || undefined });
@@ -1483,6 +1485,7 @@
   }));
 
   window.addEventListener("pagehide", () => {
+    invalidateMemorySession();
     invalidatePendingText();
     // Invalidate *pending* START as well: its session ID may arrive only
     // after this callback, when no earlier STOP request could name it.
@@ -1504,79 +1507,129 @@
   // Memory controls share RT1's canonical CSRF-protected API client and
   // the actual server-owned visitor session. Never use invitation code
   // as a personal identity, or store the memory secret in localStorage.
-  const memoryButtonIds = ["memory-enroll", "memory-connect", "memory-enable",
-    "memory-disable", "memory-save", "memory-list", "memory-receipt", "memory-forget",
-    "memory-erase", "memory-revoke", "memory-rotate"];
+  let memoryTokenEpoch = 0, memorySessionEpoch = 0, memorySummaryDraft = null;
+  let observedMemoryToken = el("memory-token").value.trim();
+  const memoryScopeChanged = Symbol("memory-scope-changed");
   function memoryToken() { return el("memory-token").value.trim(); }
-  function requireMemorySession() {
-    if (!sessionId || stopping || pageHidden) throw new Error("Сначала подключитесь к аватару.");
-    return { session_id: sessionId };
-  }
   function memoryPrint(message) { el("memory-output").textContent = message; }
-  function memoryAction(id, fn) {
+  function clearMemoryDraft() {
+    memorySummaryDraft = null;
+    el("memory-summary-content").value = "";
+    el("memory-summary-key").value = "my-summary";
+  }
+  function clearMemoryProjection() {
+    clearMemoryDraft();
+    for (const id of ["memory-key", "memory-content", "memory-valid-from", "memory-valid-until"]) el(id).value = "";
+    memoryPrint("");
+  }
+  function memoryTokenChanged() {
+    const next = memoryToken();
+    if (observedMemoryToken === next) return;
+    observedMemoryToken = next;
+    memoryTokenEpoch += 1;
+    clearMemoryProjection();
+  }
+  el("memory-token").addEventListener("input", memoryTokenChanged);
+  el("memory-token").addEventListener("change", memoryTokenChanged);
+  function replaceMemoryToken(value) {
+    el("memory-token").value = value;
+    memoryTokenChanged();
+  }
+  function invalidateMemorySession() {
+    memorySessionEpoch += 1;
+    clearMemoryProjection();
+  }
+  function memoryContext(privacy = false) {
+    if (!sessionId || stopping || pageHidden || (!privacy && turnDeliveryUncertain)) {
+      throw new Error("Сначала подключитесь к аватару.");
+    }
+    memoryTokenChanged();
+    return Object.freeze({ sessionId, token: memoryToken(), tokenEpoch: memoryTokenEpoch, sessionEpoch: memorySessionEpoch });
+  }
+  function memoryCredentialCurrent(ctx) {
+    return !pageHidden && ctx.tokenEpoch === memoryTokenEpoch && ctx.token === memoryToken();
+  }
+  function memoryContextCurrent(ctx) {
+    return memoryCredentialCurrent(ctx) && ctx.sessionEpoch === memorySessionEpoch &&
+      sessionId === ctx.sessionId && !stopping && !turnDeliveryUncertain;
+  }
+  function privacyMemoryContextCurrent(ctx) {
+    return memoryCredentialCurrent(ctx) && (sessionId === ctx.sessionId || sessionId === null);
+  }
+  async function memoryRequest(ctx, path, data = {}, includeToken = true) {
+    if (!memoryContextCurrent(ctx)) throw memoryScopeChanged;
+    const result = await api(path, { session_id:ctx.sessionId, ...(includeToken ? { memory_token:ctx.token } : {}), ...data });
+    if (!memoryContextCurrent(ctx)) throw memoryScopeChanged;
+    return result;
+  }
+  function memoryAction(id, fn, { privacy = false, lockKey = false } = {}) {
     el(id).addEventListener("click", () => busy(async () => {
-      try { await fn(); } catch (error) {
+      let ctx;
+      const keyInput = el("memory-token");
+      const wasDisabled = keyInput.disabled;
+      try {
+        ctx = memoryContext(privacy);
+        if (lockKey) keyInput.disabled = true;
+        await fn(ctx);
+      } catch (error) {
+        if (error === memoryScopeChanged || (ctx && !(privacy ? privacyMemoryContextCurrent(ctx) : memoryContextCurrent(ctx)))) return;
         memoryPrint("Ошибка: " + String(error.message || error));
         throw error;
+      } finally {
+        if (lockKey) keyInput.disabled = wasDisabled;
       }
     }));
   }
-  memoryAction("memory-enroll", async () => {
-    const response = await api("/api/rt1/visitor/memory/enroll", requireMemorySession());
-    el("memory-token").value = response.memory_token;
+  memoryAction("memory-enroll", async (ctx) => {
+    const response = await memoryRequest(ctx, "/api/rt1/visitor/memory/enroll", {}, false);
+    if (typeof response.memory_token !== "string" || response.memory_token.length !== 64) throw new Error("Сервер не подтвердил личный ключ.");
+    replaceMemoryToken(response.memory_token);
     memoryPrint("Личный ключ создан. Сохраните его в менеджере паролей. Теперь нажмите «Разрешить память». ");
+  }, { lockKey:true });
+  memoryAction("memory-connect", async (ctx) => {
+    const response = await memoryRequest(ctx, "/api/rt1/visitor/memory/connect");
+    if (response.ok !== true || response.memory_connected !== true) throw new Error("Сервер не подтвердил подключение памяти.");
+    memoryPrint("Память подключена к этой беседе.");
   });
-  memoryAction("memory-connect", async () => {
-    const response = await api("/api/rt1/visitor/memory/connect", {
-      ...requireMemorySession(), memory_token: memoryToken() });
-    memoryPrint(response.memory_connected ? "Память подключена к этой беседе." : "Не удалось подключить память.");
-  });
-  memoryAction("memory-enable", async () => {
-    await api("/api/rt1/visitor/memory/consent", {
-      ...requireMemorySession(), memory_token: memoryToken(), enabled: true });
-    await api("/api/rt1/visitor/memory/connect", {
-      ...requireMemorySession(), memory_token: memoryToken() });
+  memoryAction("memory-enable", async (ctx) => {
+    const consent = await memoryRequest(ctx, "/api/rt1/visitor/memory/consent", { enabled:true });
+    if (consent.ok !== true || consent.consent !== true || !Number.isSafeInteger(consent.revision)) throw new Error("Сервер не подтвердил согласие на память.");
+    const connected = await memoryRequest(ctx, "/api/rt1/visitor/memory/connect");
+    if (connected.ok !== true || connected.memory_connected !== true) throw new Error("Сервер не подтвердил подключение памяти.");
     memoryPrint("Память разрешена и подключена к этой беседе.");
   });
-  // Privacy operations can revoke the canonical visitor while STOP is still
-  // uncertain. Never drop its session ID on an HTTP error: retain /close retry
-  // authority, but fence microphone, text, and all local media immediately.
-  async function privacyStopAction(path, data) {
-    const identity = requireMemorySession();
+  // Privacy operations can revoke the canonical visitor while STOP remains
+  // uncertain. Keep its exact retry identity until the canonical STOP receipt.
+  async function privacyStopAction(ctx, path, data) {
+    if (!privacyMemoryContextCurrent(ctx) || sessionId !== ctx.sessionId) throw memoryScopeChanged;
     fenceVisitorTurnsForClose();
-    const receipt = await api(path, { ...identity, memory_token: memoryToken(), ...data });
-    if (receipt.session_stopped !== true) {
-      throw new Error("RT1_MEMORY_REMOTE_STOP_UNCONFIRMED");
-    }
-    // Only the canonical server STOP receipt permits dropping retry identity.
-    if (sessionId === identity.session_id) {
+    const receipt = await api(path, { session_id:ctx.sessionId, memory_token:ctx.token, ...data });
+    if (receipt.ok !== true || receipt.session_stopped !== true) throw new Error("RT1_MEMORY_REMOTE_STOP_UNCONFIRMED");
+    if (sessionId === ctx.sessionId) {
       sessionId = null;
       turnDeliveryUncertain = false;
     }
+    if (!privacyMemoryContextCurrent(ctx)) throw memoryScopeChanged;
     return receipt;
   }
 
-  memoryAction("memory-disable", async () => {
-    await privacyStopAction("/api/rt1/visitor/memory/consent", { enabled: false });
+  memoryAction("memory-disable", async (ctx) => {
+    await privacyStopAction(ctx, "/api/rt1/visitor/memory/consent", { enabled:false });
     memoryPrint("Память отключена и заметки удалены. Разговор остановлен.");
-  });
-  memoryAction("memory-save", async () => {
+  }, { privacy:true, lockKey:true });
+  memoryAction("memory-save", async (ctx) => {
     const content = el("memory-content").value.trim();
     const key = el("memory-key").value.trim();
     const operation_id = crypto.randomUUID();
-    const result = await api("/api/rt1/visitor/memory/remember", {
-      ...requireMemorySession(), memory_token: memoryToken(), key, content, operation_id });
-    if (result.saved !== true || result.ok !== true) {
-      throw new Error("Сохранение не подтверждено сервером.");
-    }
+    const result = await memoryRequest(ctx, "/api/rt1/visitor/memory/remember", { key, content, operation_id });
+    if (result.saved !== true || result.ok !== true) throw new Error("Сохранение не подтверждено сервером.");
     memoryPrint("Сервер подтвердил сохранение заметки: " + key);
   });
-  memoryAction("memory-list", async () => {
+  memoryAction("memory-list", async (ctx) => {
     const facts = [];
     let cursor = null;
     for (let page = 0; page < 6; page++) {
-      const data = await api("/api/rt1/visitor/memory/list", {
-        ...requireMemorySession(), memory_token: memoryToken(), cursor });
+      const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/list", { cursor });
       facts.push(...data.facts);
       if (!data.next_cursor) { cursor = null; break; }
       if (data.next_cursor === cursor) throw new Error("Повторяющийся курсор памяти.");
@@ -1585,67 +1638,74 @@
     if (cursor) throw new Error("Не удалось получить всю память.");
     memoryPrint(facts.length ? facts.map(f => `${f.key}: ${f.content}`).join("\n") : "Память пуста.");
   });
-  memoryAction("memory-receipt", async () => {
-    const data = await api("/api/rt1/visitor/memory/receipt", {
-      ...requireMemorySession(), memory_token: memoryToken() });
+  memoryAction("memory-receipt", async (ctx) => {
+    const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/receipt");
     memoryPrint(data.last_explicit_note || "Нет подтверждения запоминания в текущей беседе.");
   });
-  memoryAction("memory-forget", async () => {
+  memoryAction("memory-forget", async (ctx) => {
     const key = el("memory-key").value.trim();
-    await api("/api/rt1/visitor/memory/forget", {
-      ...requireMemorySession(), memory_token: memoryToken(), key, operation_id: crypto.randomUUID() });
+    const result = await memoryRequest(ctx, "/api/rt1/visitor/memory/forget", { key, operation_id:crypto.randomUUID() });
+    if (result.ok !== true || result.forgotten !== true) throw new Error("Сервер не подтвердил удаление заметки.");
     memoryPrint("Сервер подтвердил удаление заметки: " + key);
   });
-  memoryAction("memory-erase", async () => {
+  memoryAction("memory-erase", async (ctx) => {
     if (!window.confirm("Удалить все воспоминания?")) return;
-    await privacyStopAction("/api/rt1/visitor/memory/erase", {});
+    await privacyStopAction(ctx, "/api/rt1/visitor/memory/erase", {});
     memoryPrint("Память удалена и разговор остановлен. Для продолжения подключитесь повторно.");
-  });
-  memoryAction("memory-revoke", async () => {
+  }, { privacy:true, lockKey:true });
+  memoryAction("memory-revoke", async (ctx) => {
     if (!window.confirm("Удалить все воспоминания и навсегда отозвать личный ключ?")) return;
-    await privacyStopAction("/api/rt1/visitor/memory/revoke", {});
-    el("memory-token").value = "";
+    await privacyStopAction(ctx, "/api/rt1/visitor/memory/revoke", {});
+    replaceMemoryToken("");
     memoryPrint("Ключ отозван, память удалена и разговор остановлен. Создайте новую память для следующего сеанса.");
-  });
-  memoryAction("memory-rotate", async () => {
+  }, { privacy:true, lockKey:true });
+  memoryAction("memory-rotate", async (ctx) => {
     if (!window.confirm("Заменить личный ключ? Старый ключ немедленно перестанет работать.")) return;
-    const data = await privacyStopAction("/api/rt1/visitor/memory/rotate", {});
-    el("memory-token").value = data.memory_token;
+    const data = await privacyStopAction(ctx, "/api/rt1/visitor/memory/rotate", {});
+    if (typeof data.memory_token !== "string" || data.memory_token.length !== 64) throw new Error("Сервер не подтвердил новый личный ключ.");
+    replaceMemoryToken(data.memory_token);
     memoryPrint("Ключ заменён. Сохраните его в менеджере паролей и начните новый разговор; старый разговор остановлен.");
-  });
+  }, { privacy:true, lockKey:true });
 
-  let memorySummaryDigest = null;
-  memoryAction("memory-contradictions", async () => {
-    const data = await api("/api/rt1/visitor/memory/contradictions", {
-      ...requireMemorySession(), memory_token: memoryToken(), content: el("memory-content").value.trim() });
+  memoryAction("memory-contradictions", async (ctx) => {
+    const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/contradictions", { content:el("memory-content").value.trim() });
     memoryPrint(data.candidates.length ? data.candidates.map(f => `${f.key}: ${f.content}`).join("\n") : "Противоречия не найдены. Автоматическая перезапись запрещена.");
   });
-  memoryAction("memory-validity", async () => {
+  memoryAction("memory-validity", async (ctx) => {
     const parseOptional = id => el(id).value.trim() ? Number(el(id).value) : null;
-    await api("/api/rt1/visitor/memory/validity", { ...requireMemorySession(),
-      memory_token: memoryToken(), key: el("memory-key").value.trim(),
-      valid_from: parseOptional("memory-valid-from"), valid_until: parseOptional("memory-valid-until") });
+    const result = await memoryRequest(ctx, "/api/rt1/visitor/memory/validity", { key:el("memory-key").value.trim(),
+      valid_from:parseOptional("memory-valid-from"), valid_until:parseOptional("memory-valid-until") });
+    if (result.ok !== true || result.validity_updated !== true) throw new Error("Сервер не подтвердил сроки актуальности.");
     memoryPrint("Сроки актуальности изменены.");
   });
-  memoryAction("memory-summary-draft", async () => {
-    const data=await api("/api/rt1/visitor/memory/summary/draft", {
-      ...requireMemorySession(),memory_token:memoryToken() });
-    memorySummaryDigest=data.source_digest;
-    el("memory-summary-content").value=data.text;
+  memoryAction("memory-summary-draft", async (ctx) => {
+    clearMemoryDraft();
+    const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/summary/draft");
+    if (typeof data.source_digest !== "string" || !data.source_digest || typeof data.text !== "string") {
+      throw new Error("Сервер не подтвердил проект резюме.");
+    }
+    memorySummaryDraft = { ctx, digest:data.source_digest };
+    el("memory-summary-content").value = data.text;
     memoryPrint("Проверьте текст и подтвердите его явно. Автоматического одобрения нет.");
   });
-  memoryAction("memory-summary-approve", async () => {
-    if (!memorySummaryDigest) throw new Error("Сначала подготовьте проект резюме.");
-    await api("/api/rt1/visitor/memory/summary/approve", {
-      ...requireMemorySession(),memory_token:memoryToken(),
-      source_digest:memorySummaryDigest,
-      key:el("memory-summary-key").value.trim(),
-      content:el("memory-summary-content").value.trim() });
+  memoryAction("memory-summary-approve", async (ctx) => {
+    if (!memorySummaryDraft || !memoryContextCurrent(memorySummaryDraft.ctx)) {
+      clearMemoryDraft();
+      throw new Error("Сначала подготовьте проект резюме.");
+    }
+    try {
+      const result = await memoryRequest(ctx, "/api/rt1/visitor/memory/summary/approve", { source_digest:memorySummaryDraft.digest,
+        key:el("memory-summary-key").value.trim(), content:el("memory-summary-content").value.trim() });
+      if (result.ok !== true || result.approved !== true) throw new Error("Сервер не подтвердил сохранение резюме.");
+    } catch (error) {
+      if (error?.httpStatus === 409 && memoryContextCurrent(ctx)) clearMemoryDraft();
+      throw error;
+    }
+    clearMemoryDraft();
     memoryPrint("Резюме подтверждено и записано.");
   });
-  memoryAction("memory-summary-list", async () => {
-    const data=await api("/api/rt1/visitor/memory/summary/list",{
-      ...requireMemorySession(),memory_token:memoryToken() });
+  memoryAction("memory-summary-list", async (ctx) => {
+    const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/summary/list");
     memoryPrint(data.summaries.length ? data.summaries.map(([key,value])=>`${key}: ${value}`).join("\n") : "Резюме пока нет.");
   });
 

@@ -353,15 +353,13 @@ fn handle_summary_action(
                 .source_digest
                 .as_deref()
                 .ok_or_else(|| error_response(400, "RT1_MEMORY_INVALID_INPUT"))?;
-            // Verify candidate still describes current facts. The user must
-            // explicitly approve the draft after inspecting it.
-            let (_current_text, current_digest) =
-                db.draft_fact_summary(principal).map_err(denied)?;
-            if digest != current_digest {
-                return Err(error_response(409, "RT1_MEMORY_SUMMARY_STALE"));
-            }
+            // The canonical memory owner validates the source and writes
+            // the explicitly approved summary under one scope transaction.
             db.save_approved_summary(principal, key, content, digest)
-                .map_err(denied)?;
+                .map_err(|error| match error {
+                    MemoryError::Conflict => error_response(409, "RT1_MEMORY_SUMMARY_STALE"),
+                    other => denied(other),
+                })?;
             serde_json::json!({"ok":true,"approved":true})
         }
         "/api/rt1/visitor/memory/summary/list" => {
