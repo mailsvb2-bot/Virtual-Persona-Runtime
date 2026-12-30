@@ -6,15 +6,11 @@ use super::{AppState, HttpResponse, error_response, json_response, parse_json};
 mod port;
 use port::VisitorMemoryPort;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use vpr_owner_lab::Rt1VisitorConversation;
 use vpr_rt1_text_memory_postgres::{
-    MemoryError, StablePrincipal, TextMemory,
-    advanced::ConsolidationResult,
-    egress::{MemoryEgressFence, StopResult},
+    MemoryError, StablePrincipal, TextMemory, advanced::ConsolidationResult,
 };
 
 /// A single extension of the canonical HTTP route, not a second responder.
@@ -52,40 +48,10 @@ pub(super) fn route(
 
 static STORE: OnceLock<Arc<TextMemory>> = OnceLock::new();
 static STORE_INIT_LOCK: Mutex<()> = Mutex::new(());
-static EGRESS_REGISTRY: OnceLock<Mutex<HashMap<[u8; 32], Weak<MemoryEgressFence>>>> =
-    OnceLock::new();
-fn fingerprint(token: &str) -> [u8; 32] {
-    Sha256::digest(token.as_bytes()).into()
-}
-fn egress_for_token(token: &str) -> Result<Arc<MemoryEgressFence>, HttpResponse> {
-    let guard = EGRESS_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = guard
-        .lock()
-        .map_err(|_| error_response(503, "RT1_MEMORY_FENCE_UNAVAILABLE"))?;
-    map.retain(|_, value| value.strong_count() > 0);
-    let key = fingerprint(token);
-    if let Some(existing) = map.get(&key).and_then(Weak::upgrade)
-        && !existing.is_revoked()
-    {
-        return Ok(existing);
-    }
-    if map.len() >= 512 {
-        return Err(error_response(503, "RT1_MEMORY_FENCE_CAPACITY"));
-    }
-    let created = Arc::new(MemoryEgressFence::new());
-    map.insert(key, Arc::downgrade(&created));
-    Ok(created)
-}
-fn revoke_egress_for_token(token: &str) -> bool {
-    let Some(registry) = EGRESS_REGISTRY.get() else {
-        return true;
-    };
-    let fence = registry
-        .lock()
-        .ok()
-        .and_then(|m| m.get(&fingerprint(token)).and_then(Weak::upgrade));
-    fence.is_none_or(|f| f.revoke(Duration::from_millis(500)) == StopResult::Drained)
-}
+#[path = "http_rt1_memory_fence.rs"]
+mod fence;
+pub(super) use fence::MemoryAdmission;
+use fence::acquire;
 
 fn store() -> Result<Arc<TextMemory>, HttpResponse> {
     if let Some(db) = STORE.get() {
@@ -162,17 +128,49 @@ struct MemoryRequest {
     #[serde(default)]
     valid_until: Option<i64>,
 }
-fn denied(_: MemoryError) -> HttpResponse {
-    error_response(403, "RT1_MEMORY_DENIED")
+fn denied(error: MemoryError) -> HttpResponse {
+    if error == MemoryError::Unavailable {
+        error_response(503, "RT1_MEMORY_DB_UNAVAILABLE")
+    } else {
+        error_response(403, "RT1_MEMORY_DENIED")
+    }
 }
 
-/// Privacy fence: revoke the existing canonical visitor execution path for
-/// *every* active binding of this personal memory credential before changing
-/// consent, rotating or destroying its durable state. Copy Arc handles out of
-/// the registry: remote STOP can block and must never hold the registry mutex.
-/// A STOP failure is returned after the DB mutation but every matching local
-/// session is already revoked and cannot initiate another provider call.
-fn stop_bound_memory_sessions(state: &AppState, token: &str) -> bool {
+/// Select the exact admitted caller, even if it is unbound or bound to
+/// another key, plus the other active sessions using the operated credential.
+fn privacy_stop_targets<T>(
+    mut snapshot: Vec<(String, Arc<T>)>,
+    caller_id: &str,
+    caller: &Arc<T>,
+    matches_token: impl Fn(&T) -> bool,
+) -> Result<Vec<(String, Arc<T>)>, ()> {
+    if snapshot
+        .iter()
+        .any(|(id, session)| id == caller_id && !Arc::ptr_eq(session, caller))
+    {
+        return Err(());
+    }
+    snapshot.retain(|(id, session)| id != caller_id && matches_token(session));
+    // Include the authorized caller exactly once; a concurrent close must
+    // have a terminal receipt before the operation can report success.
+    snapshot.insert(0, (caller_id.to_owned(), Arc::clone(caller)));
+    Ok(snapshot)
+}
+
+/// Freeze LLM egress for this key, then close the exact privacy caller and
+/// other bindings using the existing canonical conversation STOP owner.
+/// No provider I/O under the HTTP registry lock. A failure remains retryable.
+fn stop_bound_memory_sessions(
+    state: &AppState,
+    token: &str,
+    caller_id: &str,
+    caller: &Arc<Rt1VisitorConversation>,
+    admission: &MemoryAdmission<'_>,
+) -> Result<bool, HttpResponse> {
+    if !admission.matches(token) {
+        return Err(error_response(503, "RT1_MEMORY_FENCE_UNAVAILABLE"));
+    }
+    let mut confirmed = admission.seal_and_drain(Duration::from_millis(500))?;
     let active: Vec<_> = state
         .rt1
         .conversations
@@ -180,28 +178,22 @@ fn stop_bound_memory_sessions(state: &AppState, token: &str) -> bool {
         .iter()
         .map(|(id, conversation)| (id.clone(), Arc::clone(conversation)))
         .collect();
-    let matches: Vec<_> = active
-        .into_iter()
-        .filter(|(_, session)| session.memory_credential_matches(token))
-        .collect();
-    // Revoke future LLM dispatch BEFORE requesting canonical remote STOP.
-    let mut confirmed = revoke_egress_for_token(token);
+    let Ok(matches) = privacy_stop_targets(active, caller_id, caller, |session| {
+        session.memory_credential_matches(token)
+    }) else {
+        return Ok(false);
+    };
     for (id, conversation) in matches {
         let stopped = conversation.revoke_memory_session();
-        if stopped.is_err()
-            || super::finalize_registered_stop(
-                &state.rt1.conversations,
-                &id,
-                &conversation,
-                stopped,
-                conversation.has_remote_video_stop_receipt_path(),
-            )
+        if state
+            .rt1
+            .finalize_visitor_stop(&id, &conversation, stopped)
             .is_err()
         {
             confirmed = false;
         }
     }
-    confirmed
+    Ok(confirmed)
 }
 
 fn session(state: &AppState, id: &str) -> Result<Arc<Rt1VisitorConversation>, HttpResponse> {
@@ -231,6 +223,7 @@ struct MemoryActionContext<'a> {
     principal: &'a StablePrincipal,
     token: &'a str,
     body: &'a MemoryRequest,
+    admission: &'a MemoryAdmission<'static>,
 }
 
 fn handle_note_action(
@@ -246,6 +239,7 @@ fn handle_note_action(
                     db,
                     principal.clone(),
                     token,
+                    ctx.admission,
                 )?))
                 .map_err(|_| error_response(409, "RT1_MEMORY_BIND_DENIED"))?;
             serde_json::json!({"ok":true, "memory_connected":true})
@@ -378,15 +372,20 @@ fn handle_privacy_action(
     let (db, principal, token, body, state) =
         (ctx.db, ctx.principal, ctx.token, ctx.body, ctx.state);
     let conversation = Arc::clone(ctx.conversation);
+    let stopped = if ctx.admission.is_privacy() {
+        stop_bound_memory_sessions(state, token, &body.session_id, &conversation, ctx.admission)?
+    } else {
+        false
+    };
     match path {
         "/api/rt1/visitor/memory/consent" => {
             let enabled = body
                 .enabled
                 .ok_or_else(|| error_response(400, "RT1_MEMORY_INVALID_INPUT"))?;
             if !enabled {
-                let stopped = stop_bound_memory_sessions(state, token);
                 let revision = db.set_consent(principal, false).map_err(denied)?;
                 return if stopped {
+                    let _ = ctx.admission.complete_privacy();
                     Ok((
                         json_response(
                             200,
@@ -412,9 +411,9 @@ fn handle_privacy_action(
             ))
         }
         "/api/rt1/visitor/memory/erase" => {
-            let stopped = stop_bound_memory_sessions(state, token);
             db.erase_visitor(principal).map_err(denied)?;
             if stopped {
+                let _ = ctx.admission.complete_privacy();
                 Ok((
                     json_response(
                         200,
@@ -428,11 +427,19 @@ fn handle_privacy_action(
             }
         }
         "/api/rt1/visitor/memory/rotate" => {
-            let stopped = stop_bound_memory_sessions(state, token);
             if !stopped {
                 return Err(error_response(502, "RT1_MEMORY_REMOTE_STOP_UNCONFIRMED"));
             }
-            let replacement = db.rotate_credential(token).map_err(denied)?;
+            let replacement = db.rotate_credential(token).map_err(|error| {
+                if error == MemoryError::Unavailable {
+                    error_response(503, "RT1_MEMORY_ROTATION_UNCONFIRMED")
+                } else {
+                    denied(error)
+                }
+            })?;
+            // A confirmed new key must not be hidden by a later poisoned
+            // registry: the poisoned registry already refuses every admission.
+            let _ = ctx.admission.complete_privacy();
             // The canonical STOP has revoked this conversation. Return the
             // replacement credential directly: a post-STOP session authorize
             // would fail and irretrievably hide the newly issued secret.
@@ -447,8 +454,10 @@ fn handle_privacy_action(
             ))
         }
         "/api/rt1/visitor/memory/revoke" => {
-            let stopped = stop_bound_memory_sessions(state, token);
             db.revoke_credential(token).map_err(denied)?;
+            // This key is durably invalid; preserving its old revoked Arc
+            // is sufficient even when remote STOP needs reconciliation.
+            let _ = ctx.admission.complete_privacy();
             if stopped {
                 Ok((
                     json_response(
@@ -483,22 +492,6 @@ pub(super) fn handle(
         .map_err(|_| error_response(409, "RT1_MEMORY_PERSONA_DENIED"))?;
     let workspace = workspace_id()?;
     let db = store()?;
-    if path == "/api/rt1/visitor/memory/receipt" {
-        let token = body
-            .memory_token
-            .as_deref()
-            .ok_or_else(|| error_response(403, "RT1_MEMORY_CREDENTIAL_REQUIRED"))?;
-        let _principal = scope(&db, token, &workspace, &persona)?;
-        return Ok((
-            json_response(
-                200,
-                &serde_json::json!({
-                    "last_explicit_note": conversation.memory_save_receipt_for(token)
-                }),
-            ),
-            conversation,
-        ));
-    }
     if path == "/api/rt1/visitor/memory/enroll" {
         // A new identity is minted only within a real authorized visitor
         // session. Publication invitation alone never authenticates memory.
@@ -522,7 +515,32 @@ pub(super) fn handle(
         .memory_token
         .as_deref()
         .ok_or_else(|| error_response(403, "RT1_MEMORY_CREDENTIAL_REQUIRED"))?;
+    // Reject invalid bearer/scope before consuming bounded registry space;
+    // authenticate again while the exact reservation excludes same-key
+    // privacy/control/binding operations.
+    let _ = scope(&db, token, &workspace, &persona)?;
+    let privacy = matches!(
+        path,
+        "/api/rt1/visitor/memory/erase"
+            | "/api/rt1/visitor/memory/rotate"
+            | "/api/rt1/visitor/memory/revoke"
+    ) || path == "/api/rt1/visitor/memory/consent" && body.enabled == Some(false);
+    let admission = acquire(token, privacy)?;
     let principal = scope(&db, token, &workspace, &persona)?;
+    conversation
+        .authorize_memory_action()
+        .map_err(|_| error_response(409, "RT1_VISITOR_REVOKED"))?;
+    if path == "/api/rt1/visitor/memory/receipt" {
+        return Ok((
+            json_response(
+                200,
+                &serde_json::json!({
+                    "last_explicit_note": conversation.memory_save_receipt_for(token)
+                }),
+            ),
+            conversation,
+        ));
+    }
     let context = MemoryActionContext {
         state,
         db: &db,
@@ -530,6 +548,7 @@ pub(super) fn handle(
         principal: &principal,
         token,
         body: &body,
+        admission: &admission,
     };
     if matches!(
         path,
@@ -556,17 +575,20 @@ pub(super) fn handle(
 pub(super) fn bind_on_start(
     engine: &mut vpr_owner_lab::OwnerLabEngine,
     token: &str,
-) -> Result<(), HttpResponse> {
+) -> Result<MemoryAdmission<'static>, HttpResponse> {
     let db = store()?;
     let workspace = workspace_id()?;
     let persona = engine
         .memory_persona_id()
         .map_err(|_| error_response(403, "RT1_MEMORY_PERSONA_MISSING"))?;
+    let _ = scope(&db, token, &workspace, &persona)?;
+    let admission = acquire(token, false)?;
     let principal = scope(&db, token, &workspace, &persona)?;
-    let port = VisitorMemoryPort::create(&db, principal, token)?;
+    let port = VisitorMemoryPort::create(&db, principal, token, &admission)?;
     engine
         .bind_memory_port(Arc::new(port))
-        .map_err(|_| error_response(409, "RT1_MEMORY_BIND_DENIED"))
+        .map_err(|_| error_response(409, "RT1_MEMORY_BIND_DENIED"))?;
+    Ok(admission)
 }
 
 /// Owner-only administrative metadata. Never returns visitor identifiers or memory text.
@@ -595,4 +617,51 @@ pub(super) fn owner_admin(request: &mut tiny_http::Request) -> Result<HttpRespon
             "unreconciled_erasures": aggregate.unreconciled_erasure_requests
         }),
     ))
+}
+
+#[cfg(test)]
+mod privacy_stop_tests {
+    use super::privacy_stop_targets;
+    use std::sync::Arc;
+
+    #[test]
+    fn exact_caller_plus_other_same_key_only() {
+        for caller_binding in [None, Some("other"), Some("operated")] {
+            let caller = Arc::new(caller_binding);
+            let same = Arc::new(Some("operated"));
+            let foreign = Arc::new(Some("other"));
+            let snapshot = vec![
+                ("caller".to_owned(), Arc::clone(&caller)),
+                ("same".to_owned(), Arc::clone(&same)),
+                ("foreign".to_owned(), Arc::clone(&foreign)),
+            ];
+            let selected = privacy_stop_targets(snapshot, "caller", &caller, |binding| {
+                *binding == Some("operated")
+            })
+            .unwrap();
+            assert_eq!(selected.len(), 2);
+            assert_eq!(selected[0].0, "caller");
+            assert!(Arc::ptr_eq(&selected[0].1, &caller));
+            assert_eq!(selected[1].0, "same");
+            assert!(Arc::ptr_eq(&selected[1].1, &same));
+        }
+    }
+
+    #[test]
+    fn detached_caller_remains_a_target_but_replacement_is_never_included() {
+        let caller = Arc::new(None::<&str>);
+        let replacement = Arc::new(Some("operated"));
+        let selected = privacy_stop_targets(vec![], "caller", &caller, |_| false).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert!(Arc::ptr_eq(&selected[0].1, &caller));
+        assert!(
+            privacy_stop_targets(
+                vec![("caller".to_owned(), replacement)],
+                "caller",
+                &caller,
+                |_| true
+            )
+            .is_err()
+        );
+    }
 }

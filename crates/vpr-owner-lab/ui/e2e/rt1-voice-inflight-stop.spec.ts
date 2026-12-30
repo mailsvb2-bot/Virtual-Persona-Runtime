@@ -1142,3 +1142,89 @@ test("memory context rejects an ABA key switch during paginated reads without re
   await expect(page.locator("#memory-output")).toContainText("SYNTHETIC_CURRENT_NOTE");
   expect(requests).toEqual([{key:a,cursor:null},{key:a,cursor:null}]);
 });
+
+test("memory STOP priority permits exact close while a paginated read is delayed",async({page})=>{
+  const fixture=await memoryContextFixture(page);
+  await page.locator("#memory-token").fill("a".repeat(64));
+  let releaseRead!:()=>void;const readGate=new Promise<void>(r=>{releaseRead=r;});
+  let releaseClose!:()=>void;const closeGate=new Promise<void>(r=>{releaseClose=r;});
+  let reads=0;const closes:string[]=[];
+  await page.route("**/api/rt1/visitor/memory/list",async route=>{
+    reads++;await readGate;
+    await route.fulfill({json:{facts:[{key:"old",content:"SYNTHETIC_OLD_NOTE"}],next_cursor:"next"}}).catch(()=>{});
+  });
+  await page.route("**/api/rt1/visitor/close",async route=>{
+    closes.push(route.request().postDataJSON().session_id);await closeGate;
+    await route.fulfill({json:{ok:true,local_stop_confirmed:true,remote_stop_confirmed:true,remote_video_stop_confirmed:true}});
+  });
+  await page.locator("#memory-list").click();await expect.poll(()=>reads).toBe(1);
+  await expect(page.locator("#leave")).toBeEnabled();
+  await page.locator("#leave").click();await expect.poll(()=>closes.length).toBe(1);
+  expect(closes).toEqual(["memory-scope-1"]);
+  await expect(page.locator("#join")).toBeDisabled();
+  releaseRead();await expect(page.locator("#memory-output")).toHaveText("");
+  await expect(page.locator("#join")).toBeDisabled();
+  releaseClose();await expect(page.locator("#join")).toBeEnabled();
+  await page.locator("#join").click();await expect(page.locator("#leave")).toBeEnabled();
+  expect(fixture.joins()).toBe(2);expect(reads).toBe(1);
+  await expect(page.locator("#memory-output")).toHaveText("");
+});
+
+test("memory STOP priority leaves the exact session while rotate acknowledgement is pending",async({page})=>{
+  const fixture=await memoryContextFixture(page);
+  const a="a".repeat(64),b="b".repeat(64);
+  await page.locator("#memory-token").fill(a);
+  let releaseRotate!:()=>void;const rotateGate=new Promise<void>(r=>{releaseRotate=r;});
+  let rotates=0;const closes:string[]=[];
+  await page.route("**/api/rt1/visitor/memory/rotate",async route=>{
+    rotates++;expect(route.request().postDataJSON()).toEqual({session_id:"memory-scope-1",memory_token:a});
+    await rotateGate;await route.fulfill({json:{ok:true,session_stopped:true,memory_token:b}});
+  });
+  await page.route("**/api/rt1/visitor/close",route=>{
+    closes.push(route.request().postDataJSON().session_id);
+    return route.fulfill({json:{ok:true,local_stop_confirmed:true,remote_stop_confirmed:true,remote_video_stop_confirmed:true}});
+  });
+  page.on("dialog", dialog=>{void dialog.accept();});
+  await page.locator("#memory-rotate").click();await expect.poll(()=>rotates).toBe(1);
+  await expect(page.locator("#memory-token")).toBeDisabled();
+  await expect(page.locator("#leave")).toBeEnabled();
+  await page.locator("#leave").click();
+  await expect.poll(()=>closes.length).toBe(1);expect(closes).toEqual(["memory-scope-1"]);
+  await expect(page.locator("#status")).toContainText("остановка аудио и видео подтверждена");
+  await expect(page.locator("#join")).toBeDisabled();
+  releaseRotate();await expect(page.locator("#memory-token")).toHaveValue(b);
+  await expect(page.locator("#join")).toBeEnabled();
+  await page.locator("#join").click();await expect(page.locator("#leave")).toBeEnabled();
+  expect(fixture.joins()).toBe(2);expect(rotates).toBe(1);
+  await expect(page.locator("#memory-output")).toHaveText("");
+});
+
+test("memory STOP priority bounds hung rotate without claiming key success or repeating mutation",async({page})=>{
+  await page.clock.install();
+  await memoryContextFixture(page);
+  const a="a".repeat(64),b="b".repeat(64);
+  await page.locator("#memory-token").fill(a);
+  let release!:()=>void; const gate=new Promise<void>(r=>{release=r;});
+  let rotates=0,closes=0;
+  await page.route("**/api/rt1/visitor/memory/rotate",async route=>{
+    rotates++;await gate;
+    await route.fulfill({json:{ok:true,session_stopped:true,memory_token:b}}).catch(()=>{});
+  });
+  await page.route("**/api/rt1/visitor/close",route=>{
+    closes++;return route.fulfill({json:{ok:true,local_stop_confirmed:true,remote_stop_confirmed:true,remote_video_stop_confirmed:true}});
+  });
+  page.on("dialog", dialog=>{void dialog.accept();});
+  try{
+    await page.locator("#memory-rotate").click();await expect.poll(()=>rotates).toBe(1);
+    await page.locator("#leave").click();await expect.poll(()=>closes).toBe(1);
+    await expect(page.locator("#status")).toContainText("остановка аудио и видео подтверждена");
+    await expect(page.locator("#join")).toBeDisabled();
+    await page.clock.fastForward(30_001);
+    await expect(page.locator("#memory-output")).toContainText("Результат операции с личным ключом не подтверждён");
+    await expect(page.locator("#status")).toContainText("остановка аудио и видео подтверждена");
+    await expect(page.locator("#memory-token")).toHaveValue(a);
+    await expect(page.locator("#memory-token")).toBeEnabled();
+    await expect(page.locator("#join")).toBeEnabled();
+    expect(rotates).toBe(1);expect(closes).toBe(1);
+  }finally{release();}
+});

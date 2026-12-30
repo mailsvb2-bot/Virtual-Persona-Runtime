@@ -50,6 +50,10 @@ def main() -> None:
             "vpr-owner-lab",
             "--bin",
             "vpr-owner-lab",
+            *(
+                ["--features", "rt1-memory-postgres"]
+                if env.get("VPR_RT1_E2E_MEMORY") == "true" else []
+            ),
         ],
         env,
     )

@@ -74,20 +74,7 @@ impl Rt1HttpState {
             let conversation = self.conversations.lock().get(id).cloned();
             if let Some(conversation) = conversation {
                 let stop = conversation.close();
-                if stop.is_ok() && conversation.remote_media_stop_confirmed() {
-                    // Publish the terminal receipt BEFORE removing the live
-                    // registration so a racing browser status/close can retry.
-                    self.remember_completed_stop(id);
-                }
-                if super::finalize_registered_stop(
-                    &self.conversations,
-                    id,
-                    &conversation,
-                    stop,
-                    conversation.has_remote_video_stop_receipt_path(),
-                )
-                .is_err()
-                {
+                if self.finalize_visitor_stop(id, &conversation, stop).is_err() {
                     return;
                 }
             }

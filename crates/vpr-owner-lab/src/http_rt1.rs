@@ -320,28 +320,42 @@ fn register_visitor<T>(
     Ok(())
 }
 
-/// Never discard a quarantined registration on a failed STOP or on a local
-/// transport close that lacks independent remote audio/video sender receipts.
-/// Identity comparison prevents a late STOP from removing a newer session.
+/// The registry and terminal receipt share one completion boundary. Lock
+/// order is `conversations` -> `completed_stops`; no provider I/O under either.
+/// A failed or stale STOP can never remove or certify a replacement.
 fn finalize_registered_stop<T>(
     sessions: &Mutex<HashMap<String, Arc<T>>>,
+    completed_stops: &Mutex<VecDeque<String>>,
     session_id: &str,
     conversation: &Arc<T>,
     stop: Result<(), String>,
     remote_video_receipt_path: bool,
+    actual_remote_stop: bool,
 ) -> Result<(), String> {
     stop?;
-    if !remote_video_receipt_path {
+    if !remote_video_receipt_path || !actual_remote_stop {
         return Err("RT1_REMOTE_VIDEO_STOP_UNCONFIRMED".into());
     }
     let mut active = sessions.lock();
-    if active
-        .get(session_id)
-        .is_some_and(|current| Arc::ptr_eq(current, conversation))
-    {
-        active.remove(session_id);
+    let mut completed = completed_stops.lock();
+    match active.get(session_id) {
+        Some(current) if Arc::ptr_eq(current, conversation) => {
+            remember_completed_stop(&mut completed, session_id);
+            active.remove(session_id);
+            Ok(())
+        }
+        None if completed.iter().any(|entry| entry == session_id) => Ok(()),
+        _ => Err("RT1_REMOTE_STOP_REGISTRATION_CHANGED".into()),
     }
-    Ok(())
+}
+
+fn remember_completed_stop(completed: &mut VecDeque<String>, id: &str) {
+    if !completed.iter().any(|entry| entry == id) {
+        if completed.len() >= 256 {
+            completed.pop_front();
+        }
+        completed.push_back(id.to_owned());
+    }
 }
 
 /// A START holds this reservation until registration or failure. The drop
@@ -516,14 +530,21 @@ fn visitor_interrupt(request: &mut tiny_http::Request, state: &AppState) -> Rt1H
 }
 
 impl Rt1HttpState {
-    fn remember_completed_stop(&self, id: &str) {
-        let mut completed = self.completed_stops.lock();
-        if !completed.iter().any(|entry| entry == id) {
-            if completed.len() >= 256 {
-                completed.pop_front();
-            }
-            completed.push_back(id.to_owned());
-        }
+    fn finalize_visitor_stop(
+        &self,
+        id: &str,
+        conversation: &Arc<Rt1VisitorConversation>,
+        stop: Result<(), String>,
+    ) -> Result<(), String> {
+        finalize_registered_stop(
+            &self.conversations,
+            &self.completed_stops,
+            id,
+            conversation,
+            stop,
+            conversation.has_remote_video_stop_receipt_path(),
+            conversation.remote_media_stop_confirmed(),
+        )
     }
 
     fn completed_stop(&self, id: &str) -> bool {
@@ -560,32 +581,24 @@ fn visitor_close(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpR
         }
         Err(error) => return Err(error),
     };
-    let remote_stop_confirmed = conversation.has_remote_video_stop_receipt_path();
     let stop = conversation.close();
-    if stop.is_ok() && conversation.remote_media_stop_confirmed() {
-        state.rt1.remember_completed_stop(&body.session_id);
-    }
-    finalize_registered_stop(
-        &state.rt1.conversations,
-        &body.session_id,
-        &conversation,
-        stop,
-        remote_stop_confirmed,
-    )
-    .map_err(|code| {
-        if code == "RT1_REMOTE_VIDEO_STOP_UNCONFIRMED" {
-            error_response(502, "RT1_REMOTE_VIDEO_STOP_UNCONFIRMED")
-        } else {
-            error_response(502, "RT1_REMOTE_STOP_UNCONFIRMED")
-        }
-    })?;
+    state
+        .rt1
+        .finalize_visitor_stop(&body.session_id, &conversation, stop)
+        .map_err(|code| {
+            if code == "RT1_REMOTE_VIDEO_STOP_UNCONFIRMED" {
+                error_response(502, "RT1_REMOTE_VIDEO_STOP_UNCONFIRMED")
+            } else {
+                error_response(502, "RT1_REMOTE_STOP_UNCONFIRMED")
+            }
+        })?;
     Ok(json_response(
         200,
         &serde_json::json!({
             "ok": true,
             "local_stop_confirmed": true,
-            "remote_stop_confirmed": remote_stop_confirmed,
-            "remote_video_stop_confirmed": remote_stop_confirmed,
+            "remote_stop_confirmed": true,
+            "remote_video_stop_confirmed": true,
         }),
     ))
 }

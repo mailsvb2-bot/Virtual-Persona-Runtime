@@ -2,9 +2,9 @@
 //! owner visitor authority and a worker STOP handle registered before CREATE.
 use super::{
     AppState, HttpResponse, ProviderBundle, RegistrationFailure, Rt1OwnerController,
-    Rt1RemoteMediaRevocation, Rt1VisitorConversation, VisitorStart, error_response,
-    finalize_registered_stop, json_response, new_visitor_session_id, parse_json, register_visitor,
-    restore_reviewed_persona_for_visitor, startup_errors, verified_worker,
+    Rt1RemoteMediaRevocation, Rt1VisitorConversation, VisitorStart, error_response, json_response,
+    new_visitor_session_id, parse_json, register_visitor, restore_reviewed_persona_for_visitor,
+    startup_errors, verified_worker,
 };
 use std::sync::Arc;
 
@@ -117,23 +117,29 @@ pub(super) fn publication_voice_provider_ready() -> Result<(), &'static str> {
 
 // This is only a capability binding on the existing engine. No new
 // session, provider or HTTP router is created by the PostgreSQL extension.
+#[cfg(feature = "rt1-memory-postgres")]
+type StartMemoryAdmission = Option<super::memory::MemoryAdmission<'static>>;
+#[cfg(not(feature = "rt1-memory-postgres"))]
+type StartMemoryAdmission = ();
+
 fn bind_optional_memory_on_start(
     engine: &mut vpr_owner_lab::OwnerLabEngine,
     token: Option<&str>,
-) -> Result<(), HttpResponse> {
+) -> Result<StartMemoryAdmission, HttpResponse> {
     #[cfg(not(feature = "rt1-memory-postgres"))]
     {
         let _ = engine;
         if token.is_some() {
             return Err(error_response(503, "RT1_MEMORY_DISABLED"));
         }
+        Ok(())
     }
     #[cfg(feature = "rt1-memory-postgres")]
-    if let Some(memory_token) = token {
-        super::memory::bind_on_start(engine, memory_token)
-            .map_err(|_| error_response(403, "RT1_MEMORY_BIND_DENIED"))?;
+    {
+        token
+            .map(|memory_token| super::memory::bind_on_start(engine, memory_token))
+            .transpose()
     }
-    Ok(())
 }
 
 // A read-only canonical admission before provider/engine allocation. The
@@ -235,15 +241,10 @@ fn ensure_registered_start_active(
     // Authorization can change after registration or during capability
     // discovery. Never lose the retry handle when that late check fails.
     if !conversation.is_active() {
-        let receipt_path = conversation.has_remote_video_stop_receipt_path();
-        if finalize_registered_stop(
-            &state.rt1.conversations,
-            session_id,
-            conversation,
-            conversation.close(),
-            receipt_path,
-        )
-        .is_err()
+        if state
+            .rt1
+            .finalize_visitor_stop(session_id, conversation, conversation.close())
+            .is_err()
         {
             return Err(error_response(502, "RT1_REMOTE_MEDIA_STOP_UNCONFIRMED"));
         }
@@ -269,6 +270,10 @@ pub(super) fn visitor_start(
         .map_err(|_| error_response(503, "RT1_ENGINE_UNAVAILABLE"))?;
     restore_reviewed_persona_for_visitor(&mut engine, &body.visitor_token)
         .map_err(|_| error_response(409, "RT1_PERSONA_NOT_REVIEWED"))?;
+    #[cfg(feature = "rt1-memory-postgres")]
+    let _memory_admission =
+        bind_optional_memory_on_start(&mut engine, body.memory_token.as_deref())?;
+    #[cfg(not(feature = "rt1-memory-postgres"))]
     bind_optional_memory_on_start(&mut engine, body.memory_token.as_deref())?;
     bind_required_accounting(
         &mut engine,
@@ -328,15 +333,10 @@ pub(super) fn visitor_start(
         Err(RegistrationFailure::Revoked) => {
             // The browser never receives this session ID, but the server must
             // retain it for STOP reconciliation if the provider is uncertain.
-            let receipt_path = conversation.has_remote_video_stop_receipt_path();
-            if finalize_registered_stop(
-                &state.rt1.conversations,
-                &session_id,
-                &conversation,
-                conversation.close(),
-                receipt_path,
-            )
-            .is_err()
+            if state
+                .rt1
+                .finalize_visitor_stop(&session_id, &conversation, conversation.close())
+                .is_err()
             {
                 return Err(error_response(502, "RT1_REMOTE_MEDIA_STOP_UNCONFIRMED"));
             }

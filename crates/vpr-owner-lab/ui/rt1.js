@@ -302,10 +302,20 @@
     }).catch(() => {});
   }
 
+  function renderVisitorActions() {
+    el("join").disabled = ownerBusy || stopping || Boolean(sessionId) || pageHidden;
+    // Local terminal intent is never serialized behind an unrelated owner or memory HTTP response.
+    el("leave").disabled = !sessionId || stopping || pageHidden;
+    el("speak").disabled = ownerBusy || !sessionId || stopping || pageHidden || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
+    el("interrupt").disabled = ownerBusy || !sessionId || stopping || pageHidden || (!voiceEnabled && !textInFlight) || microphonePending;
+    el("send-text").disabled = ownerBusy || !sessionId || stopping || pageHidden || textInFlight || voiceInFlight() || turnDeliveryUncertain;
+  }
+
   async function busy(task) {
     if (ownerBusy) return;
     ownerBusy = true;
     buttons.forEach((id) => { el(id).disabled = true; });
+    renderVisitorActions();
     if (!visitorOnly) {
       ["registration-begin", "registration-status", "registration-submit",
        "registration-finish", "registration-complete"].forEach((id) => { el(id).disabled = true; });
@@ -326,12 +336,7 @@
       el("copy-invite").disabled = visitorOnly || !el("invite-link").value ||
         !ownerSnapshot || ownerSnapshotToken !== el("owner-token").value.trim() ||
         ownerSnapshot.publication_status !== "published";
-      el("join").disabled = Boolean(sessionId);
-      el("leave").disabled = !sessionId;
-      // A concurrent owner action must not re-enable capture while a voice turn is pending.
-      el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
-      el("interrupt").disabled = !sessionId || stopping || pageHidden || (!voiceEnabled && !textInFlight) || microphonePending;
-      el("send-text").disabled = !sessionId || stopping || pageHidden || textInFlight || voiceInFlight() || turnDeliveryUncertain;
+      renderVisitorActions();
     }
   }
 
@@ -1239,6 +1244,7 @@
     stopping = true;
     const id = sessionId;
     fenceVisitorTurnsForClose();
+    renderVisitorActions();
     const controller = new AbortController();
     // A lost response is not a remote STOP receipt. Bound the browser's
     // wait, retain the exact retry identity and never reopen the old session.
@@ -1248,11 +1254,14 @@
       if (receipt?.remote_stop_confirmed !== true || receipt.active === true) {
         throw new Error("Удалённый STOP ещё не подтверждён.");
       }
-      sessionId = null;
-      voiceEnabled = false;
-      el("speak").disabled = true;
-      message("Звонок завершён, остановка аудио и видео подтверждена.");
+      if (sessionId === id || sessionId === null) {
+        sessionId = null;
+        voiceEnabled = false;
+        message("Звонок завершён, остановка аудио и видео подтверждена.");
+      }
     } catch (error) {
+      // A concurrent verified privacy STOP may already have retired exactly this session.
+      if (sessionId !== id) return;
       if (controller.signal.aborted) {
         throw new Error("Подтверждение остановки не получено. Нажмите «Завершить разговор» ещё раз.");
       }
@@ -1260,9 +1269,7 @@
     } finally {
       clearTimeout(timer);
       stopping = false;
-      el("join").disabled = Boolean(sessionId);
-      el("leave").disabled = !sessionId;
-      el("speak").disabled = !sessionId || stopping || !voiceEnabled || voiceInFlight() || microphonePending || turnDeliveryUncertain;
+      renderVisitorActions();
     }
   }
 
@@ -1305,7 +1312,7 @@
     }
   });
 
-  el("leave").addEventListener("click", () => busy(leave));
+  el("leave").addEventListener("click", () => { void leave().catch(error => message(String(error.message || error), true)); });
 
   function waitForIceGathering(connection, timeoutMs = 15000) {
     // A failed/closed peer cannot produce a usable browser SDP answer.
@@ -1508,6 +1515,8 @@
   // the actual server-owned visitor session. Never use invitation code
   // as a personal identity, or store the memory secret in localStorage.
   let memoryTokenEpoch = 0, memorySessionEpoch = 0, memorySummaryDraft = null;
+  let activeMemoryRead = null;
+  const memoryReadIds = new Set(["memory-list", "memory-receipt", "memory-contradictions", "memory-summary-draft", "memory-summary-list"]);
   let observedMemoryToken = el("memory-token").value.trim();
   const memoryScopeChanged = Symbol("memory-scope-changed");
   function memoryToken() { return el("memory-token").value.trim(); }
@@ -1528,6 +1537,9 @@
     observedMemoryToken = next;
     memoryTokenEpoch += 1;
     clearMemoryProjection();
+    const read = activeMemoryRead;
+    activeMemoryRead = null;
+    read?.abort();
   }
   el("memory-token").addEventListener("input", memoryTokenChanged);
   el("memory-token").addEventListener("change", memoryTokenChanged);
@@ -1538,6 +1550,9 @@
   function invalidateMemorySession() {
     memorySessionEpoch += 1;
     clearMemoryProjection();
+    const read = activeMemoryRead;
+    activeMemoryRead = null;
+    read?.abort();
   }
   function memoryContext(privacy = false) {
     if (!sessionId || stopping || pageHidden || (!privacy && turnDeliveryUncertain)) {
@@ -1558,34 +1573,48 @@
   }
   async function memoryRequest(ctx, path, data = {}, includeToken = true) {
     if (!memoryContextCurrent(ctx)) throw memoryScopeChanged;
-    const result = await api(path, { session_id:ctx.sessionId, ...(includeToken ? { memory_token:ctx.token } : {}), ...data });
+    const result = await api(path, { session_id:ctx.sessionId, ...(includeToken ? { memory_token:ctx.token } : {}), ...data }, ctx.signal);
     if (!memoryContextCurrent(ctx)) throw memoryScopeChanged;
     return result;
   }
-  function memoryAction(id, fn, { privacy = false, lockKey = false } = {}) {
+  function memoryAction(id, fn, { privacy = false, lockKey = false, credentialMutation = false } = {}) {
     el(id).addEventListener("click", () => busy(async () => {
-      let ctx;
+      let ctx, timer;
+      const readOnly = memoryReadIds.has(id);
+      const controller = new AbortController();
       const keyInput = el("memory-token");
       const wasDisabled = keyInput.disabled;
       try {
-        ctx = memoryContext(privacy);
+        ctx = Object.freeze({ ...memoryContext(privacy), signal:controller.signal });
         if (lockKey) keyInput.disabled = true;
+        if (readOnly) activeMemoryRead = controller;
+        timer = setTimeout(() => controller.abort(), readOnly ? 15_000 : STOP_REPLY_TIMEOUT_MS);
         await fn(ctx);
       } catch (error) {
-        if (error === memoryScopeChanged || (ctx && !(privacy ? privacyMemoryContextCurrent(ctx) : memoryContextCurrent(ctx)))) return;
-        memoryPrint("Ошибка: " + String(error.message || error));
-        throw error;
+        const terminal = privacy || credentialMutation;
+        if (error === memoryScopeChanged || (ctx && !(terminal ? privacyMemoryContextCurrent(ctx) : memoryContextCurrent(ctx)))) return;
+        const text = controller.signal.aborted ?
+          (credentialMutation ? "Результат операции с личным ключом не подтверждён. Не повторяйте её автоматически." :
+            "Результат запроса памяти не подтверждён. Не повторяйте изменение автоматически.") :
+          String(error.message || error);
+        memoryPrint("Ошибка: " + text);
+        // A late memory result cannot overwrite a separately confirmed call STOP.
+        if (sessionId !== null) throw new Error(text);
       } finally {
+        clearTimeout(timer);
+        if (activeMemoryRead === controller) activeMemoryRead = null;
         if (lockKey) keyInput.disabled = wasDisabled;
       }
     }));
   }
   memoryAction("memory-enroll", async (ctx) => {
-    const response = await memoryRequest(ctx, "/api/rt1/visitor/memory/enroll", {}, false);
+    if (!memoryContextCurrent(ctx)) throw memoryScopeChanged;
+    const response = await api("/api/rt1/visitor/memory/enroll", {session_id:ctx.sessionId}, ctx.signal);
+    if (!privacyMemoryContextCurrent(ctx)) throw memoryScopeChanged;
     if (typeof response.memory_token !== "string" || response.memory_token.length !== 64) throw new Error("Сервер не подтвердил личный ключ.");
     replaceMemoryToken(response.memory_token);
     memoryPrint("Личный ключ создан. Сохраните его в менеджере паролей. Теперь нажмите «Разрешить память». ");
-  }, { lockKey:true });
+  }, { lockKey:true, credentialMutation:true });
   memoryAction("memory-connect", async (ctx) => {
     const response = await memoryRequest(ctx, "/api/rt1/visitor/memory/connect");
     if (response.ok !== true || response.memory_connected !== true) throw new Error("Сервер не подтвердил подключение памяти.");
@@ -1603,7 +1632,7 @@
   async function privacyStopAction(ctx, path, data) {
     if (!privacyMemoryContextCurrent(ctx) || sessionId !== ctx.sessionId) throw memoryScopeChanged;
     fenceVisitorTurnsForClose();
-    const receipt = await api(path, { session_id:ctx.sessionId, memory_token:ctx.token, ...data });
+    const receipt = await api(path, { session_id:ctx.sessionId, memory_token:ctx.token, ...data }, ctx.signal);
     if (receipt.ok !== true || receipt.session_stopped !== true) throw new Error("RT1_MEMORY_REMOTE_STOP_UNCONFIRMED");
     if (sessionId === ctx.sessionId) {
       sessionId = null;
@@ -1665,7 +1694,7 @@
     if (typeof data.memory_token !== "string" || data.memory_token.length !== 64) throw new Error("Сервер не подтвердил новый личный ключ.");
     replaceMemoryToken(data.memory_token);
     memoryPrint("Ключ заменён. Сохраните его в менеджере паролей и начните новый разговор; старый разговор остановлен.");
-  }, { privacy:true, lockKey:true });
+  }, { privacy:true, lockKey:true, credentialMutation:true });
 
   memoryAction("memory-contradictions", async (ctx) => {
     const data = await memoryRequest(ctx, "/api/rt1/visitor/memory/contradictions", { content:el("memory-content").value.trim() });

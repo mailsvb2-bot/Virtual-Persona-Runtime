@@ -11,6 +11,7 @@ use std::time::Duration;
 #[test]
 fn revoked_registration_retains_retry_handle_until_remote_receipt() {
     let sessions = Mutex::new(HashMap::new());
+    let completed = Mutex::new(std::collections::VecDeque::new());
     let conversation = Arc::new(7_u8);
     assert_eq!(
         register_visitor(&sessions, "revoked", &conversation, |_| false),
@@ -23,26 +24,72 @@ fn revoked_registration_retains_retry_handle_until_remote_receipt() {
     assert!(
         finalize_registered_stop(
             &sessions,
+            &completed,
             "revoked",
             &conversation,
             Err("RT1_REMOTE_MEDIA_STOP_UNCONFIRMED".into()),
             true,
+            false,
         )
         .is_err()
     );
     assert!(sessions.lock().contains_key("revoked"));
     assert_eq!(
-        finalize_registered_stop(&sessions, "revoked", &conversation, Ok(()), false),
+        finalize_registered_stop(
+            &sessions,
+            &completed,
+            "revoked",
+            &conversation,
+            Ok(()),
+            false,
+            false
+        ),
         Err("RT1_REMOTE_VIDEO_STOP_UNCONFIRMED".into())
     );
     assert!(sessions.lock().contains_key("revoked"));
-    finalize_registered_stop(&sessions, "revoked", &conversation, Ok(()), true).unwrap();
+    assert!(
+        finalize_registered_stop(
+            &sessions,
+            &completed,
+            "revoked",
+            &conversation,
+            Ok(()),
+            true,
+            false
+        )
+        .is_err()
+    );
+    assert!(sessions.lock().contains_key("revoked"));
+    assert!(completed.lock().is_empty());
+    finalize_registered_stop(
+        &sessions,
+        &completed,
+        "revoked",
+        &conversation,
+        Ok(()),
+        true,
+        true,
+    )
+    .unwrap();
+    finalize_registered_stop(
+        &sessions,
+        &completed,
+        "revoked",
+        &conversation,
+        Ok(()),
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(completed.lock().len(), 1);
+    assert_eq!(completed.lock()[0], "revoked");
     assert!(sessions.lock().is_empty());
 }
 
 #[test]
 fn revoke_after_successful_registration_preserves_retryable_stop() {
     let sessions = Mutex::new(HashMap::new());
+    let completed = Mutex::new(std::collections::VecDeque::new());
     let conversation = Arc::new(17_u8);
     assert_eq!(
         register_visitor(&sessions, "late-revoke", &conversation, |_| true),
@@ -53,10 +100,12 @@ fn revoke_after_successful_registration_preserves_retryable_stop() {
     assert_eq!(
         finalize_registered_stop(
             &sessions,
+            &completed,
             "late-revoke",
             &conversation,
             Err("remote sender still active".into()),
             true,
+            false,
         ),
         Err("remote sender still active".into())
     );
@@ -64,19 +113,33 @@ fn revoke_after_successful_registration_preserves_retryable_stop() {
         sessions.lock().get("late-revoke").unwrap(),
         &conversation
     ));
-    finalize_registered_stop(&sessions, "late-revoke", &conversation, Ok(()), true).unwrap();
+    finalize_registered_stop(
+        &sessions,
+        &completed,
+        "late-revoke",
+        &conversation,
+        Ok(()),
+        true,
+        true,
+    )
+    .unwrap();
     assert!(sessions.lock().is_empty());
 }
 
 #[test]
 fn late_stop_cannot_remove_replacement_registration() {
     let sessions = Mutex::new(HashMap::new());
+    let completed = Mutex::new(std::collections::VecDeque::new());
     let old = Arc::new(1_u8);
     let replacement = Arc::new(2_u8);
     sessions
         .lock()
         .insert("reused".into(), Arc::clone(&replacement));
-    finalize_registered_stop(&sessions, "reused", &old, Ok(()), true).unwrap();
+    assert!(
+        finalize_registered_stop(&sessions, &completed, "reused", &old, Ok(()), true, true)
+            .is_err()
+    );
+    assert!(completed.lock().is_empty());
     assert!(Arc::ptr_eq(
         sessions.lock().get("reused").unwrap(),
         &replacement
@@ -86,6 +149,7 @@ fn late_stop_cannot_remove_replacement_registration() {
 #[test]
 fn stalled_post_registration_authorization_never_holds_http_registry() {
     let sessions = Arc::new(Mutex::new(HashMap::new()));
+    let completed = Mutex::new(std::collections::VecDeque::new());
     let worker_sessions = Arc::clone(&sessions);
     let (started_tx, started_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -104,7 +168,18 @@ fn stalled_post_registration_authorization_never_holds_http_registry() {
     // The HTTP registration survives until STOP is independently proven.
     assert!(sessions.lock().contains_key("slow"));
     let conversation = sessions.lock().get("slow").unwrap().clone();
-    assert!(finalize_registered_stop(&sessions, "slow", &conversation, Ok(()), true).is_ok());
+    assert!(
+        finalize_registered_stop(
+            &sessions,
+            &completed,
+            "slow",
+            &conversation,
+            Ok(()),
+            true,
+            true
+        )
+        .is_ok()
+    );
     assert!(sessions.lock().is_empty());
 }
 
@@ -146,6 +221,53 @@ fn rejected_provider_result_cannot_be_tagged_as_authorized_http_delivery() {
     assert_eq!(routed.response.status_code().0, 409);
 }
 
+fn pending_then_verified_stop_worker(
+    listener: &std::net::TcpListener,
+    pending_tx: &mpsc::Sender<()>,
+    retry_tx: &mpsc::Sender<()>,
+    release_rx: &mpsc::Receiver<()>,
+) {
+    for attempt in 0..2 {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut buffer = [0_u8; 2048];
+        let mut request = Vec::new();
+        loop {
+            let count = socket.read(&mut buffer).unwrap();
+            if count == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..count]);
+            if request.windows(4).any(|chunk| chunk == b"\r\n\r\n") {
+                break;
+            }
+        }
+        assert!(request.starts_with(b"DELETE /v1/avatar/operations/lost-offer "));
+        if attempt == 0 {
+            let body = r#"{"operation_id":"lost-offer","stop_confirmed":false}"#;
+            write!(
+                socket,
+                "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            pending_tx.send(()).unwrap();
+        } else {
+            retry_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let body = r#"{"operation_id":"lost-offer","generation":1,"session_id":"real-worker-sender","audio_stopped":true,"video_stopped":true}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    }
+}
+
 #[test]
 fn failed_startup_cleanup_retries_pending_stop_until_actual_receipt() {
     use std::net::TcpListener;
@@ -158,45 +280,7 @@ fn failed_startup_cleanup_retries_pending_stop_until_actual_receipt() {
     let (retry_tx, retry_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        for attempt in 0..2 {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            let mut buffer = [0_u8; 2048];
-            let mut request = Vec::new();
-            loop {
-                let count = socket.read(&mut buffer).unwrap();
-                if count == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buffer[..count]);
-                if request.windows(4).any(|chunk| chunk == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            assert!(request.starts_with(b"DELETE /v1/avatar/operations/lost-offer "));
-            if attempt == 0 {
-                let body = r#"{"operation_id":"lost-offer","stop_confirmed":false}"#;
-                write!(
-                    socket,
-                    "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-                pending_tx.send(()).unwrap();
-            } else {
-                retry_tx.send(()).unwrap();
-                release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-                let body = r#"{"operation_id":"lost-offer","generation":1,"session_id":"real-worker-sender","audio_stopped":true,"video_stopped":true}"#;
-                write!(
-                    socket,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-            }
-        }
+        pending_then_verified_stop_worker(&listener, &pending_tx, &retry_tx, &release_rx);
     });
     let worker_client =
         RemoteOperationClient::new(&endpoint, "secret", Duration::from_secs(3)).unwrap();
@@ -212,10 +296,28 @@ fn failed_startup_cleanup_retries_pending_stop_until_actual_receipt() {
     // Only the HTTP-owned cleanup registry retains this operation after the
     // failed startup discards the visitor conversation and its session ID.
     let retained = weak.upgrade().expect("lost cleanup handle");
+    let receipt_sessions = Mutex::new(HashMap::new());
+    let receipt_completed = Mutex::new(std::collections::VecDeque::new());
+    let receipt_candidate = Arc::new(1_u8);
+    register_visitor(&receipt_sessions, "receipt", &receipt_candidate, |_| true).unwrap();
     let stopping = Arc::clone(&retained);
     let stop = std::thread::spawn(move || stopping.revoke_confirmed());
     pending_rx.recv_timeout(Duration::from_secs(3)).unwrap();
     assert!(!retained.is_stop_confirmed(), "HTTP 202 is not STOP");
+    assert!(
+        finalize_registered_stop(
+            &receipt_sessions,
+            &receipt_completed,
+            "receipt",
+            &receipt_candidate,
+            Ok(()),
+            true,
+            retained.is_stop_confirmed()
+        )
+        .is_err()
+    );
+    assert!(receipt_sessions.lock().contains_key("receipt"));
+    assert!(receipt_completed.lock().is_empty());
     retry_rx.recv_timeout(Duration::from_secs(3)).unwrap();
     assert!(
         !retained.is_stop_confirmed(),
@@ -224,6 +326,18 @@ fn failed_startup_cleanup_retries_pending_stop_until_actual_receipt() {
     release_tx.send(()).unwrap();
     stop.join().unwrap().unwrap();
     assert!(retained.is_stop_confirmed());
+    finalize_registered_stop(
+        &receipt_sessions,
+        &receipt_completed,
+        "receipt",
+        &receipt_candidate,
+        Ok(()),
+        true,
+        retained.is_stop_confirmed(),
+    )
+    .unwrap();
+    assert!(receipt_sessions.lock().is_empty());
+    assert_eq!(receipt_completed.lock()[0], "receipt");
     drop(retained);
     assert!(
         weak.upgrade().is_some(),
@@ -377,16 +491,65 @@ fn rt1_publication_cannot_issue_unusable_did_livekit_visitor_token() {
 fn completed_stop_is_retryable_bounded_and_never_admits_start() {
     let state = super::Rt1HttpState::default();
     assert!(!state.completed_stop("unknown"));
-    state.remember_completed_stop("verified");
-    state.remember_completed_stop("verified");
+    super::remember_completed_stop(&mut state.completed_stops.lock(), "verified");
+    super::remember_completed_stop(&mut state.completed_stops.lock(), "verified");
     assert!(state.completed_stop("verified"));
     assert_eq!(state.completed_stops.lock().len(), 1);
     assert!(super::reserve_start(&state, "verified".into()).is_none());
     for id in 0..256 {
-        state.remember_completed_stop(&format!("closed-{id}"));
+        super::remember_completed_stop(&mut state.completed_stops.lock(), &format!("closed-{id}"));
     }
     assert_eq!(state.completed_stops.lock().len(), 256);
     assert!(!state.completed_stop("verified"));
     assert!(state.completed_stop("closed-255"));
     assert!(!state.completed_stop("unknown"));
+}
+
+#[test]
+fn terminal_receipt_cannot_be_fabricated_for_absent_registration() {
+    let sessions = Mutex::new(HashMap::new());
+    let completed = Mutex::new(std::collections::VecDeque::new());
+    let old = Arc::new(1_u8);
+    assert!(
+        finalize_registered_stop(
+            &sessions,
+            &completed,
+            "never-seen",
+            &old,
+            Ok(()),
+            true,
+            true
+        )
+        .is_err()
+    );
+    assert!(completed.lock().is_empty());
+}
+
+#[test]
+fn observer_never_sees_removal_without_terminal_receipt() {
+    let sessions = Mutex::new(HashMap::new());
+    let completed = Mutex::new(std::collections::VecDeque::new());
+    let current = Arc::new(1_u8);
+    register_visitor(&sessions, "ended", &current, |_| true).unwrap();
+    std::thread::scope(|scope| {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let held = completed.lock();
+        let (active, receipts, exact) = (&sessions, &completed, &current);
+        let worker = scope.spawn(move || {
+            entered_tx.send(()).unwrap();
+            finalize_registered_stop(active, receipts, "ended", exact, Ok(()), true, true).unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        // Wait until finalizer has taken active lock, while completion is blocked.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while sessions.try_lock().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(held.is_empty());
+        drop(held);
+        assert!(sessions.lock().get("ended").is_none());
+        assert_eq!(completed.lock()[0], "ended");
+        worker.join().unwrap();
+    });
 }
