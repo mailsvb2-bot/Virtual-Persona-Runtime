@@ -146,6 +146,8 @@ local_lab_files = {
     Path("crates/vpr-owner-lab/ui/e2e/rt1-worker-voice-journey.spec.ts"),
     # This end-to-end spec calls the local, opt-in worker API; it is not a shipped public API surface.
     Path("crates/vpr-owner-lab/ui/e2e/rt1-worker-owner-visitor-isolation.spec.ts"),
+    # Only the isolated PostgreSQL + RTP test, never a public route.
+    Path("crates/vpr-owner-lab/ui/e2e/rt1-worker-memory-privacy.spec.ts"),
 }
 # The enrollment regression is explicitly exempted only as a test-only caller.
 # Keep it in the RT1 canary's real-loopback suite and out of the RT0 static
@@ -166,6 +168,21 @@ if (
     )
 ):
     raise SystemExit("RT1 enrollment regression must run in its loopback canary, not the static RT0 fixture")
+
+# Permit this exact synthetic caller only while it is excluded from RT0 and
+# executed with the explicit memory/loopback config in the isolated PG workflow.
+memory_spec = "rt1-worker-memory-privacy.spec.ts"
+memory_config = (ui / "playwright.rt1.memory.config.ts").read_text(encoding="utf-8")
+memory_ci = (ROOT / ".github/workflows/rt1-memory-postgresql.yml").read_text(encoding="utf-8")
+if (
+    f'"{memory_spec}"' not in static_config.partition("testIgnore: [")[2].partition("]")[0]
+    or f'"{memory_spec}"' not in memory_config.partition("testMatch: [")[2].partition("]")[0]
+    or '"./playwright.rt1.voice.config"' not in memory_config
+    or "npx playwright test --config playwright.rt1.memory.config.ts" not in memory_ci
+    or "VPR_RT1_E2E_MEMORY: 'true'" not in memory_ci
+    or "host=localhost" not in memory_ci
+):
+    raise SystemExit("RT1 memory privacy regression must remain an isolated loopback test")
 
 # The staged PostgreSQL memory routes may only extend the localhost-only RT1
 # experiment under an opt-in Cargo feature; they must never be default-on.

@@ -1,7 +1,7 @@
 //! Exact privacy operations through the same memory HTTP and visitor owners.
 use super::{
     AppState, Arc, Duration, HttpResponse, MemoryActionContext, MemoryAdmission, MemoryError,
-    Rt1VisitorConversation, denied, error_response, json_response,
+    PrivacyAction, Rt1VisitorConversation, denied, error_response, json_response,
 };
 
 /// Select the exact admitted caller, even if it is unbound or bound to
@@ -39,6 +39,9 @@ fn stop_bound_memory_sessions(
         return Err(error_response(503, "RT1_MEMORY_FENCE_UNAVAILABLE"));
     }
     let mut confirmed = admission.seal_and_drain(Duration::from_millis(500))?;
+    if !confirmed {
+        eprintln!("RT1 memory privacy: egress drain unconfirmed");
+    }
     let active: Vec<_> = state
         .rt1
         .conversations
@@ -53,11 +56,20 @@ fn stop_bound_memory_sessions(
     };
     for (id, conversation) in matches {
         let stopped = conversation.revoke_memory_session();
-        if state
-            .rt1
-            .finalize_visitor_stop(&id, &conversation, stopped)
-            .is_err()
-        {
+        if let Err(error) = state.rt1.finalize_visitor_stop(&id, &conversation, stopped) {
+            // Fixed reason categories only; no session identifier, key or
+            // provider response content is written to the log.
+            let reason = match error.as_str() {
+                "RT1_VISITOR_INTERRUPT_STOP_UNCONFIRMED" => "local_stop_in_flight",
+                "RT1_PROVIDER_EGRESS_NOT_QUIESCENT" => "provider_egress_busy",
+                "RT1_REMOTE_VIDEO_STOP_UNCONFIRMED" => "remote_video_unconfirmed",
+                "RT1_REMOTE_STOP_REGISTRATION_CHANGED" => "registration_changed",
+                _ => "other_unconfirmed_stop",
+            };
+            eprintln!(
+                "RT1 memory privacy: {reason}; remote_receipt={}",
+                conversation.remote_media_stop_confirmed()
+            );
             confirmed = false;
         }
     }
@@ -65,7 +77,7 @@ fn stop_bound_memory_sessions(
 }
 
 pub(super) fn handle_privacy_action(
-    path: &str,
+    action: PrivacyAction,
     ctx: &MemoryActionContext<'_>,
 ) -> Result<(HttpResponse, Arc<Rt1VisitorConversation>), HttpResponse> {
     let (db, principal, token, body, state) =
@@ -76,8 +88,8 @@ pub(super) fn handle_privacy_action(
     } else {
         false
     };
-    match path {
-        "/api/rt1/visitor/memory/consent" => {
+    match action {
+        PrivacyAction::Consent => {
             let enabled = body
                 .enabled
                 .ok_or_else(|| error_response(400, "RT1_MEMORY_INVALID_INPUT"))?;
@@ -109,7 +121,7 @@ pub(super) fn handle_privacy_action(
                 conversation,
             ))
         }
-        "/api/rt1/visitor/memory/erase" => {
+        PrivacyAction::Erase => {
             db.erase_visitor(principal).map_err(denied)?;
             if stopped {
                 let _ = ctx.admission.complete_privacy();
@@ -125,7 +137,7 @@ pub(super) fn handle_privacy_action(
                 Err(error_response(502, "RT1_MEMORY_REMOTE_STOP_UNCONFIRMED"))
             }
         }
-        "/api/rt1/visitor/memory/rotate" => {
+        PrivacyAction::Rotate => {
             if !stopped {
                 return Err(error_response(502, "RT1_MEMORY_REMOTE_STOP_UNCONFIRMED"));
             }
@@ -152,7 +164,7 @@ pub(super) fn handle_privacy_action(
                 conversation,
             ))
         }
-        "/api/rt1/visitor/memory/revoke" => {
+        PrivacyAction::Revoke => {
             db.revoke_credential(token).map_err(denied)?;
             // This key is durably invalid; preserving its old revoked Arc
             // is sufficient even when remote STOP needs reconciliation.
@@ -170,7 +182,6 @@ pub(super) fn handle_privacy_action(
                 Err(error_response(502, "RT1_MEMORY_REMOTE_STOP_UNCONFIRMED"))
             }
         }
-        _ => Err(error_response(404, "RT1_MEMORY_ROUTE_NOT_FOUND")),
     }
 }
 

@@ -28,13 +28,7 @@ pub(super) fn route(
     }
     if path.starts_with("/api/rt1/visitor/memory/") {
         let result = handle(path, request, state);
-        if matches!(
-            path,
-            "/api/rt1/visitor/memory/consent"
-                | "/api/rt1/visitor/memory/erase"
-                | "/api/rt1/visitor/memory/revoke"
-                | "/api/rt1/visitor/memory/rotate"
-        ) {
+        if PrivacyAction::from_path(path).is_some() {
             // A revoked session must still receive its privacy-operation receipt.
             return Some(super::Rt1RoutedResponse {
                 response: result.map_or_else(|response| response, |(response, _)| response),
@@ -157,6 +151,31 @@ fn scope(
         return Err(error_response(403, "RT1_MEMORY_SCOPE_DENIED"));
     }
     Ok(principal)
+}
+
+/// Parse routes at the canonical HTTP owner. The privacy worker operates
+/// on typed commands, not an independent HTTP surface.
+#[derive(Clone, Copy)]
+enum PrivacyAction {
+    Consent,
+    Erase,
+    Rotate,
+    Revoke,
+}
+impl PrivacyAction {
+    fn from_path(path: &str) -> Option<Self> {
+        match path {
+            "/api/rt1/visitor/memory/consent" => Some(Self::Consent),
+            "/api/rt1/visitor/memory/erase" => Some(Self::Erase),
+            "/api/rt1/visitor/memory/rotate" => Some(Self::Rotate),
+            "/api/rt1/visitor/memory/revoke" => Some(Self::Revoke),
+            _ => None,
+        }
+    }
+
+    fn seals_egress(self, enabled: Option<bool>) -> bool {
+        !matches!(self, Self::Consent) || enabled == Some(false)
+    }
 }
 
 struct MemoryActionContext<'a> {
@@ -352,12 +371,8 @@ pub(super) fn handle(
     // authenticate again while the exact reservation excludes same-key
     // privacy/control/binding operations.
     let _ = scope(&db, token, &workspace, &persona)?;
-    let privacy = matches!(
-        path,
-        "/api/rt1/visitor/memory/erase"
-            | "/api/rt1/visitor/memory/rotate"
-            | "/api/rt1/visitor/memory/revoke"
-    ) || path == "/api/rt1/visitor/memory/consent" && body.enabled == Some(false);
+    let privacy_action = PrivacyAction::from_path(path);
+    let privacy = privacy_action.is_some_and(|action| action.seals_egress(body.enabled));
     let admission = acquire(token, privacy)?;
     let principal = scope(&db, token, &workspace, &persona)?;
     conversation
@@ -383,14 +398,8 @@ pub(super) fn handle(
         body: &body,
         admission: &admission,
     };
-    if matches!(
-        path,
-        "/api/rt1/visitor/memory/consent"
-            | "/api/rt1/visitor/memory/erase"
-            | "/api/rt1/visitor/memory/rotate"
-            | "/api/rt1/visitor/memory/revoke"
-    ) {
-        return handle_privacy_action(path, &context);
+    if let Some(action) = privacy_action {
+        return handle_privacy_action(action, &context);
     }
     let result = if path.starts_with("/api/rt1/visitor/memory/summary/") {
         handle_summary_action(path, &context)?
