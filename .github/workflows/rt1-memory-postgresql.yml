@@ -72,6 +72,14 @@ jobs:
         run: |
           npx playwright install chromium
           npx playwright test --config playwright.rt1.memory.config.ts
+      - name: Upload synthetic privacy browser trace on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rt1-memory-synthetic-privacy-browser
+          path: crates/vpr-owner-lab/ui/test-results/
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Preserve research-only deployment gates
         run: |
           python3 tests/architecture/check_boundaries.py

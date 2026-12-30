@@ -320,44 +320,6 @@ fn register_visitor<T>(
     Ok(())
 }
 
-/// The registry and terminal receipt share one completion boundary. Lock
-/// order is `conversations` -> `completed_stops`; no provider I/O under either.
-/// A failed or stale STOP can never remove or certify a replacement.
-fn finalize_registered_stop<T>(
-    sessions: &Mutex<HashMap<String, Arc<T>>>,
-    completed_stops: &Mutex<VecDeque<String>>,
-    session_id: &str,
-    conversation: &Arc<T>,
-    stop: Result<(), String>,
-    remote_video_receipt_path: bool,
-    actual_remote_stop: bool,
-) -> Result<(), String> {
-    stop?;
-    if !remote_video_receipt_path || !actual_remote_stop {
-        return Err("RT1_REMOTE_VIDEO_STOP_UNCONFIRMED".into());
-    }
-    let mut active = sessions.lock();
-    let mut completed = completed_stops.lock();
-    match active.get(session_id) {
-        Some(current) if Arc::ptr_eq(current, conversation) => {
-            remember_completed_stop(&mut completed, session_id);
-            active.remove(session_id);
-            Ok(())
-        }
-        None if completed.iter().any(|entry| entry == session_id) => Ok(()),
-        _ => Err("RT1_REMOTE_STOP_REGISTRATION_CHANGED".into()),
-    }
-}
-
-fn remember_completed_stop(completed: &mut VecDeque<String>, id: &str) {
-    if !completed.iter().any(|entry| entry == id) {
-        if completed.len() >= 256 {
-            completed.pop_front();
-        }
-        completed.push_back(id.to_owned());
-    }
-}
-
 /// A START holds this reservation until registration or failure. The drop
 /// guard never certifies remote STOP and cannot clear a durable cleanup handle.
 struct PendingStart<'a> {
@@ -527,29 +489,6 @@ fn visitor_interrupt(request: &mut tiny_http::Request, state: &AppState) -> Rt1H
             "remote_video_stop_confirmed": conversation.remote_media_stop_confirmed(),
         }),
     ))
-}
-
-impl Rt1HttpState {
-    fn finalize_visitor_stop(
-        &self,
-        id: &str,
-        conversation: &Arc<Rt1VisitorConversation>,
-        stop: Result<(), String>,
-    ) -> Result<(), String> {
-        finalize_registered_stop(
-            &self.conversations,
-            &self.completed_stops,
-            id,
-            conversation,
-            stop,
-            conversation.has_remote_video_stop_receipt_path(),
-            conversation.remote_media_stop_confirmed(),
-        )
-    }
-
-    fn completed_stop(&self, id: &str) -> bool {
-        self.completed_stops.lock().iter().any(|entry| entry == id)
-    }
 }
 
 fn visitor_status(request: &mut tiny_http::Request, state: &AppState) -> Rt1HttpResult {

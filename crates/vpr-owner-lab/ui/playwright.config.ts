@@ -20,6 +20,8 @@ export default defineConfig({
     "rt1-worker-voice-journey.spec.ts",
     // This real-worker journey has its own three-service harness and must not run against the static UI server.
     "rt1-worker-owner-visitor-isolation.spec.ts",
+    // Dedicated actual TLS PostgreSQL + RTP harness in the memory workflow.
+    "rt1-worker-memory-privacy.spec.ts",
   ],
   timeout: 30_000,
   fullyParallel: false,

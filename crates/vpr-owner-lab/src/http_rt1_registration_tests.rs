@@ -1,6 +1,5 @@
-use super::{
-    RegistrationFailure, delivery_denied_after_revoke, finalize_registered_stop, register_visitor,
-};
+use super::cleanup::{finalize_registered_stop, remember_completed_stop};
+use super::{RegistrationFailure, delivery_denied_after_revoke, register_visitor};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -491,13 +490,13 @@ fn rt1_publication_cannot_issue_unusable_did_livekit_visitor_token() {
 fn completed_stop_is_retryable_bounded_and_never_admits_start() {
     let state = super::Rt1HttpState::default();
     assert!(!state.completed_stop("unknown"));
-    super::remember_completed_stop(&mut state.completed_stops.lock(), "verified");
-    super::remember_completed_stop(&mut state.completed_stops.lock(), "verified");
+    remember_completed_stop(&mut state.completed_stops.lock(), "verified");
+    remember_completed_stop(&mut state.completed_stops.lock(), "verified");
     assert!(state.completed_stop("verified"));
     assert_eq!(state.completed_stops.lock().len(), 1);
     assert!(super::reserve_start(&state, "verified".into()).is_none());
     for id in 0..256 {
-        super::remember_completed_stop(&mut state.completed_stops.lock(), &format!("closed-{id}"));
+        remember_completed_stop(&mut state.completed_stops.lock(), &format!("closed-{id}"));
     }
     assert_eq!(state.completed_stops.lock().len(), 256);
     assert!(!state.completed_stop("verified"));

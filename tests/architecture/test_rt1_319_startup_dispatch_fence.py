@@ -32,7 +32,7 @@ class Rt1StartupDispatchFenceTests(unittest.TestCase):
         self.assertIn("register_visitor(", start)
         self.assertLess(start.index("register_visitor("), start.index("conversation.supports_private_voice()"))
         self.assertIn(".finalize_visitor_stop(", start)
-        http_owner = source("http_rt1.rs")
+        http_owner = source("http_rt1_cleanup.rs")
         finalizer = http_owner.split("fn finalize_visitor_stop(", 1)[1].split("fn completed_stop(", 1)[0]
         self.assertIn("finalize_registered_stop(", finalizer)
         self.assertIn("conversation.remote_media_stop_confirmed()", finalizer)

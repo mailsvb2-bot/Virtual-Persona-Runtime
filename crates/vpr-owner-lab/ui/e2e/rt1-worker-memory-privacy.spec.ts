@@ -32,11 +32,11 @@ async function provision(owner: Page): Promise<string> {
 
 async function join(context: BrowserContext, invite: string, key?: string) {
   const page = await context.newPage();
-  await page.goto(base + "/rt1");
+  await page.goto(base + "/rt1", {waitUntil:"domcontentloaded",timeout:30_000});
   await page.locator("#visitor-token").fill(invite);
   await page.locator("#consent").check();
   if (key) await page.locator("#memory-token").fill(key);
-  const started = page.waitForResponse(response => new URL(response.url()).pathname === "/api/rt1/visitor/start");
+  const started = page.waitForResponse(response => new URL(response.url()).pathname === "/api/rt1/visitor/start", {timeout:30_000});
   await page.locator("#join").click();
   const response = await started;
   expect(response.ok()).toBeTruthy();
@@ -85,6 +85,8 @@ test("privacy STOP closes exact unbound or differently bound caller; terminal re
   const contexts: BrowserContext[] = [];
   const newContext = async () => {
     const context = await browser.newContext();
+    context.setDefaultTimeout(20_000);
+    context.setDefaultNavigationTimeout(30_000);
     contexts.push(context);
     return context;
   };
@@ -102,6 +104,8 @@ test("privacy STOP closes exact unbound or differently bound caller; terminal re
     await assertClosed(original);
     await liveSenders(ownerContext, 0);
 
+    await original.context.close();
+    console.log("RT1_MEMORY_STOP_STEP original closed");
     const caller = await join(await newContext(), invite);
     await liveSenders(ownerContext, 1);
     // Typing the personal key does not bind it to the caller's live engine.
@@ -117,6 +121,8 @@ test("privacy STOP closes exact unbound or differently bound caller; terminal re
 
     // A caller whose engine is bound to another key still explicitly
     // authorizes its own STOP while operating the earlier personal key.
+    await caller.context.close();
+    console.log("RT1_MEMORY_STOP_STEP unbound caller closed");
     const different = await join(await newContext(), invite);
     const differentKey = await enroll(different.page);
     await liveSenders(ownerContext, 1);
@@ -126,7 +132,10 @@ test("privacy STOP closes exact unbound or differently bound caller; terminal re
     await assertClosed(different);
     await liveSenders(ownerContext, 0);
 
+    await different.context.close();
+    console.log("RT1_MEMORY_STOP_STEP different-bound caller closed");
     const rejoined = await join(await newContext(), invite, differentKey);
+    console.log("RT1_MEMORY_STOP_STEP preserved key rejoined");
     await rejoined.page.locator("#memory-list").click();
     await expect(rejoined.page.locator("#memory-output")).toContainText("Память пуста");
     await rejoined.page.locator("#leave").click();
@@ -134,6 +143,6 @@ test("privacy STOP closes exact unbound or differently bound caller; terminal re
     await assertClosed(rejoined);
     await liveSenders(ownerContext, 0);
   } finally {
-    for (const context of contexts.reverse()) await context.close();
+    for (const context of contexts.reverse()) await context.close().catch(() => undefined);
   }
 });
